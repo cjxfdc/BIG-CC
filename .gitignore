@@ -12,6 +12,9 @@ Desktop.ini
 # WorkBuddy 本地数据
 .workbuddy/
 
+# 本地程序目录
+AgentChat/
+
 # 临时文件
 *.tmp
 ~$*
