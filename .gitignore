@@ -9,6 +9,9 @@ Desktop.ini
 *.swp
 *.swo
 
+# WorkBuddy 本地数据
+.workbuddy/
+
 # 临时文件
 *.tmp
 ~$*
