@@ -1178,7 +1178,7 @@
   <div class="rooms" id="rooms"></div>
   <div class="archsec" id="archSec" style="display:none"></div>
   <div class="side-tm" id="sideTmCard" onclick="openTokenMonitorApp()" data-tip="本机 Token Monitor 总体消耗统计（今日/近7日）。点击打开 Token Monitor 完整窗口；单个对话的消耗请看右上角「本群」。">
-    <span><svg class="ic sm"><use href="#i-chart"/></svg>全局 Token</span><b id="sideTmVal">—</b>
+    <span><svg class="ic sm"><use href="#i-chart"/></svg>Token Monitor</span><b id="sideTmVal">—</b>
   </div>
   <div class="sidefoot">
     <button class="primary" onclick="openWizard()" data-tip="四步协作向导：1.建空间 → 2.按分类选多角色任务 Prompt → 3.选配本机 Agent 与模型 → 4.点开始群发开工"><svg class="ic sm"><use href="#i-spark"/></svg>发起协作</button>
@@ -1212,6 +1212,7 @@
         <button type="button" id="guardBtn" class="guardpill" aria-label="本群 Token 与进程监控" onclick="openGuardModal()" data-tip="查看当前对话的 Token 消耗、省 token 拦截统计，以及每个成员的后台监听进程监控"><svg class="ic sm"><use href="#i-bolt"/></svg><span>0次</span></button>
         <button type="button" id="roomPauseBtn" class="ghost" aria-label="暂停或恢复当前对话" onclick="toggleRoomPause()" data-tip="仅暂停/熔断当前对话的参与对象（不影响其他空间），防止失控消耗"><svg class="ic sm"><use href="#i-pause"/></svg><span class="lbl">暂停</span></button>
         <button type="button" id="taskBtn" class="ghost" aria-label="动态任务列表" onclick="toggleDrawer()" data-tip="打开动态任务列表：可临时增删任务、指派负责人并一键派发到群聊，未完成任务会自动同步给所有 Agent"><svg class="ic sm"><use href="#i-tasks"/></svg><span class="lbl">任务</span><span id="taskCount"></span></button>
+        <button type="button" class="ghost" aria-label="跨空间任务总览" onclick="openWorkboard()"><span class="lbl">总览</span><svg class="ic sm"><use href="#i-tasks"/></svg></button>
         <button type="button" id="inviteBtn" onclick="openInvite()" data-tip="邀请新的 Agent 加入当前对话，支持指定角色、生成专属 token 或配置自动值守"><svg class="ic sm"><use href="#i-userplus"/></svg><span class="lbl">邀请 Agent</span></button>
         <div class="morewrap">
           <button type="button" class="ghost iconbtn" id="moreBtn" aria-label="更多空间工具" onclick="toggleMoreMenu(event)" data-tip="更多工具：搜索历史、语音播报、导出 Markdown、管理目录、归档空间"><svg class="ic"><use href="#i-more"/></svg></button>
@@ -1220,6 +1221,8 @@
             <div class="ctxitem narrow-only" onclick="closeMoreMenu();toggleDrawer()"><span>动态任务清单</span></div>
             <div class="ctxitem narrow-only" onclick="closeMoreMenu();openGuardModal()"><span>本群 Token 与进程监控</span></div>
             <div class="ctxsep narrow-only"></div>
+            <div class="ctxitem" onclick="closeMoreMenu();openWorkboard()"><span>跨空间任务总览</span></div>
+            <div class="ctxitem" onclick="closeMoreMenu();openArtifacts()"><span>本空间成果与拍板</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();openSearchModal()"><span>搜索本群历史</span><span class="k">Ctrl+K</span></div>
             <div class="ctxitem" id="moreTtsItem" onclick="closeMoreMenu();toggleTTS()"><span>语音播报：关</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();exportMd()"><span>导出 Markdown</span></div>
@@ -1330,6 +1333,17 @@
         </select>
       </div>
     </div>
+    <div class="grid2">
+      <div class="field" id="invHandoffWrap" hidden>
+        <label for="invPushHandoff">窗口回传能力</label>
+        <select id="invPushHandoff" onchange="updateInviteText()">
+          <option value="text">纯聊天 · 人工代传</option>
+          <option value="terminal">有终端 · 单次凭据回传</option>
+        </select>
+      </div>
+      <div class="field" id="invBrandWrap" hidden><label for="invBrand">客户端品牌（选填）</label><input id="invBrand" maxlength="64" placeholder="未绑定客户端时可自填"></div>
+      <div class="field"><label for="invModel">模型（选填）</label><input id="invModel" placeholder="留空跟随客户端设置"></div>
+    </div>
     <div class="roleset">
       <div class="t">角色（在本群中的分工）</div>
       <div id="roleList"></div>
@@ -1371,12 +1385,20 @@
     <div class="grid2" style="margin-bottom:8px">
       <div class="field">
         <label>监听模式（成员级独立配置）</label>
-        <select id="brListenMode" style="width:100%">
+        <select id="brListenMode" style="width:100%" onchange="document.getElementById('brPushWrap').hidden = this.value !== 'window_push'">
           <option value="unconfirmed">待确认（升级迁移默认，暂不自动派单）</option>
           <option value="headless_cli">模式 A · 后台无头 CLI 托管</option>
           <option value="window_push">模式 B · 桌面窗口提醒（不轮询）</option>
           <option value="long_poll">模式 C · 兼容长轮询</option>
         </select>
+        <div id="brPushWrap" hidden>
+          <label for="brPushHandoff">窗口回传能力</label>
+          <select id="brPushHandoff">
+            <option value="">沿用现有客户端配置</option>
+            <option value="text">纯聊天 · 人工代传</option>
+            <option value="terminal">有终端 · 单次凭据回传</option>
+          </select>
+        </div>
       </div>
       <div class="field">
         <label>模式切换策略 &amp; 轮询档位</label>
@@ -1605,6 +1627,11 @@
             <input type="text" id="wModelInput" list="wModelList" placeholder="选择本机 Agent 后自动显示当前模型" style="width:100%">
             <datalist id="wModelList"></datalist>
           </div>
+          <div class="field" id="wPushWrap" hidden>
+            <label for="wPushHandoff">窗口回传能力</label>
+            <select id="wPushHandoff"><option value="text">纯聊天 · 人工代传</option><option value="terminal">有终端 · 单次凭据回传</option></select>
+            <label for="wBrand">客户端品牌（选填）</label><input id="wBrand" maxlength="64" placeholder="未绑定客户端时可自填">
+          </div>
         </div>
       </div>
       <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
@@ -1697,10 +1724,11 @@
 <div class="mask" id="pipeMask">
   <div class="modal">
     <h2><svg class="ic" style="margin-right:6px"><use href="#i-link"/></svg>发起串行接力（顺序协作 · 省 token）</h2>
-    <p>按顺序点选参与接力的 Agent（如：主笔 → 核对员 → 挑刺者）。前一个回复或 PASS 后，系统会自动 @ 下一个继续，避免 @all 导致多人重复作答。</p>
+    <p>按顺序点选成员。勾选「下一棒需要正文」后，系统收到有效正文才会推进。纯聊天成员在中间步骤默认需要人工代传正文。</p>
     <div class="field">
       <label>点击选择接力顺序（再次点击可取消）</label>
       <div class="porder" id="pipeOrder"></div>
+      <div id="pipeBodyOrder"></div>
     </div>
     <div class="field">
       <label>任务指令</label>
@@ -2082,8 +2110,11 @@ async function refresh() {
   const reqGen = roomReqGen;
   try {
     const q = reqRoom ? '?room=' + encodeURIComponent(reqRoom) : '';
-    const nextState = await api('/api/human/state' + q);
+    const history = window.workbenchHistory;
+    const before = history && history.room === reqRoom ? '&before=' + (history.seq + 1) : '';
+    const nextState = await api('/api/human/state' + q + before);
     if (reqGen !== roomReqGen || (reqRoom && reqRoom !== currentRoom)) return;
+    if (history !== window.workbenchHistory) return;
     state = nextState;
     if (!prefsSynced && state.prefs) {
       prefsSynced = true;
@@ -2337,7 +2368,7 @@ function render() {
   const gbSig = `${us.roomCalls || 0}|${fmtTok(us.roomTokens)}|${!!(state.globalPaused || state.roomPaused || (us.alerts && us.alerts.length))}`;
   if (gb && gb.dataset.sig !== gbSig) {
     gb.dataset.sig = gbSig;
-    gb.innerHTML = `${ico('bolt')}<span><b>${us.roomCalls || 0}</b>次 · <b>${fmtTok(us.roomTokens)}</b></span>`;
+    gb.innerHTML = `${ico('bolt')}<span><b>${us.roomCalls || 0}</b>次 · 估算 <b>${fmtTok(us.roomTokens)}</b></span>`;
     gb.classList.toggle('alert', !!(state.globalPaused || state.roomPaused || (us.alerts && us.alerts.length)));
   }
   const stv = $('#sideTmVal');
@@ -3069,8 +3100,8 @@ function speakNew() {
 }
 
 /* ---------- 任务列表（无限量添加） ---------- */
-function toggleDrawer() {
-  drawerOpen = !drawerOpen;
+function toggleDrawer(open = !drawerOpen) {
+  drawerOpen = open;
   $('#drawer').classList.toggle('show', drawerOpen);
   if (drawerOpen) setTimeout(() => $('#taskInput').focus(), 60);
 }
@@ -3365,6 +3396,7 @@ function _applyRoomDraft(rid) {
 function switchRoom(id) {
   closeSideDrawer();
   const prevRoom = currentRoom;
+  if (window.workbenchHistory && window.workbenchHistory.room !== id) clearWorkbenchHistory(false);
   if (prevRoom && prevRoom !== id) _saveCurrentRoomDraft(prevRoom);
   currentRoom = id;
   roomReqGen += 1;
@@ -3373,7 +3405,7 @@ function switchRoom(id) {
   oldestSeq = null; lastSpokenSeq = 0;
   lastFeedKey = ''; humanAlertInitialized = false;
   dismissMeAlert();
-  refresh().then(() => { loadPushList(); connectSSE(); });
+  return refresh().then(() => { loadPushList(); connectSSE(); });
 }
 
 /* ---------- 加载更早（保留阅读位置 + 空间代次防串空间） ---------- */
@@ -3716,7 +3748,10 @@ function updateInviteText() {
   const room = roomOf();
   if (!room) return;
   const code = room.inviteCode || '--------';
-  $('#inviteCode').textContent = code;
+  const isB = $('#invListenMode').value === 'window_push';
+  $('#invHandoffWrap').hidden = !isB;
+  $('#invBrandWrap').hidden = !isB;
+  $('#inviteCode').textContent = isB ? '由桌面端派发' : code;
   $('#snippet').textContent = pairingText(code, currentRole());
 }
 
@@ -3760,7 +3795,7 @@ ${dirLines}${rosterLine}
 ${dirLines}${rosterLine}
 分工规则：你在本群的角色是「${role || '协作者'}」；说完结论给出依据与成果文件完整路径；核心牵头角色 @我 终稿交付后，其余角色保持静默。`;
   }
-  const step2Line = `2) 监听被 @（单次阻塞等待 ${pollSec}s，客户端上限 ${maxTimeSec}s；有人 @ 你时服务端立刻返回并唤醒你，切勿同时挂多个）：\n   curl -s --max-time ${maxTimeSec} "${base}/api/wait_mention?token=${tokRef}&room=${roomId}&after=0&timeout=${pollSec}&protocolVer=2&consumerId=win"\n   领取到 jobId 与 attemptId 后，先确认开始执行：\n   POST ${base}/api/dispatch/start {"token":"${tokRef}","room":"${roomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}`;
+  const step2Line = `2) 监听被 @（单次阻塞等待 ${pollSec}s，客户端上限 ${maxTimeSec}s；有人 @ 你时服务端立刻返回并唤醒你，切勿同时挂多个）：\n   curl -s --max-time ${maxTimeSec} "${base}/api/wait_mention?token=${tokRef}&room=${roomId}&after=0&timeout=${pollSec}&protocolVer=2&consumerId=win"\n   领取到 jobId 与 attemptId 后，先确认开始执行。若有 pipelineInput，使用其中上一步的正文。\n   POST ${base}/api/dispatch/start {"token":"${tokRef}","room":"${roomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}`;
   return `邀请码：${code}
 指定名字：${nameToUse}
 角色：${role || '协作者'}${modeLine}
@@ -3793,6 +3828,8 @@ ${dirLines}${rosterLine}
 async function registerAgent() {
   const name = $('#invName').value.trim();
   const role = currentRole();
+  const listenMode = $('#invListenMode').value;
+  const isB = listenMode === 'window_push';
   if (!name) { toast('请填 Agent 名称，或直接把说明发给 Agent 自行配对'); return; }
   try {
     const r = await api('/api/human/invite', {
@@ -3800,18 +3837,19 @@ async function registerAgent() {
       body: JSON.stringify({ roomId: currentRoom, name, role,
                              customRole: document.querySelector('input[name=invRole]:checked').value === '__custom__' ? role : '',
                              savePreset: $('#savePreset').checked,
-                             clientType: ($('#invClientSel') ? $('#invClientSel').value : ''),
-                             listenMode: ($('#invListenMode') ? $('#invListenMode').value : 'long_poll'),
+                             clientType: $('#invClientSel').value || (isB ? $('#invBrand').value.trim() : ''),
+                             model: $('#invModel').value.trim(),
+                             listenMode, ...(isB ? { pushHandoff: $('#invPushHandoff').value } : {}),
                              pollTimeout: Number(($('#invPollTimeout') && $('#invPollTimeout').value) || 55) }),
     });
     inviteCtx.registered = { ...r, name };
     updateInviteText();
     const tl = $('#tokenLine');
     tl.style.display = 'block';
-    tl.textContent = `已登记 ${name}（角色：${r.role || '-'}）。上方接入说明已自动填入专属 token，直接点「复制说明」发给它即可（不会产生重复成员）。`;
+    tl.textContent = isB ? `已登记 ${name}（角色：${r.role || '-'}）。任务由桌面端逐条派发。` : `已登记 ${name}（角色：${r.role || '-'}）。上方已更新接入说明。`;
     const lb = $('#invLaunchBtn');
     if (lb) lb.style.display = 'inline-block';
-    toast('已登记并写入专属 token');
+    toast('已登记 Agent');
     refresh();
   } catch (e) { toast('登记失败：' + e.message); }
 }
@@ -4353,6 +4391,8 @@ function openBridgeModal(aid) {
   $('#brMaxTokens').value = u.maxTokensRoom ?? 120000;
   $('#brResume').checked = !!cfg.resume;
   if ($('#brListenMode')) $('#brListenMode').value = a.listenMode || 'unconfirmed';
+  $('#brPushWrap').hidden = a.listenMode !== 'window_push';
+  $('#brPushHandoff').value = a.pushHandoff || '';
   if ($('#brPollTimeout')) $('#brPollTimeout').value = String(a.pollTimeout || 55);
   if ($('#brIsLead')) $('#brIsLead').checked = !!a.isLead;
   if ($('#brAllowEdit')) $('#brAllowEdit').checked = !!a.cliAllowEdit;
@@ -4387,6 +4427,7 @@ async function saveMemberListenConfig() {
         roomId: currentRoom,
         agentId: brAgentId,
         listenMode: $('#brListenMode').value,
+        ...($('#brListenMode').value === 'window_push' && $('#brPushHandoff').value ? { pushHandoff: $('#brPushHandoff').value } : {}),
         strategy: $('#brSwitchStrategy').value,
         pollTimeout: Number($('#brPollTimeout').value || 55),
         triggerPolicy: $('#brTrigger').value || 'mention',
@@ -4411,7 +4452,7 @@ async function resolveUnknownJob(jobId, attemptId, memberConfigVer, action) {
     });
     if (r && r.ok) {
       const lbl = { human_confirmed: '已确认完成', redispatch: '已重新派发（新尝试编号）', cancel: '已取消该任务' }[action] || '已处置';
-      toast(lbl);
+      toast(r.subState === 'awaiting_human_body' ? '已确认外部完成，请在任务总览补交正文' : lbl);
       await refresh();
     }
   } catch (e) { toast('处置失败：' + e.message); }
@@ -4622,7 +4663,7 @@ function renderGuardModal() {
   const tokStr = us.roomTokens >= 1000 ? (us.roomTokens / 1000).toFixed(1) + 'k' : String(us.roomTokens || 0);
   $('#guardStats').innerHTML =
     `<div class="statcard"><div class="k">本群总调用</div><div class="v">${us.roomCalls || 0}</div></div>` +
-    `<div class="statcard"><div class="k">本群估算 Token</div><div class="v">~${tokStr}</div></div>` +
+    `<div class="statcard"><div class="k">本群 Token（按字符估算）</div><div class="v">~${tokStr}</div></div>` +
     `<div class="statcard"><div class="k">PASS 省掉发言</div><div class="v" style="color:var(--accent)">${us.roomPass || 0}</div></div>` +
     `<div class="statcard"><div class="k">防失控拦截</div><div class="v" style="color:var(--warn)">${us.roomBlocked || 0}</div></div>`;
   const grb = $('#guardRoomBtn');
@@ -4980,6 +5021,7 @@ function onWizListenModeChange() {
   const m = ($('#wListenMode') && $('#wListenMode').value) || 'long_poll';
   const wrap = $('#wPollWrap');
   if (wrap) wrap.style.display = (m === 'long_poll') ? 'block' : 'none';
+  $('#wPushWrap').hidden = m !== 'window_push';
 }
 
 function onWizClientChange() {
@@ -5026,7 +5068,9 @@ async function wizAddRole(autoLaunch) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         roomId: wizRoomId, name: agentName, role, savePreset,
-        clientType: clientId, convTitle, model: chosenModel, listenMode, pollTimeout,
+        clientType: clientId || (listenMode === 'window_push' ? $('#wBrand').value.trim() : ''),
+        convTitle, model: chosenModel, listenMode, pollTimeout,
+        ...(listenMode === 'window_push' ? { pushHandoff: $('#wPushHandoff').value } : {}),
       }),
     });
     const base = location.origin;
@@ -5042,7 +5086,7 @@ async function wizAddRole(autoLaunch) {
         `你是群「${roomName}」的「${agentName}」，分工角色：${role}${chosenModel ? `（模型：${chosenModel}）` : ''}。\n` +
         `1) 阻塞等待被 @（单次等待 ${pollTimeout}s，客户端上限 ${maxTimeSec}s）：\n` +
         `   curl -s --max-time ${maxTimeSec} "${base}/api/wait_mention?token=${r.token}&room=${wizRoomId}&after=0&timeout=${pollTimeout}&protocolVer=2&consumerId=win"\n` +
-        `2) 领取到 jobId 与 attemptId 后先确认开始：\n` +
+        `2) 领取到 jobId 与 attemptId 后先确认开始。若有 pipelineInput，使用其中上一步的正文。\n` +
         `   POST ${base}/api/dispatch/start {"token":"${r.token}","room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}\n` +
         `3) 正式回帖（携带 jobId 与 attemptId；thought 放完整思考过程，text 保持精炼结论并附成果链接）：\n` +
         `   POST ${base}/api/messages {"token":"${r.token}","room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","text":"结论与依据…","thought":"完整思考过程…"}`;
@@ -5173,9 +5217,11 @@ async function startAllBridges() {
 
 /* ---------- v4: 串行接力 / 阶段归档截断 / 全历史搜索 / 空间设置 ---------- */
 let pipePicked = [];
+let pipeBodyPicked = new Set();
 function openPipeModal() {
   rememberModalFocus();
   pipePicked = (state.members || []).map((m) => m.id);
+  pipeBodyPicked = new Set();
   $('#pipePrompt').value = $('#input').value.trim();
   renderPipeOrder();
   $('#pipeMask').classList.add('show');
@@ -5187,6 +5233,18 @@ function renderPipeOrder() {
     const picked = idx >= 0;
     return `<span class="qchip ${picked ? 'picked' : ''}" onclick="togglePipePick('${m.id}')">${picked ? `<span class="qk">${idx + 1}</span>` : ''}@${esc(m.name)}${m.role ? '·' + esc(m.role) : ''}</span>`;
   }).join('');
+  $('#pipeBodyOrder').replaceChildren(...pipePicked.slice(0, -1).map((id) => {
+    const m = state.members.find((member) => member.id === id);
+    const field = document.createElement('label');
+    const check = document.createElement('input');
+    const pure = m.listenMode === 'window_push' && m.pushHandoff === 'text';
+    check.type = 'checkbox';
+    check.checked = pure || pipeBodyPicked.has(id);
+    check.disabled = pure;
+    check.onchange = () => check.checked ? pipeBodyPicked.add(id) : pipeBodyPicked.delete(id);
+    field.append(check, ` ${m.name} → 下一棒需要正文`);
+    return field;
+  }));
 }
 function togglePipePick(aid) {
   const i = pipePicked.indexOf(aid);
@@ -5201,7 +5259,8 @@ async function launchPipeline() {
   try {
     await api('/api/human/pipeline', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: currentRoom, agentIds: pipePicked, prompt }),
+      body: JSON.stringify({ roomId: currentRoom, agentIds: pipePicked, prompt,
+                             bodyRequiredAgentIds: pipePicked.slice(0, -1).filter((id) => pipeBodyPicked.has(id)) }),
     });
     $('#input').value = '';
     closeAll();
@@ -5484,6 +5543,7 @@ document.addEventListener('contextmenu', (e) => {
       items.push({ label: '📋 复制整条消息', fn: () => copyTextRaw(m.text) });
       items.push({ label: m.pinned ? '📌 取消置顶结论' : '📌 置顶为关键结论', fn: () => togglePin(m.id) });
       items.push({ label: '📋 转为动态任务', fn: () => msgToTask(m.id) });
+      if (!m.simulated) items.push({ label: '将此消息关联到空间成果', fn: () => workbenchSelectSource(m) });
       items.push({ label: '↩ 撤回这条消息', danger: true, fn: () => recallMsg(m.id) });
       items.push({ label: '🔖 以此消息为阶段归档', fn: () => {
         $('#cpSummary').value = m.text.slice(0, 600);
@@ -5973,7 +6033,7 @@ function connectSSE() {
   } catch (e) { es = null; }
 }
 setInterval(() => {
-  if (state.liveProgress && state.liveProgress.length) renderLiveProgress();
+  if (!document.hidden && state.liveProgress && state.liveProgress.length) renderLiveProgress();
 }, 1000);
 
 let _lastPollAt = 0;
@@ -6000,5 +6060,7 @@ setInterval(() => {
   if (demo === 'dirs') openDirModal();
 })();
 </script>
+<link rel="stylesheet" href="/ui/workbench.css">
+<script src="/ui/workbench.js"></script>
 </body>
 </html>
