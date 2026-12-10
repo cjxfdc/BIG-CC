@@ -150,12 +150,12 @@ async function openWorkJob(rid, id) {
       <h3>${esc(job.roomName)} · ${esc(job.agentName)}</h3>
       <p id="wb-job-status" class="wb-${job.group}">${esc(wbJobStatus(job))}</p>
       <p class="wb-meta">派单 ${esc(job.jobId)}${job.attemptId ? ' · 尝试 ' + esc(job.attemptId) : ''} · ${esc(wbWhen(job.updatedAt))}</p>
-      <div id="wb-job-step" class="wb-text" ${job.step || job.reason ? '' : 'hidden'}>${esc(job.step || job.reason || '')}</div>
+      <div id="wb-job-step" class="wb-text" ${job.step || job.reason ? '' : 'hidden'}>${esc(job.step || dispatchReason(job.reason) || '')}</div>
       ${message(job.trigger, 'trigger', '触发原文')}${message(job.result, 'result', '结果原文')}
       ${job.subState === 'awaiting_human_body' ? `<label class="wb-form">外部答复正文<textarea id="wb-body"></textarea></label>${wbBtn('补交并推进接力', 'body')}` : ''}
       ${job.status === 'sent_unknown' && job.subState !== 'awaiting_human_body' ? wbBtn('核实外部已完成', 'confirm-job') : ''}
       ${job.attempts.length ? `<details><summary>执行尝试（${job.attempts.length}）</summary><ul>
-        ${job.attempts.map((a) => `<li class="wb-meta">${esc(wbAttemptLabels[a.status] || a.status)} · ${esc(wbWhen(a.createdAt))} · ${esc(a.id)}${a.reason ? ' · ' + esc(a.reason) : ''}</li>`).join('')}
+        ${job.attempts.map((a) => `<li class="wb-meta">${esc(wbAttemptLabels[a.status] || a.status)} · ${esc(wbWhen(a.createdAt))} · ${esc(a.id)}${a.reason ? ' · ' + esc(dispatchReason(a.reason)) : ''}</li>`).join('')}
       </ul></details>` : ''}`;
   } catch (err) {
     if (wb.open && generation === wbState.revision) $('#wb-content').textContent = err.message;
@@ -182,7 +182,7 @@ async function refreshWorkJobProgress() {
     wbState.job = job;
     $('#wb-job-status').textContent = wbJobStatus(job);
     const step = $('#wb-job-step');
-    step.textContent = job.step || job.reason || '';
+    step.textContent = job.step || dispatchReason(job.reason) || '';
     step.hidden = !step.textContent;
   } catch (_) {
     // The next visible refresh retries a transient failure.

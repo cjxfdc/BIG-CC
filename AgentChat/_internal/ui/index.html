@@ -4458,6 +4458,10 @@ async function resolveUnknownJob(jobId, attemptId, memberConfigVer, action) {
   } catch (e) { toast('处置失败：' + e.message); }
 }
 
+function dispatchReason(reason) {
+  return reason === 'direct_mention_no_reply' ? 'CLI 未返回有效答复，请核实任务是否已执行' : reason;
+}
+
 function renderUnknownJobsBar() {
   const bar = $('#unknownJobsBar');
   if (!bar) return;
@@ -4473,7 +4477,7 @@ function renderUnknownJobsBar() {
     const aid = esc(att.attemptId || '');
     const jid = esc(j.jobId);
     const ver = Number(j.memberConfigVer || 1);
-    const reason = esc(att.invalidationReason || j.cancelReason || '执行结果未知');
+    const reason = esc(dispatchReason(att.invalidationReason || j.cancelReason || '执行结果未知'));
     return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0">` +
       `<span>⚠️ <b>${esc(j.agentName)}</b> 任务 #${j.triggerSeq} 结果未知（${reason}），请人工核实（绝不自动重发）：</span>` +
       `<button type="button" class="db-btn pri" onclick="resolveUnknownJob('${jid}','${aid}',${ver},'human_confirmed')">确认已完成</button>` +
