@@ -34,3 +34,33 @@
 #pipeBodyOrder { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 #wb-history { width: fit-content; margin: 4px auto; }
 #wb-history[hidden] { display: none; }
+
+.wb-inbox {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+.wb-inbox button {flex:none}
+.wb-inbox .wb-meta {margin-top:6px;white-space:pre-line}
+.wb-decision {background:var(--active);padding:10px 14px;margin:12px 0;border-radius:10px}
+.wb-decision h3 {margin-top:0}
+#inboxCount {margin-left:auto;color:var(--ink2)}
+
+.mx-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;padding:13px 0;border-bottom:1px solid var(--line);line-height:1.65}
+.mx-row .wb-meta {margin-left:6px}
+.mx-row strong {margin-right:6px}
+#matrix-filters button[aria-pressed=true] {background:var(--ink);color:var(--bg)}
+.mx-member {min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px}
+.mx-member label,.mx-settings label {display:grid;gap:4px;min-width:0}
+.mx-settings summary,#review-panel summary {cursor:pointer;margin:10px 0;color:var(--ink2)}
+.mx-history {padding:8px 0;border-bottom:1px solid var(--line)}
+#mx-warning {color:var(--warn)}
+
+.quote-box {padding:14px 16px;margin:12px 0;border:1px solid var(--line,#bac9d4);border-radius:12px;overflow-wrap:anywhere}
+.quote-box summary {cursor:pointer;font-weight:600}
+.quote-box input[type=checkbox], #quote-evidence input[type=checkbox] {width:auto;margin:0 6px 0 0}
+.quote-box select, #quote-evidence select {max-width:100%;min-width:0}
+.quote-box article {border-top:1px solid var(--line,#bac9d4);padding:12px 0}
+.quote-row {display:grid!important;grid-template-columns:minmax(110px,1fr) 2fr;gap:12px;padding:8px 0;align-items:baseline}
+.quote-diff {display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin:.6em 0;white-space:pre-wrap}
+.quote-diff del,.quote-diff ins {border-radius:7px;padding:10px;text-decoration:none}
+.quote-diff del {background:#df535316;border-left:3px solid #cd6868}
+.quote-diff ins {background:#28987d14;border-left:3px solid #28987d}
+#verifyTasks {display:flex;gap:8px 16px;flex-wrap:wrap;padding-top:10px}
+#quote-alert,[id^=quote-] [role=alert] {color:#bd5032}

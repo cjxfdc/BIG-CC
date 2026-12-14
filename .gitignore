@@ -12,6 +12,13 @@ Desktop.ini
 # WorkBuddy 本地数据
 .workbuddy/
 
+# AgentChat 运行时数据（严禁上传）
+app-data/
+AgentChat/app-data/
+*.db
+*.db-wal
+*.db-shm
+
 # 临时文件
 *.tmp
 ~$*

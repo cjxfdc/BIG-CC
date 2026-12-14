@@ -573,9 +573,36 @@
     display:flex;align-items:center;gap:10px;padding:8px 16px;min-height:46px;flex-wrap:nowrap;min-width:0;width:100%;box-sizing:border-box;
   }
   .header-sub{
-    display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:4px 16px 6px;min-height:32px;width:100%;box-sizing:border-box;
+    position:relative;display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:4px 16px 6px;min-height:24px;width:100%;box-sizing:border-box;
     border-top:1px solid var(--hairline);min-width:0;
   }
+  .header-sub.folded{padding-top:2px;padding-bottom:2px;min-height:20px}
+  .header-sub.folded .members-row{display:none}
+  .members-row{display:flex;align-items:stretch;gap:4px;min-width:0;width:100%}
+  .members-shell{display:flex;align-items:stretch;min-width:140px;max-width:100%;flex:0 1 auto;width:100%}
+  .members-resize-x{
+    width:8px;flex:0 0 8px;cursor:ew-resize;display:flex;align-items:center;justify-content:center;
+    border-radius:4px;user-select:none;touch-action:none;opacity:.45;transition:opacity .15s,background .15s;
+  }
+  .members-resize-x:hover,.members-resize-x.dragging{opacity:1;background:var(--active)}
+  .members-resize-x::after{content:"";width:2px;height:14px;border-radius:2px;background:var(--ink3)}
+  .members-bar-tools{display:flex;align-items:center;gap:6px;margin-left:auto;flex:0 0 auto}
+  .members-fold-btn{
+    height:20px;padding:0 7px;font-size:11px;border-radius:99px;border:none;background:transparent;color:var(--ink3);
+    cursor:pointer;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;flex:0 0 auto;
+  }
+  .members-fold-btn:hover{background:var(--active);color:var(--ink)}
+  .members-resize-y{
+    position:relative;height:7px;margin:2px -16px -6px;cursor:ns-resize;display:flex;align-items:center;justify-content:center;
+    user-select:none;touch-action:none;
+  }
+  .members-resize-y::after{
+    content:"";width:36px;height:3px;border-radius:99px;background:var(--hairline-strong);
+    transition:background .15s,width .15s;
+  }
+  .members-resize-y:hover::after,.members-resize-y.dragging::after{background:var(--accent);width:54px}
+  .header-sub-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+  .header-sub-foot:empty{display:none}
   header .titleblk{min-width:0;flex:1 1 160px;display:flex;flex-direction:column;gap:1px;overflow:hidden}
   header h1{font-size:14.5px;font-weight:650;letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
   header .subline{display:flex;align-items:center;gap:8px;min-width:0;font-size:11.5px;color:var(--ink3);overflow:hidden}
@@ -590,8 +617,9 @@
     margin-left:7px;white-space:nowrap;flex:0 0 auto;
   }
 
-  /* 成员优先换行，超过三行时在成员区内纵向滚动。 */
-  .members{min-width:0;max-height:94px;flex-wrap:wrap;align-content:flex-start;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;gap:4px;padding:1px 0;margin-left:0}
+  /* 成员优先换行，超过高度时滚动；支持横向与纵向自由拖拽调整长短 */
+  .members{flex:1 1 auto;min-width:0;max-height:94px;flex-wrap:wrap;align-content:flex-start;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;gap:4px;padding:1px 0;margin-left:0}
+  .members.single-row{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;align-items:center}
   .chip{
     position:relative;height:28px;min-width:0;max-width:100%;padding:0 9px 0 3px;gap:6px;
     border:none;background:transparent;box-shadow:none;color:var(--ink2);font-family:inherit;font-size:12px;font-weight:500;
@@ -642,7 +670,7 @@
   .pinbar{flex-shrink:0;padding:6px 20px;background:transparent;border-bottom:1px solid var(--hairline)}
 
   /* ---------- iMessage / Apple Messages 风格对话流 ---------- */
-  .feedwrap{flex:1 1 64px;min-height:52px;padding:20px 24px 16px;gap:0}
+  .feedwrap{flex:1 1 64px;min-height:52px;padding:20px 24px 36px;gap:0}
   #feedInner{width:100%;max-width:var(--col-max);margin:0 auto;gap:16px}
   .more{height:26px;font-size:12px;border-radius:99px;padding:0 14px}
   .msg{flex-direction:row;align-items:flex-start;gap:10px;max-width:min(calc(var(--bubble-max) + 42px),86%)}
@@ -666,8 +694,8 @@
   .who{font-size:11.5px;gap:6px;line-height:18px;padding-left:2px;color:var(--ink3)}
   .msg.me .who{padding-right:4px}
   .who b{font-size:12.5px;font-weight:600;color:var(--ink2)}
-  .who .seq{opacity:0;transition:opacity .15s;font-family:var(--mono);font-size:10.5px}
-  .msg:hover .who .seq{opacity:.75}
+  .who .seq{opacity:.62;transition:opacity .15s;font-family:var(--mono);font-size:10.5px}
+  .msg:hover .who .seq{opacity:.95}
   .role{font-size:10px;font-weight:500;border:none;background:var(--seg-bg);color:var(--ink3);border-radius:5px;padding:0 5.5px;line-height:17px}
 
   /* Apple 连续大圆角气泡：短消息实心强调色（iMessage 质感），长文档自动切温润墨绿纸卡（长文不晃眼） */
@@ -711,13 +739,14 @@
   .sys-folded.show{display:flex}
   .mention{background:rgba(16,163,127,.10);color:var(--accent);border-radius:4px;padding:0 3px;font-weight:550}
 
-  /* 悬停消息操作胶囊（macOS Popover Pill） */
+  /* 悬停消息操作胶囊（位于气泡正下方，彻底避免遮挡上方发言者/时间/#序号，并带隐形防断悬停桥） */
   .msgacts{
-    right:4px;top:-12px;padding:2.5px;gap:1px;
-    background:var(--panel2);
+    left:39px;right:auto;top:auto;bottom:-24px;padding:2.5px;gap:1px;
+    background:var(--panel2);z-index:12;
     border:none;border-radius:9px;box-shadow:var(--shadow-lg);
   }
-  .msg.me .msgacts{right:auto;left:4px}
+  .msgacts::before{content:"";position:absolute;left:0;right:0;top:-8px;height:8px}
+  .msg.me .msgacts{left:auto;right:0}
   .msgacts button{height:23px;font-size:11px;padding:0 8px;border:none;background:transparent;box-shadow:none;border-radius:6px;color:var(--ink2)}
   .msgacts button:hover{background:var(--active);color:var(--ink)}
   .msgacts button.danger-act:hover{background:var(--danger-soft);color:var(--danger-ink)}
@@ -1171,6 +1200,8 @@
     <b>AgentChat</b>
     <button type="button" class="ghost newquick" aria-label="新建空白空间" onclick="openNewRoom()" data-tip="快速新建空白空间（Ctrl+N）"><svg class="ic sm"><use href="#i-compose"/></svg></button>
   </div>
+  <button type="button" class="ghost" id="matrixBtn" onclick="openMatrix()" style="margin:0 12px 6px;justify-content:flex-start"><svg class="ic sm"><use href="#i-tasks"/></svg>协作中心 · Matrix</button>
+  <button type="button" class="ghost" id="inboxBtn" onclick="openInbox()" style="margin:0 12px 8px;justify-content:flex-start"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount"></b></button>
   <div class="sidefilter">
     <svg class="ic sm"><use href="#i-search"/></svg>
     <input type="text" id="roomFilter" placeholder="搜索空间或分组…" oninput="renderRooms()">
@@ -1181,7 +1212,7 @@
     <span><svg class="ic sm"><use href="#i-chart"/></svg>Token Monitor</span><b id="sideTmVal">—</b>
   </div>
   <div class="sidefoot">
-    <button class="primary" onclick="openWizard()" data-tip="四步协作向导：1.建空间 → 2.按分类选多角色任务 Prompt → 3.选配本机 Agent 与模型 → 4.点开始群发开工"><svg class="ic sm"><use href="#i-spark"/></svg>发起协作</button>
+    <button class="primary" onclick="openWizard()" data-tip="新建空间、准备任务、选配成员，再开始讨论或派发"><svg class="ic sm"><use href="#i-spark"/></svg>发起协作</button>
     <div class="sidefoot-row tools">
       <button class="ghost" onclick="openNewRoom()" data-tip="快速新建一个空白协作空间（快捷键 Ctrl+N）"><svg class="ic sm"><use href="#i-plus"/></svg>新建</button>
       <button id="globalFuseBtn" class="ghost" onclick="toggleGlobalPause()" data-tip="全局总熔断：一键冻结所有空间的全部 Agent，立即终止后台进程并禁止发言，防止不知情烧 token"><svg class="ic sm"><use href="#i-shield"/></svg>总熔断</button>
@@ -1223,6 +1254,7 @@
             <div class="ctxsep narrow-only"></div>
             <div class="ctxitem" onclick="closeMoreMenu();openWorkboard()"><span>跨空间任务总览</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();openArtifacts()"><span>本空间成果与拍板</span></div>
+            <div class="ctxitem" onclick="closeMoreMenu();reenterDiscussion()"><span>进入／切回讨论阶段</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();openSearchModal()"><span>搜索本群历史</span><span class="k">Ctrl+K</span></div>
             <div class="ctxitem" id="moreTtsItem" onclick="closeMoreMenu();toggleTTS()"><span>语音播报：关</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();exportMd()"><span>导出 Markdown</span></div>
@@ -1236,16 +1268,30 @@
       </div>
     </div>
     <div class="header-sub" id="headerSub">
-      <div class="members" id="members"></div>
-      <span class="dirline" id="dirline" style="display:none" onclick="openDirModal()" data-tip="当前空间映射的本机工作目录，Agent 会在此目录下读写文件，点击可增删管理"></span>
+      <div class="members-row" id="membersRow">
+        <div class="members-shell" id="membersShell">
+          <div class="members" id="members"></div>
+          <div class="members-resize-x" id="membersResizeX" title="左右拖拽调整角色状态栏长度（双击恢复全宽）" aria-label="调整角色状态栏宽度"></div>
+        </div>
+      </div>
+      <div class="header-sub-foot">
+        <button type="button" class="members-fold-btn" id="membersFoldBtn" onclick="toggleMembersBarFold()" title="折叠或展开角色状态栏">▴ 收起角色栏</button>
+        <span class="dirline" id="dirline" style="display:none" onclick="openDirModal()" data-tip="当前空间映射的本机工作目录，Agent 会在此目录下读写文件，点击可增删管理"></span>
+      </div>
+      <div class="members-resize-y" id="membersResizeY" title="上下拖拽调整角色状态栏高度（双击恢复默认）" aria-label="调整角色状态栏高度"></div>
     </div>
   </header>
   <div class="banner" id="banner"></div>
+  <div class="banner" id="desktopUpdateBanner" style="display:none">
+    <span id="desktopUpdateBannerText"></span>
+    <button type="button" onclick="openDesktopUpdates()">查看更新</button>
+  </div>
   <div class="banner" id="pushReminderBar" style="display:none;background:rgba(16,185,129,.08);border-bottom:1px solid var(--hairline);padding:7px 14px;font-size:12px"></div>
   <div class="banner" id="unknownJobsBar" style="display:none;background:var(--warn-bg,rgba(245,158,11,.12));border-bottom:1px solid var(--hairline);padding:6px 14px;font-size:12px"></div>
   <div class="mealert" id="meAlertBar"></div>
   <div class="donebar" id="doneBar"></div>
   <div class="draftbar" id="draftBar"></div>
+  <section id="collaborationBar" class="collaboration-bar" hidden aria-label="协作讨论与派单"></section>
   <div class="pipebar" id="pipeBar"></div>
   <div class="pinbar" id="pinBar"></div>
   <div class="feedwrap" id="feed">
@@ -1531,7 +1577,7 @@
       <div class="wiz-step active" id="ws1" onclick="wizGoto(1)">1. 新建空间</div>
       <div class="wiz-step" id="ws2" onclick="wizGoto(2)">2. 预选任务 Prompt</div>
       <div class="wiz-step" id="ws3" onclick="wizGoto(3)">3. 选配本机 Agent</div>
-      <div class="wiz-step" id="ws4" onclick="wizGoto(4)">4. 点开始派发</div>
+      <div class="wiz-step" id="ws4" onclick="wizGoto(4)">4. 启动协作</div>
     </div>
 
     <!-- Step 1 -->
@@ -1539,8 +1585,20 @@
       <div class="field"><label>空间（对话）名称</label><input type="text" id="wName" placeholder="例如：广宁项目投评复核" oninput="saveWizDraft()"></div>
       <div class="field"><label>目标（可选）</label><input type="text" id="wTopic" placeholder="这次协作要解决什么问题" oninput="saveWizDraft()"></div>
       <div class="grid2">
-        <div class="field"><label>协作模式</label><select id="wMode" onchange="saveWizDraft()"></select></div>
+        <div class="field"><label for="wMode">协作模式</label><select id="wMode" onchange="setCustomMode('w');saveWizDraft()"></select></div>
         <div class="field"><label>侧栏分组（可选）</label><input type="text" id="wGroup" list="groupList" placeholder="例如：投评项目" oninput="saveWizDraft()"></div>
+      </div>
+      <div class="field" id="wCustomMode" hidden>
+        <label for="wModeName">自定义模式名称</label><input id="wModeName" maxlength="40" oninput="saveWizDraft()">
+        <label for="wModeInstructions">工作要求</label><textarea id="wModeInstructions" maxlength="4000" oninput="saveWizDraft()"></textarea>
+        <label><input type="checkbox" id="wModeSave"> 保存为个人预设</label>
+      </div>
+      <div class="field">
+        <label for="wLaunchPath">启动方式</label>
+        <select id="wLaunchPath" onchange="updateWizardPath();saveWizDraft()">
+          <option value="discussion">先讨论 · 牵头在原群聊澄清</option>
+          <option value="direct">直接派发 · 已有明确任务</option>
+        </select>
       </div>
       <div class="field">
         <label>映射本机目录（选填；留空则用默认空间，后续 Agent 建新项目时自动带入）</label>
@@ -1561,10 +1619,16 @@
         <label>按分类选择多角色常用任务 Prompt（高频使用会自动排到「🔥 高频常用」最前面）</label>
         <div class="cat-tabs" id="wCatTabs"></div>
         <div class="prompt-grid" id="wPromptGrid"><span style="font-size:12px;color:var(--ink3)">正在加载常用任务 Prompt…</span></div>
+        <div id="wTemplatePreview" hidden>
+          <p id="wTemplateText"></p>
+          <button type="button" onclick="applyWorkPrompt(false)">插入到正文</button>
+          <button type="button" onclick="applyWorkPrompt(true)">替换正文</button>
+          <button type="button" onclick="$('#wTemplatePreview').hidden=true">关闭预览</button>
+        </div>
       </div>
       <div class="field">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
-          <label style="margin:0">工作任务 Prompt（支持附带图片、文档等参考资料，点第 4 步「开始」后发进群）</label>
+          <label id="wPromptLabel" for="wPromptText" style="margin:0">工作任务 Prompt</label>
           <button type="button" class="ghost" style="height:24px;padding:0 9px;font-size:11.5px" onclick="pickAttachments('wizard')" data-tip="上传图片、文档或其他资料并自动插入到下方任务 Prompt 中（也支持直接粘贴截图或拖拽文件）">📎 添加图片/资料</button>
         </div>
         <div class="attach-bar" id="wizAttachBar" style="padding:0 0 6px"></div>
@@ -1579,7 +1643,7 @@
 
     <!-- Step 3 -->
     <div class="wiz-pane" id="wp3">
-      <p style="margin-top:0">为本空间添加协作成员（与「邀请 Agent」共用同一套登记与 `/api/wait_mention` 唤醒逻辑）；选定本机客户端后可直接拉起建项目/对话。</p>
+      <p style="margin-top:0">登记参与成员，并在清单中选定一名牵头。已登记的配置可在本页修改或移除。</p>
       <div class="field" style="margin-bottom:8px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
           <label style="margin:0;white-space:nowrap">团队 / 角色预设</label>
@@ -1602,10 +1666,14 @@
             <select id="wClientSel" onchange="onWizClientChange()" style="width:100%"></select>
           </div>
         </div>
+        <div class="field">
+          <label for="wMemberName">成员名称（选填）</label>
+          <input id="wMemberName" maxlength="80" placeholder="同一角色有多名成员时，用名称区分">
+        </div>
         <div class="grid2" style="margin-bottom:6px">
           <div class="field" style="margin-bottom:0">
             <label>监听模式（A / B / C 模式）</label>
-            <select id="wListenMode" onchange="onWizListenModeChange()" style="width:100%">
+            <select id="wListenMode" onchange="onWizListenModeChange(true);readWizardModels()" style="width:100%">
               <option value="headless_cli">模式 A · 后台无头 CLI 托管（推荐：WorkBuddy/Codex/Grok/Claude）</option>
               <option value="window_push">模式 B · 桌面窗口提醒（不轮询 · Antigravity/豆包/Gemini）</option>
               <option value="long_poll">模式 C · 兼容长轮询（手动窗口）</option>
@@ -1623,9 +1691,11 @@
             </select>
           </div>
           <div class="field" id="wModelWrap" style="margin-bottom:0">
-            <label>当前使用模型（实时读取本机配置）</label>
-            <input type="text" id="wModelInput" list="wModelList" placeholder="选择本机 Agent 后自动显示当前模型" style="width:100%">
+            <label for="wModelInput">本次指定模型</label>
+            <input type="text" id="wModelInput" onfocus="refreshModelsIfStale()" list="wModelList" placeholder="留空沿用客户端默认" style="width:100%">
             <datalist id="wModelList"></datalist>
+            <div id="wModelSource" class="collaboration-note" aria-live="polite"></div>
+            <button type="button" id="wModelRefresh" onclick="readWizardModels()">重新读取模型</button>
           </div>
           <div class="field" id="wPushWrap" hidden>
             <label for="wPushHandoff">窗口回传能力</label>
@@ -1634,9 +1704,13 @@
           </div>
         </div>
       </div>
-      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <div id="wRegisterActions" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="primary" onclick="wizAddRole(true)">🚀 登记并拉起该 Agent（复制唤醒引导词）</button>
         <button onclick="wizAddRole(false)">📋 仅登记并复制接入说明</button>
+      </div>
+      <div class="acts" id="wEditActions" hidden>
+        <button type="button" class="primary" onclick="saveWizardMember()">保存成员修改</button>
+        <button type="button" onclick="cancelWizardEdit()">取消修改</button>
       </div>
       <div id="wRoleList"></div>
       <div class="acts">
@@ -1648,13 +1722,13 @@
     <!-- Step 4 -->
     <div class="wiz-pane" id="wp4">
       <div class="tm-box" id="wSummary"></div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2);margin-bottom:12px;cursor:pointer">
+      <label id="wSeqOption" style="align-items:center;gap:6px;font-size:13px;color:var(--ink2);margin-bottom:12px;cursor:pointer">
         <input type="checkbox" id="wSeqMode"> 启用串行接力模式（1→2→3 依次执行，更省 token）
       </label>
       <div class="acts">
         <button class="ghost" onclick="wizGoto(3)">← 上一步</button>
         <button class="ghost" onclick="closeAll()">暂不开始（留在群顶待命）</button>
-        <button class="primary" onclick="wizLaunchWork()">▶ 开始工作（群发任务 Prompt）</button>
+        <button class="primary" id="wLaunchButton" onclick="wizLaunchWork()">唤醒成员并开始讨论</button>
       </div>
     </div>
   </div>
@@ -1676,12 +1750,17 @@
     <div class="grid2">
       <div class="field">
         <label>协作模式（自动约束所有 Agent 行为）</label>
-        <select id="newMode"></select>
+        <select id="newMode" onchange="setCustomMode('new')"></select>
       </div>
       <div class="field">
         <label>侧栏分组（可选，如：投评项目、日常研发）</label>
         <input type="text" id="newGroup" list="groupList" placeholder="留空则不分组">
       </div>
+    </div>
+    <div class="field" id="newCustomMode" hidden>
+      <label for="newModeName">自定义模式名称</label><input id="newModeName" maxlength="40">
+      <label for="newModeInstructions">工作要求</label><textarea id="newModeInstructions" maxlength="4000"></textarea>
+      <label><input type="checkbox" id="newModeSave"> 保存为个人预设</label>
     </div>
     <datalist id="groupList"></datalist>
     <div class="field">
@@ -1811,6 +1890,7 @@
       <button class="set-tab active" id="stTab1" onclick="switchSetTab(1)"><svg class="ic sm"><use href="#i-palette"/></svg>外观与字体</button>
       <button class="set-tab" id="stTab2" onclick="switchSetTab(2)"><svg class="ic sm"><use href="#i-bell"/></svg>提醒与通知</button>
       <button class="set-tab" id="stTab3" onclick="switchSetTab(3)"><svg class="ic sm"><use href="#i-kbd"/></svg>对话与窗口</button>
+      <button class="set-tab" id="stTab4" onclick="switchSetTab(4)">关于与更新</button>
     </div>
 
     <!-- Tab 1: 外观与字体 -->
@@ -1933,6 +2013,27 @@
       </div>
     </div>
 
+    <div class="set-pane" id="stPane4">
+      <div class="set-row">
+        <div class="st-l">
+          <b id="desktopUpdateVersion">AgentChat Desktop</b>
+          <span id="desktopUpdateStatus" role="status">正在读取更新状态</span>
+        </div>
+        <button type="button" id="desktopUpdateCheck" onclick="desktopUpdateAction('check')">检查更新</button>
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <label for="desktopUpdateAuto"><b>自动下载，退出后安装</b></label>
+          <span id="desktopUpdateAutoNote">开启后在任务收尾并真正退出时安装。</span>
+        </div>
+        <input type="checkbox" id="desktopUpdateAuto" disabled onchange="desktopUpdateAction('preference', this.checked)">
+      </div>
+      <div class="acts">
+        <a href="https://github.com/cjxfdc/BIG-CC/releases" target="_blank" rel="noopener noreferrer">打开官方发布页</a>
+      </div>
+      <p id="desktopUpdateRecovery"></p>
+    </div>
+
     <div class="acts" style="align-items:center">
       <span style="margin-right:auto;font-size:11px;color:var(--ink3)" data-tip="著作权归属：CC · 权属指纹：7a66a0e5246a8576">Copyright © 2026 CC · AgentChat Desktop</span>
       <button class="primary" onclick="closeAll()">完成</button>
@@ -1956,6 +2057,38 @@
 <div class="ctxmenu" id="ctxMenu"></div>
 <div class="tipbox" id="tipBox"></div>
 
+<div class="mask" id="collaborationEditorMask">
+  <div class="modal collaboration-editor">
+    <h2>派单草稿</h2>
+    <div class="field"><label for="collaborationGoal">任务目标</label><input id="collaborationGoal"></div>
+    <div class="grid2">
+      <div class="field"><label for="collaborationScope">范围与约束</label><textarea id="collaborationScope"></textarea></div>
+      <div class="field"><label for="collaborationAcceptance">验收条件</label><textarea id="collaborationAcceptance"></textarea></div>
+    </div>
+    <details id="verifyEditor" class="quote-box"><summary>独立核对 · 同一版本分别取数</summary>
+      <p>请选择两项以上无前置的任务，由不同成员提交。交齐前暂存答案。外部客户端历史和共享文件无法核实。</p>
+      <div class="field"><label for="verifyInput">共同留存版本</label><select id="verifyInput"></select></div>
+      <div class="field"><label for="verifyFields">核对字段</label><input id="verifyFields" placeholder="金额、税率、运费"></div>
+      <div id="verifyTasks"></div></details>
+    <div id="collaborationTasks" class="collaboration-tasks"></div>
+    <button type="button" onclick="addCollaborationTask()">添加一项任务</button>
+    <div id="collaborationError" class="collaboration-note" role="status"></div>
+    <div class="acts">
+      <button type="button" onclick="closeAll()">关闭</button>
+      <button type="button" onclick="saveCollaborationEditor(false)">保存草稿</button>
+      <button type="button" class="primary" onclick="saveCollaborationEditor(true)">确认派发</button>
+    </div>
+  </div>
+</div>
+<div class="mask" id="collaborationAssignmentsMask">
+  <div class="modal collaboration-editor">
+    <h2>已确认的任务与讨论来源</h2>
+    <div id="collaborationAssignmentList" class="collaboration-tasks"></div>
+    <div class="acts"><button type="button" onclick="closeAll()">关闭</button></div>
+  </div>
+</div>
+<link rel="stylesheet" href="/ui/collaboration.css">
+<script src="/ui/collaboration.js"></script>
 <script>
 Object.defineProperty(window, '__AC_PROVENANCE__', {
   value: Object.freeze({
@@ -2116,6 +2249,7 @@ async function refresh() {
     if (reqGen !== roomReqGen || (reqRoom && reqRoom !== currentRoom)) return;
     if (history !== window.workbenchHistory) return;
     state = nextState;
+    if (window.updateInbox) window.updateInbox();
     if (!prefsSynced && state.prefs) {
       prefsSynced = true;
       syncPrefsFromServer(state.prefs);
@@ -2135,7 +2269,13 @@ async function refresh() {
 }
 
 function roomOf() { return state.rooms.find((r) => r.id === currentRoom); }
-function modeObj(id) { return (state.roomModes || []).find((m) => m.id === id) || null; }
+function modeObj(id, room = roomOf()) {
+  if (id === 'custom' && room?.customMode) {
+    const custom = room.customMode;
+    return { name: custom.name, short: custom.name, desc: custom.instructions };
+  }
+  return (state.roomModes || []).find((m) => m.id === id) || null;
+}
 
 function fillModeSelect(selId, curVal) {
   const el = $('#' + selId);
@@ -2143,6 +2283,13 @@ function fillModeSelect(selId, curVal) {
   el.innerHTML = `<option value="">自由协作（不限模式）</option>` +
     (state.roomModes || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)} — ${esc(m.desc)}</option>`).join('');
   el.value = curVal || '';
+  if (['wMode','newMode'].includes(selId) || curVal === 'custom') {
+    el.add(new Option('自定义模式', 'custom'));
+    for (const name of Object.keys(state.prefs?.customRoomModes || {})) {
+      if (['wMode','newMode'].includes(selId)) el.add(new Option('个人预设 · ' + name, 'preset:' + name));
+    }
+    el.value = curVal || '';
+  }
 }
 
 function updateGroupDatalist() {
@@ -2153,7 +2300,7 @@ function updateGroupDatalist() {
 }
 
 function renderRoomItem(r) {
-  const mo = modeObj(r.mode);
+  const mo = modeObj(r.mode, r);
   const st = r.statusInfo || { code: 'idle', label: '', cls: 'st-idle' };
   const stPart = st.label ? `<span class="stl ${st.cls}">${esc(st.label)}</span> · ` : '';
   const meta = `${r.count || 0} Agent${mo ? ' · ' + esc(mo.short) : ''}`;
@@ -2331,7 +2478,7 @@ function render() {
     } else if (isExited) {
       statusLabel = '进程已退出';
     }
-    const model = modeAModel(a);
+    const model = accessSummary(a);
     const tip = `#${idx + 1} ${a.name}（${a.role || '协作者'}） · ${statusLabel}${detailStr ? '（' + detailStr + '）' : ''}${model ? ' · ' + model : ''}${a.convTitle ? ' · 对话：' + a.convTitle : ''} — 点击唤醒/配置，右键更多`;
     return {
       id: a.id, idx, name: a.name, role: a.role || '', convTitle: a.convTitle || '',
@@ -2413,8 +2560,9 @@ function render() {
 
   // 预备工作任务横幅（第 4 步待命：点击「开始工作」正式群发）
   const dbar = $('#draftBar');
+  renderCollaboration();
   if (dbar) {
-    const dp = (room && room.draftPrompt) || '';
+    const dp = state.collaboration?.phase === 'discussion' ? '' : (room && room.draftPrompt) || '';
     if (dp) {
       dbar.innerHTML = `<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📋 <b>预备任务待命：</b>${esc(dp.replace(/\s+/g, ' ').slice(0, 90))}</span>` +
         `<span style="display:inline-flex;gap:6px;flex:0 0 auto">` +
@@ -2988,7 +3136,7 @@ function recallMsg(mid) {
   const isMe = m.authorType === 'human';
   const preview = String(m.text || '').replace(/\s+/g, ' ').slice(0, 60);
   const tip = isMe
-    ? `撤回后将从当前对话移除，不再进入后续 Agent 上下文，并自动把原文放回输入框方便你修改重发。\n\n消息 #${m.seq}：${preview}`
+    ? `流程拍板与验收依据不能撤回。其他消息撤回后将从当前对话移除，不再进入后续 Agent 上下文，并自动把原文放回输入框方便你修改重发。\n\n消息 #${m.seq}：${preview}`
     : `撤回后将从当前对话移除这条消息，不再进入后续 Agent 上下文。\n\n消息 #${m.seq}（${m.authorName}）：${preview}`;
   askConfirm('撤回这条消息？', tip, async () => {
     try {
@@ -3566,6 +3714,8 @@ function openNewRoom() {
   $('#newDir').value = '';
   $('#newGroup').value = '';
   fillModeSelect('newMode', '');
+  setCustomMode('new', { name: '', instructions: '' });
+  $('#newModeSave').checked = false;
   $('#newMask').classList.add('show');
   setTimeout(() => { if ($('#newMask').classList.contains('show')) $('#newName').focus(); }, 30);
 }
@@ -3587,7 +3737,7 @@ async function createRoom() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name, topic: $('#newTopic').value.trim(), dir: $('#newDir').value.trim(),
-        mode: $('#newMode').value, groupName: $('#newGroup').value.trim(),
+        ...customModePayload('new'), groupName: $('#newGroup').value.trim(),
       }),
     });
     closeAll();
@@ -3750,6 +3900,9 @@ function updateInviteText() {
   const code = room.inviteCode || '--------';
   const isB = $('#invListenMode').value === 'window_push';
   $('#invHandoffWrap').hidden = !isB;
+  const cli = $('#invListenMode').value === 'headless_cli';
+  $('#invModel').hidden = !cli;
+  $('label[for="invModel"]').textContent = cli ? '指定模型（选填）' : isB ? '由外部客户端选模' : '仅显示客户端实际回报的模型';
   $('#invBrandWrap').hidden = !isB;
   $('#inviteCode').textContent = isB ? '由桌面端派发' : code;
   $('#snippet').textContent = pairingText(code, currentRole());
@@ -3838,7 +3991,7 @@ async function registerAgent() {
                              customRole: document.querySelector('input[name=invRole]:checked').value === '__custom__' ? role : '',
                              savePreset: $('#savePreset').checked,
                              clientType: $('#invClientSel').value || (isB ? $('#invBrand').value.trim() : ''),
-                             model: $('#invModel').value.trim(),
+                             model: listenMode === 'headless_cli' ? $('#invModel').value.trim() : '',
                              listenMode, ...(isB ? { pushHandoff: $('#invPushHandoff').value } : {}),
                              pollTimeout: Number(($('#invPollTimeout') && $('#invPollTimeout').value) || 55) }),
     });
@@ -4158,11 +4311,12 @@ function openSettingsModal(tab) {
 }
 function openThemeModal() { openSettingsModal(1); }
 function switchSetTab(n) {
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 4; i++) {
     const t = $('#stTab' + i), p = $('#stPane' + i);
     if (t) t.classList.toggle('active', i === n);
     if (p) p.classList.toggle('show', i === n);
   }
+  if (n === 4) desktopUpdateAction('status');
 }
 function applyBubbleWidth(px) {
   const n = Math.max(480, Math.min(1600, Number(px) || 660));
@@ -4342,6 +4496,20 @@ async function openTokenMonitorApp() {
   } catch (e) { toast('打开失败：' + e.message); }
 }
 
+function accessSummary(m) {
+  const e = m.access || {};
+  const when = ts => ts ? new Date(ts).toLocaleString() : '暂无记录';
+  if (m.listenMode === 'window_push') return 'B · ' + (m.clientType || '未指定客户端') +
+    ' · ' + (e.boundClient ? '绑定 ' + e.boundClient : '未绑定窗口') +
+    ' · ' + (e.terminal ? '终端回帖' : '人工代传') + ' · 模型由外部客户端选择 · 最近成功代传 ' + when(e.lastRelayAt);
+  if (m.listenMode === 'long_poll') return 'C · ' + (e.reportedModel ? '最近上报 ' + e.reportedModel : '模型未上报') +
+    ' · 连接 ' + when(e.lastConnectedAt) + ' · 领单 ' + when(e.lastClaimAt) + ' · 成功回传 ' + when(e.lastReplyAt);
+  if (m.listenMode !== 'headless_cli') return '接入方式待确认';
+  return modeAModel(m) + ' · ' + (m.bridge?.running ? '桥运行中 · ' : '') +
+    (e.cliStatus || (e.cliFound ? 'CLI 已定位，未试启动' : 'CLI 未找到或未配置')) + ' · ' + (e.listSource || '模型列表') + ' · 刷新 ' + when(e.checkedAt) +
+    ' · 上次成功回报 ' + (e.successModel ? e.successModel + ' ' + when(e.successAt) : '暂无模型证据');
+}
+
 function modeAModel(member) {
   if (member.listenMode !== 'headless_cli') return '';
   if (!member.cliModel) return 'A · 模型由 CLI 决定';
@@ -4362,10 +4530,19 @@ function openBridgeModal(aid) {
     : (br.running ? `运行中${br.pid ? ' (PID ' + br.pid + ')' : ''}${br.busy ? ' · 处理中' : ''}`
       : (br.managed && br.pid ? `进程已退出 (rc=${br.exitCode ?? '-'})` : '未挂机'));
   const pauseNote = (u.paused || state.globalPaused || state.roomPaused) ? ' · 已暂停派发' : '';
-  const liveAg = (state.localAgents || []).find((x) => x.id === a.clientType);
-  const realModel = a.model || (liveAg && liveAg.currentModel) || '';
-  const modelNote = a.listenMode === 'headless_cli' ? ` · ${modeAModel(a)}`
-    : realModel ? ` · 模型：${realModel}` : '';
+
+  const modelNote = ' · ' + accessSummary(a);
+  if (a.listenMode === 'headless_cli' && a.clientType && Date.now() - (a.access?.checkedAt || 0) > 60000) {
+    const roomId = currentRoom;
+    collaborationJson('/api/human/models/probe', {clientId:a.clientType,roomId,agentId:aid}, AbortSignal.timeout(8500))
+      .then(data => {
+        if (currentRoom !== roomId || brAgentId !== aid) return;
+        const info = {...a.access, checkedAt:data.checkedAt,cliStatus:data.cliStatus,
+          listSource:[...new Set(data.models.map(m=>m.source))].join('、') || '无列表'};
+        $('#brSub').textContent = $('#brSub').textContent.replace(modelNote, ()=>' · ' + accessSummary({...a,access:info}));
+        refresh();
+      }).catch(()=>{});
+  }
   $('#brSub').textContent = `角色：${a.role || '协作者'}${modelNote} · 状态：${stStr}${pauseNote} · 近1h调用 ${u.callsHour || 0}/${u.maxCallsHour ?? 30} · 估算 ${u.tokens || 0} tok（PASS省 ${u.passCount || 0} 次）`;
 
   const presets = state.bridgePresets || [];
@@ -4397,6 +4574,7 @@ function openBridgeModal(aid) {
   if ($('#brIsLead')) $('#brIsLead').checked = !!a.isLead;
   if ($('#brAllowEdit')) $('#brAllowEdit').checked = !!a.cliAllowEdit;
   if ($('#brAllowExec')) $('#brAllowExec').checked = !!a.cliAllowExec;
+  if ($('#brWinHint')) $('#brWinHint').value = a.targetTitleHint || '';
   $('#brPauseBtn').textContent = u.paused ? '▶ 恢复此Agent' : '⏸ 暂停此Agent';
   $('#brStopBtn').style.display = br.running ? 'inline-block' : 'none';
   $('#brStartBtn').textContent = br.running ? '↻ 重启挂机' : '▶ 启动挂机';
@@ -4465,7 +4643,7 @@ function dispatchReason(reason) {
 function renderUnknownJobsBar() {
   const bar = $('#unknownJobsBar');
   if (!bar) return;
-  const list = Array.isArray(state.unknownJobs) ? state.unknownJobs : [];
+  const list = Array.isArray(state.unknownJobs) ? state.unknownJobs.filter(j => j.latestAttempt?.subState !== 'awaiting_human_body') : [];
   if (!list.length) {
     bar.style.display = 'none';
     bar.innerHTML = '';
@@ -4695,7 +4873,7 @@ function renderGuardModal() {
     const curT = (u.tokens || 0) >= 1000 ? ((u.tokens || 0) / 1000).toFixed(1) + 'k' : String(u.tokens || 0);
     return `<tr>
       <td style="font-family:var(--mono)">${i + 1}</td>
-      <td><b>${esc(a.name)}</b> <span style="color:var(--ink3)">${esc(a.role || '')}</span>${a.model ? `<div style="font-size:11px;color:var(--ink3)">${esc(a.model)}</div>` : ''}</td>
+      <td><b>${esc(a.name)}</b> <span style="color:var(--ink3)">${esc(a.role || '')}</span><div style="font-size:11px;color:var(--ink3)">${esc(accessSummary(a))}</div></td>
       <td>${st}${procInfo}</td>
       <td style="font-family:var(--mono)">${u.callsHour || 0}/${u.maxCallsHour || '∞'} (${u.calls || 0})</td>
       <td style="font-family:var(--mono)">~${curT} / ${limT}</td>
@@ -4724,10 +4902,12 @@ function saveWizDraft() {
       name: $('#wName') ? $('#wName').value : '',
       topic: $('#wTopic') ? $('#wTopic').value : '',
       mode: $('#wMode') ? $('#wMode').value : 'deliverable',
+      customMode: { name: $('#wModeName').value, instructions: $('#wModeInstructions').value },
+      launchPath: $('#wLaunchPath').value,
+      sequential: $('#wSeqMode').checked,
       group: $('#wGroup') ? $('#wGroup').value : '',
       dir: $('#wDir') ? $('#wDir').value : '',
       prompt: $('#wPromptText') ? $('#wPromptText').value : '',
-      roles: wizRoles,
     }));
   } catch { /* ignore */ }
 }
@@ -4744,15 +4924,21 @@ function resetWizardDraft() {
   $('#wPromptText').value = '';
   $('#wRoleName').value = '';
   $('#wSeqMode').checked = false;
+  $('#wLaunchPath').value = 'discussion';
+  $('#wModeSave').checked = false;
+  cancelWizardEdit();
   fillModeSelect('wMode', 'deliverable');
+  setCustomMode('w', { name: '', instructions: '' });
   wizGoto(1);
   toast('已清空草稿，可重新填写');
 }
 
 async function openWizard() {
   rememberModalFocus();
+  if (!state.roomModes) await refresh();
   fillModeSelect('wMode', 'deliverable');
   fillLocalClientsSelect();
+  cancelWizardEdit();
   let restored = false;
   try {
     const raw = localStorage.getItem('ac_wiz_draft');
@@ -4760,14 +4946,21 @@ async function openWizard() {
       const d = JSON.parse(raw);
       if (d && (d.name || d.topic || d.dir || d.prompt || (d.roles && d.roles.length))) {
         wizRoomId = (d.roomId && (state.rooms || []).some((r) => r.id === d.roomId)) ? d.roomId : null;
-        wizRoles = Array.isArray(d.roles) ? d.roles : [];
+        wizRoles = [];
         $('#wName').value = d.name || '';
         $('#wTopic').value = d.topic || '';
         $('#wDir').value = d.dir || '';
         $('#wGroup').value = d.group || '';
         $('#wPromptText').value = d.prompt || '';
         fillModeSelect('wMode', d.mode || 'deliverable');
-        wizGoto(d.step || 1);
+        setCustomMode('w', d.customMode);
+        $('#wLaunchPath').value = d.launchPath || 'discussion';
+        $('#wSeqMode').checked = !!d.sequential;
+        if (wizRoomId && currentRoom !== wizRoomId) {
+          await switchRoom(wizRoomId);
+        }
+        syncWizardMembers();
+        wizGoto(wizRoomId ? d.step || 1 : 1);
         restored = true;
       }
     }
@@ -4782,6 +4975,8 @@ async function openWizard() {
     $('#wPromptText').value = '';
     $('#wRoleName').value = '';
     $('#wSeqMode').checked = false;
+    $('#wLaunchPath').value = 'discussion';
+    setCustomMode('w', { name: '', instructions: '' });
     wizGoto(1);
   }
   $('#wizardMask').classList.add('show');
@@ -4789,22 +4984,24 @@ async function openWizard() {
   if (!restored) setTimeout(() => { if ($('#wizardMask').classList.contains('show')) $('#wName').focus(); }, 30);
 }
 
-async function openWizardForCurrent() {
+async function openWizardForCurrent(step = 2) {
   const rm = roomOf();
   if (!rm) return openWizard();
   wizRoomId = rm.id;
-  wizRoles = (state.members || []).map((m) => ({
-    agentId: m.id, name: m.name, role: m.role, clientType: m.clientType, convTitle: m.convTitle,
-  }));
+  wizRoles = [];
+  syncWizardMembers();
+  cancelWizardEdit();
   $('#wName').value = rm.name || '';
   $('#wTopic').value = rm.topic || '';
   $('#wDir').value = rm.dir || '';
   $('#wGroup').value = rm.groupName || '';
   $('#wPromptText').value = rm.draftPrompt || '';
   fillModeSelect('wMode', rm.mode || '');
+  setCustomMode('w', rm.customMode || { name: '', instructions: '' });
+  $('#wLaunchPath').value = state.collaboration?.phase === 'discussion' ? 'discussion' : 'direct';
   fillLocalClientsSelect();
   renderWizRoles();
-  wizGoto(2);
+  wizGoto(step);
   $('#wizardMask').classList.add('show');
   loadWorkPrompts();
 }
@@ -4855,10 +5052,20 @@ if ($('#wCatTabs')) {
   });
 }
 
+let wizardPreviewPrompt = null;
 function pickWorkPrompt(i) {
-  const p = wizPrompts[i];
+  wizardPreviewPrompt = wizPrompts[i];
+  if (!wizardPreviewPrompt) return;
+  $('#wTemplateText').textContent = wizardPreviewPrompt.text;
+  $('#wTemplatePreview').hidden = false;
+}
+
+function applyWorkPrompt(replace) {
+  const p = wizardPreviewPrompt;
   if (!p) return;
-  $('#wPromptText').value = p.text;
+  const box = $('#wPromptText');
+  box.value = replace || !box.value.trim() ? p.text : box.value.trimEnd() + '\n\n' + p.text;
+  $('#wTemplatePreview').hidden = true;
   p.count = (p.count || 0) + 1;
   saveWizDraft();
   renderWizPromptCats();
@@ -4969,13 +5176,20 @@ function getWizModel() {
 }
 
 function wizGoto(step) {
+  if (step > 1 && !wizRoomId) { toast('请先保存空间'); return; }
+  if (step === 4 && !state.collaboration?.leadId) { toast('请先选定一名牵头'); return; }
   wizStep = step;
+  updateWizardPath();
   for (let i = 1; i <= 4; i++) {
     $('#ws' + i).classList.toggle('active', i === step);
     $('#ws' + i).classList.toggle('done', i < step);
     $('#wp' + i).classList.toggle('show', i === step);
   }
-  if (step === 3) renderWizRoles();
+  if (step === 3) {
+    syncWizardMembers();
+    renderWizRoles();
+    readWizardModels();
+  }
   if (step === 4) renderWizSummary();
   saveWizDraft();
 }
@@ -4989,7 +5203,7 @@ async function wizStep1Next() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name, topic: $('#wTopic').value.trim(), dir: $('#wDir').value.trim(),
-          mode: $('#wMode').value, groupName: $('#wGroup').value.trim(),
+          ...customModePayload('w'), groupName: $('#wGroup').value.trim(),
         }),
       });
       wizRoomId = r.room.id;
@@ -5000,7 +5214,7 @@ async function wizStep1Next() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           roomId: wizRoomId, name, topic: $('#wTopic').value.trim(),
-          mode: $('#wMode').value, groupName: $('#wGroup').value.trim(),
+          ...customModePayload('w'), groupName: $('#wGroup').value.trim(),
         }),
       });
     }
@@ -5021,8 +5235,15 @@ async function wizStep2Next() {
   } catch (e) { toast('保存预备 Prompt 失败：' + e.message); }
 }
 
-function onWizListenModeChange() {
+const wizardModelDrafts = new Map();
+let lastWizardMode = '';
+function onWizListenModeChange(switching = false) {
   const m = ($('#wListenMode') && $('#wListenMode').value) || 'long_poll';
+  if (switching && lastWizardMode !== m) {
+    wizardModelDrafts.set(lastWizardMode, $('#wModelInput').value);
+    $('#wModelInput').value = wizardModelDrafts.get(m) || '';
+  }
+  lastWizardMode = m;
   const wrap = $('#wPollWrap');
   if (wrap) wrap.style.display = (m === 'long_poll') ? 'block' : 'none';
   $('#wPushWrap').hidden = m !== 'window_push';
@@ -5037,20 +5258,9 @@ function onWizClientChange() {
     } else if (['antigravity', 'doubao', 'gemini'].includes(cid)) {
       sel.value = 'window_push';
     }
-    onWizListenModeChange();
+    onWizListenModeChange(true);
   }
-  // 实时填充该本机 Agent 读取到的真实当前模型与候选列表
-  const ag = (state.localAgents || []).find((x) => x.id === cid);
-  const inp = $('#wModelInput');
-  const dl = $('#wModelList');
-  if (dl) {
-    const ms = (ag && Array.isArray(ag.models)) ? ag.models : [];
-    dl.innerHTML = ms.map((m) => `<option value="${esc(m)}">`).join('');
-  }
-  if (inp) {
-    inp.value = '';
-    inp.placeholder = (ag && ag.currentModel) ? `本机当前默认：${ag.currentModel}` : '默认跟随该 Agent 本机配置';
-  }
+  readWizardModels();
 }
 
 async function wizAddRole(autoLaunch) {
@@ -5060,14 +5270,18 @@ async function wizAddRole(autoLaunch) {
   const clientId = $('#wClientSel').value;
   const listenMode = ($('#wListenMode') && $('#wListenMode').value) || 'long_poll';
   const pollTimeout = Number(($('#wPollTimeout') && $('#wPollTimeout').value) || 55);
-  const chosenModel = ($('#wModelInput') && $('#wModelInput').value.trim()) || '';
+  const chosenModel = listenMode !== 'long_poll' && ($('#wModelInput') && $('#wModelInput').value.trim()) || '';
   const maxTimeSec = pollTimeout === 45 ? 52 : (pollTimeout + 10);
   const clientObj = (state.localAgents || []).find((x) => x.id === clientId);
   const roomName = $('#wName').value.trim() || (roomOf() ? roomOf().name : '协作空间');
   const dir = $('#wDir').value.trim();
-  const agentName = clientObj ? `${role}-${clientObj.name}` : role;
+  const agentName = $('#wMemberName').value.trim() || (clientObj ? `${role}-${clientObj.name}` : role);
   const convTitle = `${role}-${roomName}`;
   try {
+    if (wizRoles.some(r => r.name.toLowerCase() === agentName.toLowerCase())) {
+      toast('此名称已登记，请填写不同的成员名称');
+      return;
+    }
     const r = await api('/api/human/invite', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -5094,8 +5308,9 @@ async function wizAddRole(autoLaunch) {
         `   POST ${base}/api/dispatch/start {"token":"${r.token}","room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}\n` +
         `3) 正式回帖（携带 jobId 与 attemptId；thought 放完整思考过程，text 保持精炼结论并附成果链接）：\n` +
         `   POST ${base}/api/messages {"token":"${r.token}","room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","text":"结论与依据…","thought":"完整思考过程…"}`;
-    wizRoles.push({ agentId: r.agentId, name: agentName, role, model: chosenModel || (clientObj && clientObj.currentModel) || '', clientType: clientId, listenMode, pollTimeout, convTitle, token: r.token, setupPrompt });
+    wizRoles.push({ agentId: r.agentId, name: agentName, role, model: chosenModel, clientType: clientId, listenMode, pollTimeout, convTitle, setupPrompt });
     $('#wRoleName').value = '';
+    $('#wMemberName').value = '';
     if ($('#wSaveRolePreset')) $('#wSaveRolePreset').checked = false;
     saveWizDraft();
     copyTextRaw(setupPrompt, `已复制「${convTitle}」后台监听引导词`);
@@ -5107,6 +5322,7 @@ async function wizAddRole(autoLaunch) {
       toast(w.message || `已拉起 ${clientObj ? clientObj.name : clientId}，请按 Ctrl+V 粘贴引导词`);
     }
     await refresh();
+    syncWizardMembers();
     renderWizRoleChips();
     renderWizRoles();
   } catch (e) { toast('添加角色失败：' + e.message); }
@@ -5120,11 +5336,16 @@ function renderWizRoles() {
     : `模式C·${pt || 55}s轮询`;
   box.innerHTML = wizRoles.length ? wizRoles.map((r, i) =>
     `<div class="wiz-role-row">
-      <b style="color:var(--accent)">${i + 1}. ${esc(r.name)}</b>
+      <b style="color:var(--accent)">${esc(r.name)}</b>
+      ${state.collaboration?.leadId === r.agentId ? '<span class="roletag">牵头</span>' : ''}
       <span class="roletag">${esc(modeTag(r.listenMode, r.pollTimeout))}</span>
-      ${r.model ? `<span class="roletag">${esc(r.model)}</span>` : ''}
+      ${r.listenMode === 'window_push' && r.model ? '<small>外部备注</small><span class="roletag">' + esc(r.model) + '</span>' : ''}
+      <span class="roletag">${esc(accessSummary(state.members?.find(m => m.id === r.agentId) || r))}</span>
       <span style="color:var(--ink2)">对话：${esc(r.convTitle || '')}</span>
-      <span style="margin-left:auto;display:inline-flex;gap:5px">
+      <span style="margin-left:auto;display:inline-flex;gap:5px;flex-wrap:wrap">
+        ${state.collaboration?.leadId !== r.agentId ? '<button type="button" onclick="setWizardLead(' + i + ')">设为牵头</button>' : ''}
+        <button type="button" onclick="editWizardMember(${i})">修改</button>
+        <button type="button" onclick="removeWizardMember(${i})">移除</button>
         ${r.setupPrompt ? `<button style="padding:2px 7px;font-size:11px" onclick="copyTextRaw(wizRoles[${i}].setupPrompt,'已复制引导词')">复制引导词</button>` : ''}
         <button style="padding:2px 7px;font-size:11px" onclick="wakeAgent('${r.agentId}')">拉起/唤醒</button>
       </span>
@@ -5135,39 +5356,52 @@ function renderWizRoles() {
 function renderWizSummary() {
   const box = $('#wSummary');
   const dir = $('#wDir').value.trim() || '默认空间';
-  const prompt = $('#wPromptText').value.trim() || '（未填写任务 Prompt）';
+  const discussion = $('#wLaunchPath').value === 'discussion';
+  const prompt = $('#wPromptText').value.trim() || (discussion ? '无预填参考。进入群聊后直接提问。' : '请填写任务 Prompt');
+  const lead = wizRoles.find(r => r.agentId === state.collaboration?.leadId);
   box.innerHTML =
     `<div style="font-size:13px;margin-bottom:6px"><b>空间：</b>${esc($('#wName').value.trim())} · <b>目录：</b>${esc(dir)}</div>` +
-    `<div style="font-size:12px;color:var(--ink2);margin-bottom:6px"><b>已配角色 (${wizRoles.length})：</b>${wizRoles.map((r) => esc(r.name)).join('、') || '无'}</div>` +
+    `<div style="font-size:12px;color:var(--ink2);margin-bottom:6px"><b>牵头：</b>${esc(lead?.name || '未选定')} · <b>参与成员：</b>${wizRoles.map((r) => esc(r.name)).join('、') || '无'}</div>` +
     `<div style="font-size:12px;color:var(--ink2);white-space:pre-wrap;max-height:140px;overflow:auto;background:var(--panel2);padding:8px;border-radius:6px;border:1px solid var(--line)">${esc(prompt)}</div>`;
 }
 
 async function wizLaunchWork() {
-  if (!wizRoomId) return;
+  if (!wizRoomId || $('#wLaunchButton').disabled) return;
+  if (!state.collaboration?.leadId) { toast('请先选定一名牵头'); wizGoto(3); return; }
+  const roomId = wizRoomId;
+  const members = [...wizRoles];
+  const discussion = $('#wLaunchPath').value === 'discussion';
   const prompt = $('#wPromptText').value.trim();
-  if (!prompt) { toast('请先在第 2 步填写工作任务 Prompt'); wizGoto(2); return; }
+  if (!discussion && !prompt) { toast('请先在第 2 步填写工作任务 Prompt'); wizGoto(2); return; }
+  $('#wLaunchButton').disabled = true;
   try {
-    await api('/api/human/rooms/start', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: wizRoomId, prompt, sequential: $('#wSeqMode').checked }),
-    });
+    if (discussion) {
+      await collaborationPost('begin', roomId, { reference: prompt });
+    } else {
+      await collaborationPost('direct', roomId, { prompt, sequential: $('#wSeqMode').checked, requireLead: true });
+    }
     localStorage.removeItem('ac_wiz_draft');
     closeAll();
-    switchRoom(wizRoomId);
-    toast('▶ 已群发工作任务，团队开始干活！');
+    switchRoom(roomId);
+    await refresh();
+    if (discussion) {
+      void wakeCollaborationMembers(roomId, members);
+      toast('已进入原群聊，直接发消息和牵头讨论');
+    } else toast('已派发任务');
   } catch (e) { toast('启动失败：' + e.message); }
+  finally { $('#wLaunchButton').disabled = false; }
 }
 
+let roomDraftStarting = false;
 async function startRoomDraft(sequential) {
-  if (!currentRoom) return;
+  if (!currentRoom || roomDraftStarting) return;
+  roomDraftStarting = true;
   try {
-    await api('/api/human/rooms/start', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: currentRoom, sequential: !!sequential }),
-    });
+    await collaborationPost('direct', currentRoom, { prompt: roomOf()?.draftPrompt || '', sequential: !!sequential });
     toast('▶ 已正式派发预备任务！');
     refresh();
   } catch (e) { toast('派发失败：' + e.message); }
+  finally { roomDraftStarting = false; }
 }
 
 async function toggleGlobalPause() {
@@ -5818,6 +6052,7 @@ function renderPushReminderBar() {
       const expTag = it.tokenExpired ? '<span style="color:#ef4444;margin-left:4px">[凭据已过期]</span>' : '';
       return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border-radius:6px;background:rgba(127,127,127,.07)">
         <b>${esc(it.agentName)}</b>
+        ${it.collaborationKind === 'discussion' || it.collaborationKind === 'plan' ? '<span class="roletag">牵头讨论</span>' : ''}
         <span style="opacity:.75">[${esc(stTxt)}]${noTermTag}${expTag}</span>
         <span style="opacity:.7;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.triggerText || '')}</span>
         <span style="margin-left:auto;display:inline-flex;gap:4px;flex-wrap:wrap">
@@ -5950,14 +6185,14 @@ async function pushSubmitBodyItem(idx) {
   if (!txt || !txt.trim()) return;
   const opId = 'sb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   try {
-    await api('/api/human/push/submit-body', {
+    const submitted = await api('/api/human/push/submit-body', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         roomId: currentRoom, jobId: it.jobId, attemptId: it.attemptId,
         opId, memberConfigVer: it.memberConfigVer, text: txt.trim(),
       }),
     });
-    toast('已代传外部正文并推进接力');
+    toast(submitted.questionOnly ? '问题已登记，仍待正文' : '已代传外部正文');
     await refresh();
   } catch (e) { toast('补交失败：' + e.message); await loadPushList(); }
 }
@@ -5994,7 +6229,7 @@ async function refreshWindowList() {
 }
 
 async function bindMemberWindow() {
-  if (!currentRoom || !bridgeCtx.agentId) return;
+  if (!currentRoom || !brAgentId) return;
   const sel = $('#brWinSelect');
   const idx = sel && sel.value !== '' ? Number(sel.value) : -1;
   const w = idx >= 0 ? desktopWindowsCache[idx] : null;
@@ -6003,7 +6238,7 @@ async function bindMemberWindow() {
     await api('/api/human/members/bind-window', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        roomId: currentRoom, agentId: bridgeCtx.agentId,
+        roomId: currentRoom, agentId: brAgentId,
         hwnd: w ? w.hwnd : 0, pid: w ? w.pid : 0,
         procCreateTime: w ? w.procCreateTime : 0,
         processName: w ? w.processName : '',
@@ -6014,6 +6249,108 @@ async function bindMemberWindow() {
     await refresh();
   } catch (e) { toast('绑定窗口失败：' + e.message); }
 }
+
+/* ---------- 角色状态栏自由拖拽调整长短与收起 ---------- */
+function applyMembersBarLayout() {
+  const sub = $('#headerSub');
+  const shell = $('#membersShell');
+  const box = $('#members');
+  const btn = $('#membersFoldBtn');
+  if (!sub || !shell || !box) return;
+  const folded = localStorage.getItem('ac_members_bar_fold') === '1';
+  sub.classList.toggle('folded', folded);
+  if (btn) btn.textContent = folded ? '▾ 展开角色栏' : '▴ 收起角色栏';
+  const savedW = Number(localStorage.getItem('ac_members_bar_w') || 0);
+  if (savedW >= 140) {
+    shell.style.width = savedW + 'px';
+  } else {
+    shell.style.width = '100%';
+  }
+  const savedH = Number(localStorage.getItem('ac_members_bar_h') || 0);
+  if (savedH >= 28) {
+    box.style.maxHeight = savedH + 'px';
+    box.classList.toggle('single-row', savedH <= 38);
+  } else {
+    box.style.maxHeight = '';
+    box.classList.remove('single-row');
+  }
+}
+
+function toggleMembersBarFold() {
+  const next = localStorage.getItem('ac_members_bar_fold') === '1' ? '0' : '1';
+  localStorage.setItem('ac_members_bar_fold', next);
+  applyMembersBarLayout();
+}
+
+(function initMembersBarResize() {
+  applyMembersBarLayout();
+  const rx = $('#membersResizeX');
+  const ry = $('#membersResizeY');
+  const shell = $('#membersShell');
+  const box = $('#members');
+  const row = $('#membersRow');
+  if (rx && shell && row) {
+    rx.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      rx.classList.add('dragging');
+      const startX = e.clientX;
+      const startW = shell.getBoundingClientRect().width;
+      const maxW = Math.max(200, row.getBoundingClientRect().width);
+      const onMove = (ev) => {
+        const w = Math.round(Math.min(maxW, Math.max(140, startW + (ev.clientX - startX))));
+        shell.style.width = w + 'px';
+        localStorage.setItem('ac_members_bar_w', String(w));
+      };
+      const onUp = () => {
+        rx.classList.remove('dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+    rx.addEventListener('dblclick', () => {
+      localStorage.removeItem('ac_members_bar_w');
+      applyMembersBarLayout();
+    });
+  }
+  if (ry && box) {
+    ry.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (localStorage.getItem('ac_members_bar_fold') === '1') {
+        localStorage.setItem('ac_members_bar_fold', '0');
+        applyMembersBarLayout();
+      }
+      ry.classList.add('dragging');
+      const startY = e.clientY;
+      const startH = box.getBoundingClientRect().height || 34;
+      const onMove = (ev) => {
+        const rawH = startH + (ev.clientY - startY);
+        if (rawH < 18) {
+          localStorage.setItem('ac_members_bar_fold', '1');
+          applyMembersBarLayout();
+          return;
+        }
+        localStorage.setItem('ac_members_bar_fold', '0');
+        const h = Math.round(Math.min(260, Math.max(28, rawH)));
+        localStorage.setItem('ac_members_bar_h', String(h));
+        applyMembersBarLayout();
+      };
+      const onUp = () => {
+        ry.classList.remove('dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+    ry.addEventListener('dblclick', () => {
+      localStorage.removeItem('ac_members_bar_h');
+      localStorage.setItem('ac_members_bar_fold', '0');
+      applyMembersBarLayout();
+    });
+  }
+})();
 
 /* ---------- 实时：SSE + 4s 轮询兜底 ---------- */
 function connectSSE() {
@@ -6044,7 +6381,7 @@ let _lastPollAt = 0;
 setInterval(() => {
   const now = Date.now();
   const sseLive = !!(es && es.readyState === 1);
-  if (sseLive && (now - _lastPollAt) < 15000) return;
+  if (!document.querySelector('#workbench[open]') && sseLive && (now - _lastPollAt) < 15000) return;
   _lastPollAt = now;
   refresh();
 }, 4000);
@@ -6066,5 +6403,8 @@ setInterval(() => {
 </script>
 <link rel="stylesheet" href="/ui/workbench.css">
 <script src="/ui/workbench.js"></script>
+<script src="/ui/matrix.js"></script>
+<script src="/ui/verification.js"></script>
+<script src="/ui/updates.js"></script>
 </body>
 </html>

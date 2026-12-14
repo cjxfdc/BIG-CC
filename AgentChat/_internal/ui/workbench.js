@@ -32,6 +32,8 @@ const wbBtn = (name, action, data = '', extra = '') =>
 
 $('#wb-close').onclick = () => wb.close();
 wb.addEventListener('close', () => {
+  // A queued close can arrive after showModal() opened a new detail request.
+  if (wb.open) return;
   wbState.revision++;
   if (wbPreviewUrl) URL.revokeObjectURL(wbPreviewUrl);
   wbPreviewUrl = '';
@@ -62,7 +64,24 @@ function wbOptions(rows, selected, label) {
     `<option value="${esc(r.id)}" ${r.id === selected ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
 }
 
+function openInbox() {
+  const items = state.inbox || [];
+  wbShow('inbox', '待我处理 · ' + items.length, items.map(i =>
+    `<section class="wb-inbox"><div><strong>${esc(i.roomName)} · ${esc(i.agentName)}</strong>
+      <div class="wb-meta">#${i.triggerSeq}　${esc(i.title)}</div>
+      ${i.correctionReason ? '<p>待更正 · ' + esc(i.correctionReason) + '</p>' : ''}
+      ${i.question ? '<p>' + esc(i.question) + '</p>' : ''}</div>
+      ${wbBtn(i.action, 'detail', i.jobId, i.roomId)}</section>`).join('') || '<p>所有空间都已处理完毕。</p>');
+  wbState.inboxSignature = JSON.stringify(items);
+}
+window.updateInbox = () => {
+  const items = state.inbox || [];
+  $('#inboxCount').textContent = items.length;
+  if (wb.open && wbState.view === 'inbox' && wbState.inboxSignature !== JSON.stringify(items)) openInbox();
+};
+
 function wbModel(job) {
+  if (job.mode === 'window_push') return '外部客户端选模';
   if (job.model) return (job.modelSource === 'runtime' ? '运行回报 ' : '已配置 ') + job.model;
   const client = (state.localAgents || []).find((agent) => agent.id === job.clientType);
   return job.mode === 'headless_cli' && client?.currentModel ? '本机默认 ' + client.currentModel : '模型未知';
@@ -74,7 +93,7 @@ function openWorkboard() {
     <select id="wb-room" aria-label="按空间筛选">${wbOptions(state.rooms || [], wbState.room, '全部空间')}</select>
     <select id="wb-agent" aria-label="按成员筛选"></select>
     <label><input type="checkbox" id="wb-archived" ${wbState.archived ? 'checked' : ''}> 包含归档</label>
-    ${wbBtn('刷新', 'refresh')}
+    ${wbBtn('协作中心', 'matrix')}${wbBtn('团队与流程模板', 'workflows')}${wbBtn('刷新', 'refresh')}
   </div><div id="wb-list" aria-live="polite">正在读取任务…</div>`);
   wbAgentOptions();
   $('#wb-room').onchange = () => {
@@ -145,18 +164,27 @@ async function openWorkJob(rid, id) {
        <div class="wb-actions">${wbBtn('定位原消息', 'jump-job', type)}
        ${type === 'trigger' ? wbBtn('回填到输入框', 'reuse') + wbBtn('存为指令模板', 'template') : ''}</div>` : '';
     const enter = job.mode === 'window_push' && job.group !== 'recent' ? '进入空间处理窗口任务' : '进入空间';
-    $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('返回总览', 'board')}${wbBtn(enter, 'enter', rid)}
+    $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('待我处理', 'inbox')}${wbBtn('返回总览', 'board')}${wbBtn('协作中心', 'matrix')}${wbBtn(enter, 'enter', rid)}
       ${wbBtn('查看空间成果', 'artifacts', rid)}${wbBtn('刷新详情', 'detail', id, rid)}</div>
       <h3>${esc(job.roomName)} · ${esc(job.agentName)}</h3>
       <p id="wb-job-status" class="wb-${job.group}">${esc(wbJobStatus(job))}</p>
       <p class="wb-meta">派单 ${esc(job.jobId)}${job.attemptId ? ' · 尝试 ' + esc(job.attemptId) : ''} · ${esc(wbWhen(job.updatedAt))}</p>
       <div id="wb-job-step" class="wb-text" ${job.step || job.reason ? '' : 'hidden'}>${esc(job.step || dispatchReason(job.reason) || '')}</div>
+      ${renderVerification(job)}
+      ${renderReview(job)}
       ${message(job.trigger, 'trigger', '触发原文')}${message(job.result, 'result', '结果原文')}
-      ${job.subState === 'awaiting_human_body' ? `<label class="wb-form">外部答复正文<textarea id="wb-body"></textarea></label>${wbBtn('补交并推进接力', 'body')}` : ''}
-      ${job.status === 'sent_unknown' && job.subState !== 'awaiting_human_body' ? wbBtn('核实外部已完成', 'confirm-job') : ''}
+      ${(job.decisions || []).map(d => `<section class="wb-decision"><h3>${d.answer ? '已拍板' : '待拍板'} · ${esc(d.question)}</h3>
+        ${d.target ? '<p>等待任务 ' + esc(d.target) + '</p>' : ''}
+        <div class="wb-actions">${d.answer ? wbBtn(d.answer + ' · 定位决定 #' + d.seq, 'answer-source', d.messageId, d.seq)
+          : d.options.map(o => wbBtn(o,'answer',d.id,o)).join('')}</div></section>`).join('')}
+      ${job.dependencyInput ? '<h3>前置正文与决定</h3>' + job.dependencyInput.sources.map(s =>
+        '<div class="wb-text">' + esc(s.text) + '</div>' + wbBtn('定位 #' + s.seq,'answer-source',s.messageId,s.seq)).join('') : ''}
+      ${job.subState === 'awaiting_human_body' ? `<label class="wb-form">${job.correctionRequired ? '请补交更正后的完整正文' : '外部答复正文'}<textarea id="wb-body" placeholder="粘贴正文。需拍板时另起一行写【待拍板】问题｜选项一｜选项二"></textarea></label><div id="wb-body-error" role="alert"></div>${wbBtn(job.correctionRequired ? '提交更正' : '补交并推进接力', 'body')}` : ''}
+      ${job.status === 'sent_unknown' && job.subState !== 'awaiting_human_body' ? '<p>请先到客户端核实。若已收到但仍在执行，请等待结果，避免重复派发。</p>' + wbBtn('核实已完成', 'confirm-job') + wbBtn('确认未送达，重新派发', 'retry-job') : ''}
       ${job.attempts.length ? `<details><summary>执行尝试（${job.attempts.length}）</summary><ul>
         ${job.attempts.map((a) => `<li class="wb-meta">${esc(wbAttemptLabels[a.status] || a.status)} · ${esc(wbWhen(a.createdAt))} · ${esc(a.id)}${a.reason ? ' · ' + esc(dispatchReason(a.reason)) : ''}</li>`).join('')}
       </ul></details>` : ''}`;
+    if (job.subState === 'awaiting_human_body') $('#wb-body').focus();
   } catch (err) {
     if (wb.open && generation === wbState.revision) $('#wb-content').textContent = err.message;
   }
@@ -175,7 +203,9 @@ async function refreshWorkJobProgress() {
   try {
     const { items: [job] } = await wbGet('workboard', { room: current.roomId, jobId: current.jobId });
     if (!wb.open || !wbHostVisible || document.hidden || wbState.revision !== viewRevision) return;
-    if (job.status !== current.status || job.attemptId !== current.attemptId || job.subState !== current.subState) {
+    if (JSON.stringify(job.verification)!==JSON.stringify(current.verification)
+        || JSON.stringify(job.decisions)!==JSON.stringify(current.decisions)
+        || job.status !== current.status || job.attemptId !== current.attemptId || job.subState !== current.subState) {
       await openWorkJob(job.roomId, job.jobId);
       return;
     }
@@ -248,10 +278,11 @@ async function openArtifacts(rid = currentRoom) {
   wbShow('artifacts', '空间成果与拍板', '正在读取…');
   const generation = wbState.revision;
   try {
-    const [{ artifacts }, { messages }] = await Promise.all([wbGet('artifacts', { room: rid }),
+    const [{ artifacts }, { messages, collaboration }] = await Promise.all([wbGet('artifacts', { room: rid }),
       wbGet('state', { room: rid })]);
     if (!wb.open || wbState.revision !== generation) return;
     wbState.artifacts = artifacts;
+    wbState.assignments = collaboration?.assignments || [];
     const room = state.rooms.find((r) => r.id === rid);
     const dirs = (room && room.dirs) || [];
     const humans = (messages || []).filter((m) => m.authorType === 'human' && !m.simulated);
@@ -305,7 +336,8 @@ function wbArtifact(art) {
     ${art.versions.map((v) => `<article>
       <div><strong>${v.id === current ? '最近登记版本' : '历史版本'}</strong> · ${isReviewed(v) ? '已拍板' : v.id === current && hasReview ? '当前版本待复审' : '待拍板'}</div>
       <p class="wb-meta">${esc(wbWhen(v.id === current ? art.registeredAt : v.at))} · SHA-256 ${esc(v.sha256.slice(0, 12))}…</p>
-      <div class="wb-actions">${v.id === current ? wbBtn('打开工作原件', 'open-file', v.id, 'working') : ''}
+      <p class="wb-meta">${esc(v.id)} · ${esc(v.working.label)}</p>
+      <div class="wb-actions">${wbBtn('定位批注与重做','annotate',v.id)}${v.id === current && art.dirId !== '@delivery' ? wbBtn('打开工作原件', 'open-file', v.id, 'working') : ''}
         ${wbBtn('打开留存版本', 'open-file', v.id, 'snapshot')}
         ${art.path.toLowerCase().endsWith('.pdf') ? wbBtn('PDF 预览', 'preview', v.id) : ''}
         ${wbBtn('记录人工拍板', 'decide', v.id, art.id)}</div>
@@ -316,9 +348,9 @@ function wbArtifact(art) {
         ${d.sourceText && d.sourceText !== d.text ? `<details><summary>记录时的人类原话</summary><div class="wb-text">${esc(d.sourceText)}</div></details>` : ''}
         <div class="wb-actions">${wbBtn(d.requiresConfirmation ? '定位代传依据' : '定位拍板原话', 'jump-source', d.messageId)}</div>`).join('')}
     </article>`).join('')}
-    ${art.versions.length > 1 && art.path.toLowerCase().endsWith('.docx') ? `<div class="wb-actions">
+    ${art.versions.length > 1 && /\.(docx|txt|md)$/i.test(art.path) ? `<div class="wb-actions">
       <select aria-label="选择对照版本" data-compare="${esc(art.id)}">${art.versions.filter((v) => v.id !== current).map((v) => `<option value="${esc(v.id)}">${esc(wbWhen(v.at))} · ${esc(v.sha256.slice(0, 8))}</option>`).join('')}</select>
-      ${wbBtn('与最近版本比较 Word 段落', 'compare', current, art.id)}</div>` : ''}
+      ${wbBtn(art.path.toLowerCase().endsWith('.docx')?'与最近版本比较 Word 段落及表格':'与最近版本比较', 'compare', current, art.id)}</div>` : ''}
   </details>`;
 }
 
@@ -336,8 +368,11 @@ function wbDecide(version, artifact) {
   if (source && !candidates.some((c) => c.id === source.id)) candidates.unshift({ id: source.id, name: '已选择 #'+ source.seq });
   const active = art.versions.flatMap((v) => v.decisions).filter((d) => !d.superseded)
     .map((d) => ({ id: d.id, name: wbWhen(d.at) + ' · ' + d.text.slice(0, 50) }));
+  const working = art.versions.find(v=>v.id===version).working;
   wbShow('decision', '记录人工拍板', `<form class="wb-form" id="wb-decision-form">
     <p>${esc(art.path)} · ${esc(art.versions.find((v) => v.id === version).sha256.slice(0, 12))}…</p>
+    <p>${esc(working.label)}</p>
+    ${['changed','unreadable'].includes(working.state)?'<label><span><input type="checkbox" id="snapshot-only" required> 我已人工核对，仅确认上述留存版本</span></label>':''}
     <label>本人确认原话<select id="wb-decision-source" required>${wbOptions(candidates, source?.id, '选择你独立发送的确认意见')}</select></label>
     <p class="wb-meta">人工代传保留为依据。请关联你在本空间独立发送的确认意见。</p>
     <label>拍板说明（选填，留空采用原文）<textarea id="wb-decision-text"></textarea></label>
@@ -347,7 +382,7 @@ function wbDecide(version, artifact) {
     event.preventDefault();
     try {
       await wbPost('artifacts/decide', { roomId: rid, versionId: version, messageId: $('#wb-decision-source').value,
-        supersedes: $('#wb-decision-prior').value, text: $('#wb-decision-text').value });
+        acknowledgment: working, supersedes: $('#wb-decision-prior').value, text: $('#wb-decision-text').value });
       toast('已按来源和版本记录拍板');
       openArtifacts(rid);
     } catch (err) { toast(err.message); }
@@ -371,19 +406,25 @@ async function wbPreview(version) {
   frame.scrollIntoView();
 }
 
-function wbExportArtifacts() {
+async function wbExportArtifacts() {
+  const rid = wbState.artifactRoom;
+  const {artifacts} = await wbGet('artifacts',{room:rid});
+  if (rid!==wbState.artifactRoom || !wb.open) return;
+  wbState.artifacts = artifacts;
+  if (artifacts.some(a=>['changed','unreadable'].includes(a.versions[0].working.state))
+      && !confirm('存在已变更或无法读取的工作原件。清单只记录留存版及其决定，继续导出？')) return;
   const name = state.rooms.find((r) => r.id === wbState.artifactRoom)?.name || '空间';
   const lines = ['# ' + name + '成果及拍板清单'];
   for (const art of wbState.artifacts) {
     lines.push('', '## ' + art.path);
     for (const v of art.versions) {
-      lines.push('', '### ' + wbWhen(v.at), 'SHA-256 ' + v.sha256);
+      lines.push('', '### ' + wbWhen(v.at), 'SHA-256 ' + v.sha256, v.id+' · '+v.working.label, v.working.digest ? '当前原件 SHA-256 '+v.working.digest : '');
       for (const s of v.submissions) {
         const source = { agent: 'Agent 正式回帖', human_relay: '人工代传', human: '人工登记' }[s.origin];
         lines.push('- ' + [source, s.jobId, s.attemptId, s.messageId].filter(Boolean).join(' · '));
       }
       for (const d of v.decisions) {
-        lines.push('', '- ' + [d.actor, wbWhen(d.at), wbDecisionLabel(d), d.messageId].join(' · '),
+        lines.push('', '- ' + [d.actor, wbWhen(d.at), wbDecisionLabel(d), d.working?.label || '', d.messageId].join(' · '),
           '', d.text);
         if (d.sourceText && d.sourceText !== d.text) lines.push('', '来源原话', d.sourceText);
       }
@@ -404,10 +445,20 @@ async function wbConfirmOrSubmit(action) {
   if (action === 'body') {
     const text = $('#wb-body').value;
     if (!text.trim()) return toast('请填写外部答复正文');
-    await wbPost('push/submit-body', { ...data, text, opId: 'wb_' + crypto.randomUUID() });
-    toast('已补交外部正文');
+    const warning = $('#wb-body-error');
+    warning.textContent = '';
+    let submitted;
+    try {
+      submitted = await wbPost('push/submit-body', { ...data, text, opId: 'wb_' + crypto.randomUUID() });
+    } catch (err) {
+      warning.textContent = err.message;
+      if (warning.isConnected) $('#wb-body').focus();
+      return;
+    }
+    toast(submitted.questionOnly ? '问题已登记，仍待正文' : '已补交外部正文');
   } else {
-    await wbPost('jobs/resolve', { ...data, action: 'human_confirmed' });
+    if (action === 'retry-job' && !confirm('请先核实原任务未送达。重新派发可能造成重复执行，确定继续？')) return;
+    await wbPost('jobs/resolve', { ...data, action: action === 'retry-job' ? 'redispatch' : 'human_confirmed' });
   }
   refresh();
   openWorkJob(job.roomId, job.jobId);
@@ -419,6 +470,24 @@ wb.addEventListener('click', async (event) => {
   const { action, key, extra } = button.dataset;
   button.disabled = true;
   try {
+    if (action === 'matrix') openMatrix();
+    if (action === 'workflows') await openWorkflows();
+    if (action === 'workflow-use') editWorkflow(key);
+    if (action === 'workflow-save') await saveWorkflow();
+    if (action === 'workflow-create') await createWorkflow(key);
+    if (action === 'review-action') await reviewAction(key);
+    if (action === 'inbox') openInbox();
+    if (action === 'answer-source') await wbJump(wbState.job.roomId,key,Number(extra));
+    if (action === 'answer') {
+      const job = wbState.job;
+      try {
+        await wbPost('collaboration/decide', { roomId:job.roomId, jobId:job.jobId,
+          operationId:crypto.randomUUID(), decisionId:key, choice:extra });
+      } finally {
+        await refresh();
+        if (wb.open && wbState.job === job && wbState.view === 'detail') await openWorkJob(job.roomId,job.jobId);
+      }
+    }
     if (action === 'board') openWorkboard();
     if (action === 'refresh' || action === 'more') await loadWorkboard(action === 'more');
     if (action === 'detail') await openWorkJob(extra, key);
@@ -428,17 +497,24 @@ wb.addEventListener('click', async (event) => {
     if (action === 'jump-source') await wbJump(wbState.artifactRoom, key);
     if (action === 'reuse') wbReuse();
     if (action === 'template') wbSaveTemplate();
-    if (action === 'body' || action === 'confirm-job') await wbConfirmOrSubmit(action);
+    if (['body','confirm-job','retry-job'].includes(action)) await wbConfirmOrSubmit(action);
     if (action === 'decide') wbDecide(key, extra);
-    if (action === 'export-artifacts') wbExportArtifacts();
-    if (action === 'open-file') await wbPost('artifacts/open', { roomId: wbState.artifactRoom, versionId: key, which: extra });
+    if (action === 'export-artifacts') await wbExportArtifacts();
+    if (action === 'annotate') await annotateVersion(key);
+    if (action.startsWith('quote-')) await quoteAction(action,key,extra);
+    if (action === 'open-file') {
+      const v = wbState.artifacts.flatMap(a=>a.versions).find(v=>v.id===key);
+      if (extra==='working' && v.working.state!=='same' && !confirm(v.working.label+'。继续打开原件？')) return;
+      const r = await wbPost('artifacts/open', {roomId:wbState.artifactRoom,versionId:key,which:extra,acknowledgment:v.working});
+      toast(r.working.label);
+    }
     if (action === 'preview') await wbPreview(key);
     if (action === 'compare') {
       const rev = wbState.revision;
       const first = button.parentElement.querySelector('select').value;
       const diff = await wbGet('artifacts/compare', { room: wbState.artifactRoom, first, second: key });
       if (wb.open && rev === wbState.revision) {
-        $('#wb-output').innerHTML = `<p>${esc(diff.coverage)}</p><pre class="wb-text">${esc(diff.lines.join('\n') || '提取的段落一致')}</pre>`;
+        renderComparison(diff,first,key);
         $('#wb-output').scrollIntoView();
       }
     }

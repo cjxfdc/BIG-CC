@@ -1,0 +1,40 @@
+#collaborationBar[hidden], #wCustomMode[hidden], #newCustomMode[hidden],
+#wRegisterActions[hidden], #wEditActions[hidden], #wSeqOption[hidden],
+#wTemplatePreview[hidden] { display: none !important; }
+.collaboration-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--ink2);
+  font-size: 12px;
+}
+.collaboration-bar strong { color: var(--ink); }
+.collaboration-bar button, #wModelRefresh { padding: 3px 9px; font-size: 12px; }
+.collaboration-bar select { width: auto; max-width: 210px; }
+.collaboration-attention { color: var(--ink); font-weight: 600; }
+.collaboration-note { color: var(--ink2); margin: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
+.collaboration-waiting { flex-basis: 100%; margin: 0; }
+.collaboration-members { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 5px; }
+.collaboration-member {
+  padding: 2px 7px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.collaboration-editor { width: min(750px, calc(100vw - 34px)); }
+.collaboration-tasks { display: grid; gap: 8px; margin: 10px 0; }
+.collaboration-task { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.collaboration-task textarea { min-height: 64px; }
+.collaboration-task .field { margin-bottom: 6px; }
+.collaboration-task-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.collaboration-task-head select { flex: 1; min-width: 144px; }
+.collaboration-task-head input { width: 90px; }
+.collaboration-task-head button { margin-left: auto; }
+.collaboration-task .grid2 { margin-top: 6px; }
+#collaborationAssignmentList ul:empty,
+#collaborationAssignmentList button[hidden] { display: none; }
