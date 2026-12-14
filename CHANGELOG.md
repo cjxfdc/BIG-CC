@@ -1,6 +1,6 @@
 # AgentChat 稳定版更新记录
 
-查看 [Windows 使用说明](docs/USER_GUIDE.md)。
+查看 [AgentChat 使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md)。
 
 > 说明：本仓库同步发布 Windows 桌面正式版。`2.6.21.0` 为独立分支上的手机端预览实验，已另行归档，不包含在本桌面正式版中。
 

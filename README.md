@@ -9,7 +9,15 @@ CC的 工作仓库。
 
 AgentChat 是 Windows 上的多 Agent 协作桌面应用，支持在同一协作空间内把讨论澄清、起草、独立核对、独立审计和汇总定稿分派给不同成员（覆盖 A 后台 CLI、B 桌面窗口、C 长轮询三模式），并统一追踪派单进度、结构化拍板、版本对比与成果归档。
 
-[下载 Windows x64 稳定版 2.6.26.5](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.26.5.zip) · [使用说明](docs/USER_GUIDE.md) · [版本更新记录](CHANGELOG.md)
+[下载 Windows x64 稳定版 2.6.26.5](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.26.5.zip) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
+
+### 文档导航
+
+| 文档 | 适合什么时候看 |
+| --- | --- |
+| **[AgentChat 使用指南](docs/USER_GUIDE.md)** | 全面了解产品定位、界面分区、A/B/C 三模式原理与选型、核心协作机制、高阶能力、快捷键与术语 |
+| **[AgentChat 专门操作指南（SOP）](docs/OPERATION_GUIDE.md)** | 照着步骤直接干活：三模式接入、先讨论/一键开干、`【待拍板】`、Matrix 独立审计、模板复用、成果对比与盲审核对、局部重做、中途拉人审计与无损升级 |
+| **[版本更新记录](CHANGELOG.md)** | 查看 `2.6.20.1` → `2.6.26.5` 及历史各版本的详细变更清单 |
 
 ### 2.6.26.5 相对 2.6.20.1 的核心更新亮点
 
@@ -19,4 +27,4 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用，支持在同一协作
 - **成果差异对照、独立交叉核对与局部重做**：支持 Word（段落 `P` / 表格单元格 `T#R#C#`）与 UTF-8 文本（行号 `L#`）按位置对比及金额/数值变化识别（完整兼容货币符号、负号与会计括号）；支持 2–8 人盲审独立交叉核对；支持定位批注、影响面只读预览与预算受控的局部重做。
 - **桌面更新检测与交互体验升级**：新增托盘与「设置 → 关于与更新」版本检查与离线签名核验框架（当前默认提醒模式）；顶栏角色状态栏支持横向/纵向自由拖拽尺寸与一键折叠；消息悬停操作浮条移至气泡下方且默认显示消息序号，彻底解决按钮与序号遮挡问题。
 
-> 详细变更清单请参阅 [CHANGELOG.md](CHANGELOG.md)，完整操作流程请参阅 [Windows 使用说明](docs/USER_GUIDE.md)。
+> 详细变更清单请参阅 [CHANGELOG.md](CHANGELOG.md)；系统功能介绍请参阅 [AgentChat 使用指南](docs/USER_GUIDE.md)；分场景手把手实操请参阅 [AgentChat 专门操作指南](docs/OPERATION_GUIDE.md)。
