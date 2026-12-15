@@ -132,6 +132,10 @@ function editWizardMember(index) {
   $('#wPushHandoff').value = member.pushHandoff || 'text';
   $('#wPollTimeout').value = member.pollTimeout || 55;
   $('#wModelInput').value = member.model || '';
+  const mOpt = (state.runOptions && state.runOptions[member.agentId]) || {};
+  if ($('#wEffort')) $('#wEffort').value = mOpt.effort || '';
+  if ($('#wContext')) $('#wContext').value = mOpt.context ? String(mOpt.context) : '';
+  if ($('#wContextWindow')) $('#wContextWindow').value = mOpt.contextWindow || '';
   onWizListenModeChange();
   readWizardModels();
   $('#wRegisterActions').hidden = true;
@@ -160,6 +164,13 @@ async function saveWizardMember() {
       convTitle: member.convTitle, model: mode === 'long_poll' ? member.model || '' : $('#wModelInput').value, listenMode: mode,
       pushHandoff: mode === 'window_push' ? $('#wPushHandoff').value : '',
       pollTimeout: Number($('#wPollTimeout').value),
+    });
+    const baseOpt = { ...((state.runOptions && state.runOptions[member.agentId]) || {}) };
+    if ($('#wEffort') && $('#wEffort').value) baseOpt.effort = $('#wEffort').value; else delete baseOpt.effort;
+    if ($('#wContext') && $('#wContext').value) baseOpt.context = Number($('#wContext').value); else delete baseOpt.context;
+    if ($('#wContextWindow') && $('#wContextWindow').value) baseOpt.contextWindow = $('#wContextWindow').value; else delete baseOpt.contextWindow;
+    await collaborationJson('/api/human/run-options', {
+      roomId: wizRoomId, scope: member.agentId, preferences: baseOpt,
     });
     member.setupPrompt = '';
     cancelWizardEdit();

@@ -196,8 +196,12 @@
   .logbox{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;font-family:var(--mono);font-size:11px;line-height:1.5;max-height:180px;overflow:auto;white-space:pre-wrap;color:var(--ink2);margin-top:10px;display:none}
   .logbox.show{display:block}
   /* 任务抽屉增强 */
-  .taskadd{flex-direction:column}
-  .taskadd-row{display:flex;gap:6px;width:100%}
+  .taskadd{flex-direction:column;box-sizing:border-box}
+  .taskadd-row{display:flex;gap:6px;width:100%;align-items:center;flex-wrap:wrap;box-sizing:border-box}
+  .taskadd-row input,.taskadd-row select{min-width:0;box-sizing:border-box}
+  .taskadd-row select{flex:1 1 115px;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:6px 8px;font-size:12px}
+  .taskadd-row button{flex-shrink:0;white-space:nowrap;padding:6px 10px;font-size:12px}
+  .taskadd-actions{display:flex;gap:6px;flex-shrink:0;margin-left:auto}
   .task .tmeta{display:flex;gap:4px;align-items:center;margin-top:3px;flex-wrap:wrap}
   .task .tst{font-size:10px;padding:0 5px;border-radius:4px;border:1px solid var(--line);color:var(--ink3);cursor:pointer}
   .task .tst.doing{color:var(--warn);border-color:rgba(210,160,74,.4);background:var(--warn-soft)}
@@ -651,10 +655,10 @@
   #taskBtn #taskCount:not(:empty){font-size:10.5px;min-width:17px;height:17px;padding:0 5px;border-radius:99px;background:var(--accent-soft);color:var(--accent);display:inline-flex;align-items:center;justify-content:center;font-weight:600;font-variant-numeric:tabular-nums}
   #sideToggleBtn{width:28px;height:28px;padding:0}
 
-  /* ---------- macOS 悬浮通知胶囊条（替代呆板通栏色块） ---------- */
+  /* ---------- macOS 悬浮通知胶囊条（位于协作状态栏之下、对话流之上，不挤占顶部标题栏） ---------- */
   .banner,.mealert,.donebar,.draftbar,.pipebar{
     flex-shrink:0;
-    margin:8px auto 0;width:calc(100% - 32px);max-width:var(--col-max);
+    margin:8px auto 4px;width:calc(100% - 32px);max-width:var(--col-max);
     padding:7px 10px 7px 14px;border-radius:11px;border:none;
     font-size:12.5px;color:var(--ink);
     background:var(--panel2);box-shadow:var(--card-ring);
@@ -822,7 +826,7 @@
   #identityHint{display:none}
 
   /* ---------- macOS Sheet 弹窗、Segmented Control 分段器与 iOS/macOS Switch 开关 ---------- */
-  .drawer{width:320px;flex:0 0 320px;background:var(--side-bg);border-left:1px solid var(--hairline)}
+  .drawer{width:348px;flex:0 0 348px;background:var(--side-bg);border-left:1px solid var(--hairline);box-sizing:border-box;overflow:hidden}
   .drawer .dhead{padding:14px 12px 12px 16px;border-bottom:1px solid var(--hairline)}
   .mask{
     background:rgba(0,0,0,.42);
@@ -1036,6 +1040,13 @@
     background:var(--accent);color:#fff;border-color:transparent;
   }
   .deliverable-bar .db-btn.pri:hover{filter:brightness(1.06)}
+  .msg-routing{margin-top:6px;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:11.5px;color:var(--ink2);display:flex;flex-direction:column;gap:5px}
+  .msg-routing .mr-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .msg-routing .mr-ok{color:var(--accent);font-weight:500}
+  .msg-routing .mr-warn{color:var(--warn,#d97706);font-weight:500}
+  .msg-routing .mr-cand{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);cursor:pointer}
+  .msg-routing button{font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);cursor:pointer}
+  .msg-routing button.pri{border-color:var(--accent-line);color:var(--accent);background:var(--accent-soft)}
   /* 全局弹窗右上角关闭按钮 */
   .modal{position:relative}
   .modal-x{
@@ -1255,6 +1266,7 @@
             <div class="ctxsep narrow-only"></div>
             <div class="ctxitem" onclick="closeMoreMenu();openWorkboard()"><span>跨空间任务总览</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();openArtifacts()"><span>本空间成果与拍板</span></div>
+            <div class="ctxitem" onclick="closeMoreMenu();openFinalDeliveryAudit()"><span>终稿锁群与取消复核</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();reenterDiscussion()"><span>进入／切回讨论阶段</span></div>
             <div class="ctxitem" onclick="closeMoreMenu();openSearchModal()"><span>搜索本群历史</span><span class="k">Ctrl+K</span></div>
             <div class="ctxitem" id="moreTtsItem" onclick="closeMoreMenu();toggleTTS()"><span>语音播报：关</span></div>
@@ -1282,6 +1294,8 @@
       <div class="members-resize-y" id="membersResizeY" title="上下拖拽调整角色状态栏高度（双击恢复默认）" aria-label="调整角色状态栏高度"></div>
     </div>
   </header>
+  <section id="collaborationBar" class="collaboration-bar" hidden aria-label="协作讨论与派单"></section>
+  <div class="pinbar" id="pinBar"></div>
   <div class="banner" id="banner"></div>
   <div class="banner" id="desktopUpdateBanner" style="display:none">
     <span id="desktopUpdateBannerText"></span>
@@ -1292,9 +1306,7 @@
   <div class="mealert" id="meAlertBar"></div>
   <div class="donebar" id="doneBar"></div>
   <div class="draftbar" id="draftBar"></div>
-  <section id="collaborationBar" class="collaboration-bar" hidden aria-label="协作讨论与派单"></section>
   <div class="pipebar" id="pipeBar"></div>
-  <div class="pinbar" id="pinBar"></div>
   <div class="feedwrap" id="feed">
     <button class="ghost more" id="loadEarlier" style="display:none" onclick="loadEarlier()">加载更早</button>
     <div id="feedInner"></div>
@@ -1309,7 +1321,7 @@
       <div class="attach-bar" id="chatAttachBar"></div>
       <textarea id="input" aria-label="消息输入框" placeholder="输入消息… 输入 @ 点名成员，支持直接粘贴截图或拖拽文件/图片"></textarea>
       <div class="inputtools">
-        <button class="ghost" id="onceOptions" onclick="selectSettings('once')">本次设置</button>
+        <button class="ghost" id="onceOptions" onclick="selectSettings('once')" data-tip="设置下一条派单的模型、思考强度、上下文窗口与材料预算">🎛 强度与上下文</button>
         <select id="as" aria-label="发言身份选择" data-tip="切换发言身份（默认以人类身份发言，也可模拟指定 Agent）"></select>
         <button type="button" class="ghost qatbtn" id="quickAtBtn" aria-label="展开快捷点名与协作工具" onclick="toggleQuickAtPop(event)">@ 协作</button>
         <span id="identityHint"></span>
@@ -1331,14 +1343,16 @@
   </div>
   <div class="taskadd" id="taskAddBox">
     <div class="attach-bar" id="taskAttachBar" style="padding:0 0 6px"></div>
-    <div class="taskadd-row" style="gap:6px">
-      <input type="text" id="taskInput" placeholder="输入新任务（支持 Ctrl+V 粘贴图片或拖拽文件），回车发布" style="flex:1">
-      <button type="button" class="ghost" style="padding:0 9px;white-space:nowrap" onclick="pickAttachments('task')" data-tip="为该任务附加图片、文档或其他参考资料">📎 附件</button>
+    <div class="taskadd-row" style="gap:6px;flex-wrap:nowrap">
+      <input type="text" id="taskInput" placeholder="输入新任务（支持 Ctrl+V 粘贴图片或拖拽文件），回车发布" style="flex:1;min-width:0">
+      <button type="button" class="ghost" style="padding:6px 9px;white-space:nowrap" onclick="pickAttachments('task')" data-tip="为该任务附加图片、文档或其他参考资料">📎 附件</button>
     </div>
     <div class="taskadd-row" style="margin-top:6px">
-      <select id="taskAssignee" style="flex:1"><option value="">负责人：全员认领(@all)</option></select>
-      <button class="ghost" onclick="addTask(false)" data-tip="仅记录到右侧任务清单，暂不在群里 @ 提醒">仅记录</button>
-      <button class="primary" onclick="addTask(true)" data-tip="添加到清单并立即在群里 @ 负责人（未指定则 @all）开工">🚀 发布并 @</button>
+      <select id="taskAssignee"><option value="">负责人：全员认领(@all)</option></select>
+      <div class="taskadd-actions">
+        <button class="ghost" onclick="addTask(false)" data-tip="仅记录到右侧任务清单，暂不在群里 @ 提醒">仅记录</button>
+        <button class="primary" onclick="addTask(true)" data-tip="添加到清单并立即在群里 @ 负责人（未指定则 @all）开工">🚀 发布并 @</button>
+      </div>
     </div>
   </div>
   <div class="tasklist" id="taskList"></div>
@@ -1422,6 +1436,41 @@
         <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" id="invAllowEdit"> 授权 CLI 文件编辑</label>
         <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" id="invAllowExec"> 授权 CLI 任意命令</label>
       </div>
+      <div class="grid2" style="margin-top:6px">
+        <div class="field" style="margin-bottom:0">
+          <label for="invEffort">思考强度（选填）</label>
+          <select id="invEffort" style="width:100%">
+            <option value="">跟随空间/客户端默认</option>
+            <option value="minimal">极简（minimal）</option>
+            <option value="low">低（low）</option>
+            <option value="medium">中（medium）</option>
+            <option value="high">高（high）</option>
+            <option value="xhigh">极高（xhigh）</option>
+            <option value="max">最高（max）</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="invContext">上下文长度 &amp; 模型窗口</label>
+          <div style="display:flex;gap:6px">
+            <select id="invContext" style="flex:1">
+              <option value="">材料预算：标准 3.2万字</option>
+              <option value="8000">精简 · 8千字</option>
+              <option value="32000">标准 · 3.2万字</option>
+              <option value="96000">深入 · 9.6万字</option>
+              <option value="200000">超长 · 20万字</option>
+              <option value="400000">极长 · 40万字</option>
+            </select>
+            <select id="invContextWindow" style="width:118px" title="CodeBuddy/WorkBuddy 模型上下文窗口 (--context-window)">
+              <option value="">窗口默认</option>
+              <option value="auto">窗口 auto</option>
+              <option value="max">窗口 max</option>
+              <option value="128000">窗口 128k</option>
+              <option value="200000">窗口 200k</option>
+              <option value="400000">窗口 400k</option>
+            </select>
+          </div>
+        </div>
+      </div>
     </div>
     <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
       <button type="button" class="primary" id="invPrimaryBtn" onclick="registerAgent(true)">🚀 登记并拉起入场</button>
@@ -1490,6 +1539,41 @@
         </div>
       </div>
     </div>
+    <div class="grid2" style="margin-bottom:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel)">
+      <div class="field" style="margin-bottom:0">
+        <label for="brEffort">思考强度（WorkBuddy/Codex/Claude 生效）</label>
+        <select id="brEffort" style="width:100%">
+          <option value="">跟随空间/客户端默认</option>
+          <option value="minimal">极简（minimal）</option>
+          <option value="low">低（low）</option>
+          <option value="medium">中（medium）</option>
+          <option value="high">高（high）</option>
+          <option value="xhigh">极高（xhigh）</option>
+          <option value="max">最高（max）</option>
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label for="brContext">上下文长度 &amp; 模型窗口</label>
+        <div style="display:flex;gap:6px">
+          <select id="brContext" style="flex:1">
+            <option value="">材料预算：标准 3.2万字</option>
+            <option value="8000">精简 · 8千字</option>
+            <option value="32000">标准 · 3.2万字</option>
+            <option value="96000">深入 · 9.6万字</option>
+            <option value="200000">超长 · 20万字</option>
+            <option value="400000">极长 · 40万字</option>
+          </select>
+          <select id="brContextWindow" style="width:118px" title="CodeBuddy/WorkBuddy --context-window">
+            <option value="">窗口默认</option>
+            <option value="auto">窗口 auto</option>
+            <option value="max">窗口 max</option>
+            <option value="128000">窗口 128k</option>
+            <option value="200000">窗口 200k</option>
+            <option value="400000">窗口 400k</option>
+          </select>
+        </div>
+      </div>
+    </div>
     <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px;font-size:12px">
       <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="brIsLead"> 核心牵头角色（允许终稿锁群）</label>
       <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="允许创建和修改项目文件"><input type="checkbox" id="brAllowEdit"> 授权 CLI 文件编辑</label>
@@ -1537,11 +1621,11 @@
       </div>
       <div class="field">
         <label>每小时最多调用次数（0=不限）</label>
-        <input type="number" id="brMaxCalls" min="0" value="30">
+        <input type="number" id="brMaxCalls" min="0" value="0">
       </div>
       <div class="field">
         <label>本群估算 token 上限（0=不限）</label>
-        <input type="number" id="brMaxTokens" min="0" step="10000" value="120000">
+        <input type="number" id="brMaxTokens" min="0" step="10000" value="0">
       </div>
     </div>
     <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2);margin:4px 0 10px;cursor:pointer">
@@ -1727,6 +1811,41 @@
             <label for="wPushHandoff">窗口回传能力</label>
             <select id="wPushHandoff"><option value="text">纯聊天 · 人工代传</option><option value="terminal">有终端 · 单次凭据回传</option></select>
             <label for="wBrand">客户端品牌（选填）</label><input id="wBrand" maxlength="64" placeholder="未绑定客户端时可自填">
+          </div>
+        </div>
+        <div class="grid2" style="margin-bottom:6px">
+          <div class="field" style="margin-bottom:0">
+            <label for="wEffort">思考强度（选填）</label>
+            <select id="wEffort" style="width:100%">
+              <option value="">跟随空间/客户端默认</option>
+              <option value="minimal">极简（minimal）</option>
+              <option value="low">低（low）</option>
+              <option value="medium">中（medium）</option>
+              <option value="high">高（high）</option>
+              <option value="xhigh">极高（xhigh）</option>
+              <option value="max">最高（max）</option>
+            </select>
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label for="wContext">上下文长度 &amp; 模型窗口</label>
+            <div style="display:flex;gap:6px">
+              <select id="wContext" style="flex:1">
+                <option value="">材料预算：标准 3.2万字</option>
+                <option value="8000">精简 · 8千字</option>
+                <option value="32000">标准 · 3.2万字</option>
+                <option value="96000">深入 · 9.6万字</option>
+                <option value="200000">超长 · 20万字</option>
+                <option value="400000">极长 · 40万字</option>
+              </select>
+              <select id="wContextWindow" style="width:118px" title="CodeBuddy/WorkBuddy --context-window">
+                <option value="">窗口默认</option>
+                <option value="auto">窗口 auto</option>
+                <option value="max">窗口 max</option>
+                <option value="128000">窗口 128k</option>
+                <option value="200000">窗口 200k</option>
+                <option value="400000">窗口 400k</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
@@ -2764,8 +2883,83 @@ function renderDeliverableBar(m) {
 }
 
 function isFinalDelivery(m) {
-  if (!isMentioningMe(m)) return false;
-  return /最终成果|最终结论|终稿|最终版|定稿|验收通过|正式交付|交付成果|成果交付|成果清单|交付清单|请审阅|请拍板|待您拍板|待你拍板|最终收口|汇总交付/.test(String(m.text || ''));
+  if (!m || m.authorType === 'system') return false;
+  if (state.finalDelivery && Number(state.finalDelivery.seq) === Number(m.seq)) return true;
+  if (m.routing && m.routing.finalIntent === 'final_confirmed') return true;
+  return false;
+}
+
+function renderRoutingBar(m) {
+  const r = m && m.routing;
+  if (!r) return '';
+  const disp = Array.isArray(r.dispatched) ? r.dispatched : [];
+  const blk = Array.isArray(r.blocked) ? r.blocked : [];
+  const unm = Array.isArray(r.unmatched) ? r.unmatched : [];
+  const intent = r.finalIntent || '';
+  const showFinalBtn = intent === 'final_candidate' && (!state.finalDelivery || !state.finalDelivery.seq);
+  const showDecHint = intent === 'decision_request';
+  if (!disp.length && !blk.length && !unm.length && !showFinalBtn && !showDecHint) return '';
+  const rows = [];
+  if (disp.length) {
+    rows.push(`<div class="mr-row"><span class="mr-ok">✓ 已派给：</span><span>${disp.map((d) => esc(d.name || d.agentId)).join('、')}</span></div>`);
+  }
+  if (blk.length) {
+    rows.push(`<div class="mr-row"><span class="mr-warn">⚠ 未派发：</span><span>${blk.map((b) => esc(b.name || b.agentId) + '（' + esc(b.reason || '') + '）').join('；')}</span></div>`);
+  }
+  if (unm.length) {
+    const dispIds = new Set(disp.map((d) => d.agentId));
+    const candPool = new Map();
+    for (const u of unm) {
+      for (const c of (u.candidates || [])) {
+        if (!dispIds.has(c.agentId)) candPool.set(c.agentId, c);
+      }
+    }
+    // 若未命中候选（如完全未知别名），允许从本群未派成员中勾选补派
+    if (!candPool.size) {
+      for (const mem of (state.members || [])) {
+        if (mem.id !== m.authorId && !dispIds.has(mem.id)) {
+          candPool.set(mem.id, { agentId: mem.id, name: mem.name, role: mem.role || '' });
+        }
+      }
+    }
+    const uDesc = unm.map((u) => `<code>${esc(u.token)}</code>（${esc(u.reason || '未匹配')}）`).join('；');
+    const candsHtml = [...candPool.values()].map((c) =>
+      `<label class="mr-cand"><input type="checkbox" class="mr-sup-chk" data-mid="${esc(m.id)}" value="${esc(c.agentId)}" ${unm.some((u) => (u.candidates || []).length === 1 && u.candidates[0].agentId === c.agentId) ? 'checked' : ''}>${esc(c.name)}</label>`
+    ).join('');
+    rows.push(`<div class="mr-row"><span class="mr-warn">⚠ 未匹配点名：</span><span>${uDesc}</span></div>`);
+    if (candsHtml) {
+      rows.push(`<div class="mr-row">${candsHtml}<button type="button" class="pri" onclick="supplementMsgDispatch('${esc(m.id)}')">仅补派缺项</button></div>`);
+    }
+  }
+  if (showDecHint) {
+    rows.push(`<div class="mr-row"><span>📌 候选意图：申请拍板（不会自动锁群或取消其他任务）</span></div>`);
+  }
+  if (showFinalBtn) {
+    rows.push(`<div class="mr-row"><span>📌 候选意图：疑似终稿交付（未自动锁群）</span><button type="button" class="pri" onclick="openFinalDeliveryConfirm(currentRoom,'${esc(m.id)}')">核对并确认终稿…</button></div>`);
+  }
+  return `<div class="msg-routing" data-routing-mid="${esc(m.id)}">${rows.join('')}</div>`;
+}
+
+async function supplementMsgDispatch(msgId) {
+  if (!currentRoom || !msgId) return;
+  const chks = [...document.querySelectorAll(`.mr-sup-chk[data-mid="${msgId}"]:checked`)];
+  const agentIds = chks.map((el) => el.value).filter(Boolean);
+  if (!agentIds.length) { toast('请先勾选要补派的目标成员'); return; }
+  try {
+    const res = await api('/api/human/dispatch/supplement', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: currentRoom, msgId, agentIds }),
+    });
+    const parts = [];
+    if (res.created?.length) parts.push(`已补派 ${res.created.map((x) => x.name).join('、')}`);
+    if (res.skippedExisting?.length) parts.push(`已有任务不重复：${res.skippedExisting.map((x) => x.name).join('、')}`);
+    if (res.rejected?.length) parts.push(`未派：${res.rejected.map((x) => (x.name || x.agentId) + '(' + x.reason + ')').join('、')}`);
+    toast(parts.join('；') || '补派完成');
+    await refresh();
+  } catch (err) {
+    toast(err.message || '补派失败');
+  }
 }
 
 function renderMd(raw) {
@@ -2882,10 +3076,11 @@ function checkMentionMeAlert() {
   lastHumanAlertSeq = latestSeq;
 
   if (meHits.length) {
+    dismissDoneBar();
     const latest = meHits[meHits.length - 1];
     const bar = $('#meAlertBar');
     if (bar) {
-      const preview = String(latest.text || '').replace(/\s+/g, ' ').slice(0, 70);
+      const preview = String(latest.text || '').replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 70);
       bar.innerHTML = `<span><b>🔔 【@你提醒】</b>${esc(latest.authorName)} (#${latest.seq})：${esc(preview)}</span>` +
         `<span style="display:inline-flex;gap:6px;flex:0 0 auto">` +
         `<button class="primary" style="padding:3px 10px;font-size:12px" onclick="jumpToMsg('${latest.id}');dismissMeAlert()">定位查看</button>` +
@@ -2902,7 +3097,7 @@ function checkMentionMeAlert() {
     const latest = doneHits[doneHits.length - 1];
     const dbar = $('#doneBar');
     if (dbar) {
-      const preview = String(latest.text || '').replace(/\s+/g, ' ').slice(0, 65);
+      const preview = String(latest.text || '').replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 65);
       dbar.innerHTML = `<span>✅ <b>${esc(latest.authorName)} 已完成回复</b> (#${latest.seq})：${esc(preview)}</span>` +
         `<span style="display:inline-flex;gap:6px;flex:0 0 auto">` +
         `<button class="primary" style="padding:2px 9px;font-size:12px" onclick="jumpToMsg('${latest.id}');dismissDoneBar()">查看成果</button>` +
@@ -3081,6 +3276,7 @@ function bubble(m) {
   const thoughtHtml = renderThoughtFold(m.thought);
   const html = m.text.length>1500 ? '<details class="longReport"><summary>'+esc(m.text.slice(0,175))+'… 展开全文（'+m.text.length+' 字）</summary>'+renderMd(m.text)+'</details>':renderMd(m.text);
   const delivHtml = renderDeliverableBar(m);
+  const routingHtml = renderRoutingBar(m);
   const raw = esc(JSON.stringify(m.text));
   let quoteHtml = '';
   if (m.replyTo) {
@@ -3104,7 +3300,7 @@ function bubble(m) {
         <button onclick="copyMsg(this, ${raw})" data-tip="复制这条消息的完整纯文本内容">复制</button>
         <button class="danger-act" onclick="recallMsg('${m.id}')" data-tip="撤回消息：从当前对话中删除，不再进入后续 Agent 上下文；撤回自己发的消息会自动放回输入框方便修改重发">撤回</button>
       </div>
-      <div class="bubble md">${thoughtHtml}${quoteHtml}${html}${delivHtml}</div>
+      <div class="bubble md">${thoughtHtml}${quoteHtml}${html}${delivHtml}${routingHtml}</div>
     </div>
   </div>`;
 }
@@ -3844,6 +4040,9 @@ function openInvite() {
   if ($('#invBrand')) $('#invBrand').value = '';
   if ($('#invAllowEdit')) $('#invAllowEdit').checked = false;
   if ($('#invAllowExec')) $('#invAllowExec').checked = false;
+  if ($('#invEffort')) $('#invEffort').value = '';
+  if ($('#invContext')) $('#invContext').value = '';
+  if ($('#invContextWindow')) $('#invContextWindow').value = '';
   $('#tokenLine').style.display = 'none';
   if ($('#invLaunchBtn')) $('#invLaunchBtn').style.display = 'none';
   invRoleCat = 'cat:core';
@@ -4123,6 +4322,16 @@ async function registerAgent(autoLaunch = true) {
       }),
     });
     inviteCtx.registered = { ...r, name };
+    const invPrefs = {};
+    if ($('#invEffort') && $('#invEffort').value) invPrefs.effort = $('#invEffort').value;
+    if ($('#invContext') && $('#invContext').value) invPrefs.context = Number($('#invContext').value);
+    if ($('#invContextWindow') && $('#invContextWindow').value) invPrefs.contextWindow = $('#invContextWindow').value;
+    if (Object.keys(invPrefs).length) {
+      await api('/api/human/run-options', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: currentRoom, scope: r.agentId, preferences: invPrefs }),
+      });
+    }
     updateInviteText();
     const tl = $('#tokenLine');
     tl.style.display = 'block';
@@ -4707,7 +4916,7 @@ function openBridgeModal(aid) {
         refresh();
       }).catch(()=>{});
   }
-  $('#brSub').textContent = `角色：${a.role || '协作者'}${modelNote} · 状态：${stStr}${pauseNote} · 近1h调用 ${u.callsHour || 0}/${u.maxCallsHour ?? 30} · 估算 ${u.tokens || 0} tok（PASS省 ${u.passCount || 0} 次）`;
+  $('#brSub').textContent = `角色：${a.role || '协作者'}${modelNote} · 状态：${stStr}${pauseNote} · 近1h调用 ${u.callsHour || 0}/${u.maxCallsHour ? u.maxCallsHour : '不限'} · 估算 ${u.tokens || 0} tok（PASS省 ${u.passCount || 0} 次）`;
 
   const presets = state.bridgePresets || [];
   let defPreset = presets.find((p) => p.id === cfg.preset) || null;
@@ -4728,8 +4937,8 @@ function openBridgeModal(aid) {
   $('#brCooldown').value = cfg.cooldown ?? 0;
   $('#brHopLimit').value = cfg.hopLimit ?? 8;
   $('#brMaxReply').value = cfg.maxReply ?? 1500;
-  $('#brMaxCalls').value = u.maxCallsHour ?? 30;
-  $('#brMaxTokens').value = u.maxTokensRoom ?? 120000;
+  $('#brMaxCalls').value = u.maxCallsHour ?? 0;
+  $('#brMaxTokens').value = u.maxTokensRoom ?? 0;
   $('#brResume').checked = !!cfg.resume;
   if ($('#brListenMode')) $('#brListenMode').value = a.listenMode || 'unconfirmed';
   $('#brPushWrap').hidden = a.listenMode !== 'window_push';
@@ -4738,6 +4947,10 @@ function openBridgeModal(aid) {
   if ($('#brIsLead')) $('#brIsLead').checked = !!a.isLead;
   if ($('#brAllowEdit')) $('#brAllowEdit').checked = !!a.cliAllowEdit;
   if ($('#brAllowExec')) $('#brAllowExec').checked = !!a.cliAllowExec;
+  const mOpt = (state.runOptions && state.runOptions[aid]) || {};
+  if ($('#brEffort')) $('#brEffort').value = mOpt.effort || '';
+  if ($('#brContext')) $('#brContext').value = mOpt.context ? String(mOpt.context) : '';
+  if ($('#brContextWindow')) $('#brContextWindow').value = mOpt.contextWindow || '';
   if ($('#brWinHint')) $('#brWinHint').value = a.targetTitleHint || '';
   $('#brPauseBtn').textContent = u.paused ? '▶ 恢复此Agent' : '⏸ 暂停此Agent';
   $('#brStopBtn').style.display = br.running ? 'inline-block' : 'none';
@@ -4760,9 +4973,25 @@ if ($('#brPresets')) {
   });
 }
 
+async function _saveMemberRunOptionsInline() {
+  if (!brAgentId || !currentRoom) return;
+  const base = { ...((state.runOptions && state.runOptions[brAgentId]) || {}) };
+  const eff = $('#brEffort') ? $('#brEffort').value : '';
+  const ctx = $('#brContext') ? $('#brContext').value : '';
+  const cw = $('#brContextWindow') ? $('#brContextWindow').value : '';
+  if (eff) base.effort = eff; else delete base.effort;
+  if (ctx) base.context = Number(ctx); else delete base.context;
+  if (cw) base.contextWindow = cw; else delete base.contextWindow;
+  await api('/api/human/run-options', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roomId: currentRoom, scope: brAgentId, preferences: base }),
+  });
+}
+
 async function saveMemberListenConfig() {
   if (!brAgentId || !currentRoom) return;
   try {
+    await _saveMemberRunOptionsInline();
     const r = await api('/api/human/members/listen-config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -4934,6 +5163,7 @@ async function startBridge() {
   if (!cmd) { toast('请填写启动命令'); return; }
   await saveAgentBudget();
   try {
+    await _saveMemberRunOptionsInline();
     const selBtn = $('#brPresets button.sel');
     const presetObj = selBtn ? (state.bridgePresets || []).find((x) => x.name === selBtn.textContent) : null;
     await api('/api/human/bridge/start', {
@@ -5455,6 +5685,16 @@ async function wizAddRole(autoLaunch) {
         ...(listenMode === 'window_push' ? { pushHandoff: $('#wPushHandoff').value } : {}),
       }),
     });
+    const wizPrefs = {};
+    if ($('#wEffort') && $('#wEffort').value) wizPrefs.effort = $('#wEffort').value;
+    if ($('#wContext') && $('#wContext').value) wizPrefs.context = Number($('#wContext').value);
+    if ($('#wContextWindow') && $('#wContextWindow').value) wizPrefs.contextWindow = $('#wContextWindow').value;
+    if (Object.keys(wizPrefs).length) {
+      await api('/api/human/run-options', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: wizRoomId, scope: r.agentId, preferences: wizPrefs }),
+      });
+    }
     const base = location.origin;
     const setupPrompt = listenMode === 'window_push'
       ? `【模式 B 桌面窗口协作 · 建议命名：${convTitle}】\n` +

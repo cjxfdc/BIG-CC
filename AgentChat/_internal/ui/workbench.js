@@ -93,7 +93,7 @@ function openWorkboard() {
     <select id="wb-room" aria-label="按空间筛选">${wbOptions(state.rooms || [], wbState.room, '全部空间')}</select>
     <select id="wb-agent" aria-label="按成员筛选"></select>
     <label><input type="checkbox" id="wb-archived" ${wbState.archived ? 'checked' : ''}> 包含归档</label>
-    ${wbBtn('协作中心', 'matrix')}${wbBtn('团队与流程模板', 'workflows')}${wbBtn('刷新', 'refresh')}
+    ${wbBtn('协作中心', 'matrix')}${wbBtn('团队与流程模板', 'workflows')}${wbBtn('终稿与取消复核', 'final-audit', wbState.room || currentRoom)}${wbBtn('刷新', 'refresh')}
   </div><div id="wb-list" aria-live="polite">正在读取任务…</div>`);
   wbAgentOptions();
   $('#wb-room').onchange = () => {
@@ -292,21 +292,37 @@ async function openArtifacts(rid = currentRoom) {
     const fromDetail = wbState.job && wbState.job.roomId === rid ? wbState.job : null;
     const source = wbSource && wbSource.room === rid ? wbSource : null;
     wbState.humans = humans;
+    const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
+    const renderCandidate = (x, i) => {
+      if (x.status === 'ambiguous') {
+        return `<div class="wb-cand-ambig"><p class="wb-meta">⚠ 待确认多路径 · ${esc(x.path)} · 来源 #${x.seq}（${esc(x.name || '')}）· ${esc(x.reason || '')}</p>` +
+          `<div class="wb-actions">` + (x.matches || []).map((m, mi) =>
+            `<button type="button" data-file="${i}" data-match="${mi}">核对并登记：${esc(m.dirLabel || m.dirId)} / ${esc(m.path)}（${esc(fmtSize(m.size || 0))} · SHA-256 ${esc((m.sha256 || '').slice(0, 8))}）</button>`
+          ).join('') + `</div></div>`;
+      }
+      if (x.status === 'missing') {
+        return `<p class="wb-meta">⚠ 文件缺失 · ${esc(x.path)} · 来源 #${x.seq}（${esc(x.name || '')}）· ${esc(x.reason || '映射目录中未找到')}</p>`;
+      }
+      return `<p class="wb-meta">待确认文件 · <strong>${esc(x.dirLabel ? x.dirLabel + ' / ' : '')}${esc(x.path)}</strong> · 来源 #${x.seq}${x.name ? '（' + esc(x.name) + '）' : ''}` +
+        `${x.size ? ' · ' + esc(fmtSize(x.size)) : ''}${x.mtimeMs ? ' · ' + esc(wbWhen(x.mtimeMs)) : ''}${x.sha256 ? ' · SHA-256 ' + esc(x.sha256.slice(0, 10)) : ''}` +
+        ` <button type="button" data-file="${i}">核对并登记</button></p>`;
+    };
     $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('跨空间总览', 'board')}
-      ${fromDetail ? wbBtn('返回派单详情', 'detail', fromDetail.jobId, rid) : ''}${wbBtn('刷新成果', 'artifacts', rid)}
+      ${fromDetail ? wbBtn('返回派单详情', 'detail', fromDetail.jobId, rid) : ''}${wbBtn('终稿与取消复核', 'final-audit', rid)}${wbBtn('刷新成果', 'artifacts', rid)}
       ${artifacts.length ? wbBtn('导出成果及拍板清单', 'export-artifacts') : ''}</div>
       <p class="wb-meta">${esc(room?.name || rid)}${source ? ' · 已选来源 #' + source.seq : ''}</p>
       <div class="wb-actions" id="artFilter">${['全部','正文','文件','拍板'].map((x,i)=>'<button data-filter="'+i+'">'+x+'</button>').join('')}</div>
       <section id="artList">${artifacts.map(wbArtifact).join('') || '<p>尚无交付或登记的成果。</p>'}</section>
-      <section id="artPending">${candidates.map((x,i)=>'<p class="wb-meta">待确认文件 · '+esc(x.path)+' · #'+x.seq+' <button data-file="'+i+'">核对并登记</button></p>').join('')}
+      <section id="artPending">${candidates.map(renderCandidate).join('')}
       ${prior.map((x,i)=>'<p class="wb-meta">历史正文 · #'+x.seq+' '+esc(x.summary)+' <button data-prior="'+i+'">补录历史正文</button></p>').join('')}</section>
-      <details id="manualRegister" ${fromDetail||source||!artifacts.length?'open':''}><summary>登记文件 · 仅留存当前版本</summary>
+      <details id="manualRegister" ${fromDetail||source||!artifacts.length?'open':''}><summary>登记文件 · 登记前核对相对路径与摘要</summary>
       ${dirs.length ? `<form class="wb-form" id="wb-register">
         <label>映射目录<select id="wb-dir">${dirs.map((d) => `<option value="${esc(d.id)}">${esc(d.label || d.path)}</option>`).join('')}</select></label>
-        <label>相对文件路径<input id="wb-file" placeholder="例如：交付/审计意见.docx" required></label>
+        <label>相对文件路径<input id="wb-file" placeholder="例如：交付/报告.txt" required></label>
+        <div id="wb-file-preview" class="wb-meta" style="padding:8px 10px;border:1px dashed var(--line2);border-radius:8px;display:none"></div>
         <label>依据消息<select id="wb-register-source">${wbOptions(humans.map((m) => ({ id: m.id, name: '#' + m.seq + (m.humanOrigin === 'relay' ? ' 人工代传 · ' : ' ') + m.text.slice(0, 55) })), source?.id, '手动登记（无依据消息）')}${source && !humans.some((m) => m.id === source.id) ? `<option value="${esc(source.id)}" selected>已选消息 #${source.seq}</option>` : ''}</select></label>
         ${fromDetail && fromDetail.result ? '<label><span><input type="checkbox" id="wb-register-job"> 关联详情中的派单及结果</span></label>' : ''}
-        <div><button type="submit">登记并留存版本</button></div>
+        <div class="wb-actions"><button type="button" id="wb-inspect-btn">核对原件信息</button><button type="submit">登记并留存版本</button></div>
       </form>` : '<p>在空间中添加映射目录后可登记文件。</p>'}
       </details>
       <div id="wb-output"></div>`;
@@ -315,32 +331,81 @@ async function openArtifacts(rid = currentRoom) {
       const i=Number(e.target.dataset.filter);
       $('#artList').innerHTML=artifacts.filter(a=>!i||(i===1?a.dirId==='@delivery':i===2?a.dirId!=='@delivery':a.versions.some(v=>v.decisions.length))).map(wbArtifact).join('')||'<p>暂无此类成果。</p>';
       $('#artPending').hidden=i===3;
-      $('#artPending').querySelectorAll('[data-file]').forEach(el=>el.parentElement.hidden=i===1);
+      $('#artPending').querySelectorAll('[data-file]').forEach(el=>{const box=el.closest('.wb-cand-ambig')||el.parentElement;if(box)box.hidden=i===1;});
       $('#artPending').querySelectorAll('[data-prior]').forEach(el=>el.parentElement.hidden=i===2);
     };
     const form = $('#wb-register');
-    let candidate=null;
+    let candidate = null;
+    let verifiedInspect = null;
+    const renderPreview = (info, srcInfo = null) => {
+      const box = $('#wb-file-preview');
+      if (!box) return;
+      if (!info) { box.style.display = 'none'; box.innerHTML = ''; return; }
+      box.style.display = 'block';
+      box.innerHTML =
+        `<div><strong>登记前核对</strong> · ${esc(info.dirLabel || info.dirId)} / <code>${esc(info.path)}</code></div>` +
+        `<div>大小：${esc(fmtSize(info.size || 0))} · 修改时间：${esc(wbWhen(info.mtimeMs))}${srcInfo ? ' · 来源 #' + srcInfo.seq + ' ' + esc(srcInfo.name || '') : ''}</div>` +
+        `<div>SHA-256：<code>${esc(info.sha256 || '')}</code>（提交时将再次核对原件是否变动）</div>`;
+    };
+    const inspectCurrent = async (srcInfo = null) => {
+      if (!form) return null;
+      const dirId = $('#wb-dir').value;
+      const relPath = $('#wb-file').value.trim();
+      if (!dirId || !relPath) return null;
+      try {
+        const info = await wbGet('artifacts/inspect', { room: rid, dirId, path: relPath });
+        verifiedInspect = info;
+        $('#wb-file').value = info.path;
+        renderPreview(info, srcInfo);
+        return info;
+      } catch (err) {
+        verifiedInspect = null;
+        renderPreview(null);
+        toast(err.message);
+        return null;
+      }
+    };
+    if (form) {
+      $('#wb-dir').onchange = () => { verifiedInspect = null; renderPreview(null); };
+      $('#wb-file').oninput = () => { verifiedInspect = null; renderPreview(null); };
+      $('#wb-inspect-btn').onclick = () => inspectCurrent(candidate);
+    }
     $('#artPending').onclick=async e=>{
-      const x=candidates[e.target.dataset.file],h=prior[e.target.dataset.prior];
-      if(x){
-        if(!form)return toast('请先授权映射目录');
-        candidate=x;
-        $('#manualRegister').open=true;
-        $('#wb-file').value=x.path;
+      const btn = e.target.closest('button[data-file],button[data-prior]');
+      if (!btn) return;
+      const x = btn.dataset.file !== undefined ? candidates[Number(btn.dataset.file)] : null;
+      const h = btn.dataset.prior !== undefined ? prior[Number(btn.dataset.prior)] : null;
+      if (x) {
+        if (!form) return toast('请先授权映射目录');
+        const picked = btn.dataset.match !== undefined ? (x.matches || [])[Number(btn.dataset.match)] : x;
+        if (!picked || !picked.dirId) return toast('请先选择具体的映射目录与文件路径');
+        candidate = { ...x, dirId: picked.dirId, dirLabel: picked.dirLabel, path: picked.path };
+        $('#manualRegister').open = true;
+        $('#wb-dir').value = picked.dirId;
+        $('#wb-file').value = picked.path;
+        await inspectCurrent(candidate);
         $('#wb-file').focus();
-        toast('请核实目录与文件，仅登记当前版本');
-      }else if(h){
-        try{await wbPost('artifacts/history',{roomId:rid,jobId:h.job});await openArtifacts(rid)}
-        catch(err){toast(err.message)}
+        toast('已加载原件路径与摘要，请核对后点击登记');
+      } else if (h) {
+        try { await wbPost('artifacts/history', { roomId: rid, jobId: h.job }); await openArtifacts(rid); }
+        catch (err) { toast(err.message); }
       }
     };
     const registrationIds = new Map();
     if (form) form.onsubmit = async (event) => {
       event.preventDefault();
       const attached = $('#wb-register-job')?.checked ? fromDetail : null;
-      const payload = { roomId: rid, dirId: $('#wb-dir').value, path: $('#wb-file').value.trim(),
-        messageId: candidate?.message || attached?.result.id || $('#wb-register-source').value, jobId: candidate?.job || attached?.jobId || '',
-        relay: attached?.result.humanOrigin === 'relay' };
+      const dirId = $('#wb-dir').value;
+      const relPath = $('#wb-file').value.trim();
+      const expectedSha256 = (verifiedInspect && verifiedInspect.dirId === dirId && verifiedInspect.path === relPath)
+        ? verifiedInspect.sha256 : '';
+      const payload = {
+        roomId: rid, dirId, path: relPath,
+        messageId: candidate?.message || attached?.result.id || $('#wb-register-source').value,
+        jobId: candidate?.job || attached?.jobId || '',
+        relay: attached?.result.humanOrigin === 'relay',
+        ...(expectedSha256 ? { expectedSha256 } : {}),
+      };
       const signature = JSON.stringify(payload);
       if (!registrationIds.has(signature)) registrationIds.set(signature, crypto.randomUUID());
       const submit = form.querySelector('button[type=submit]');
@@ -520,6 +585,7 @@ wb.addEventListener('click', async (event) => {
       }
     }
     if (action === 'board') openWorkboard();
+    if (action === 'final-audit') await openFinalDeliveryAudit(key || currentRoom);
     if (action === 'refresh' || action === 'more') await loadWorkboard(action === 'more');
     if (action === 'detail') await openWorkJob(extra, key);
     if (action === 'artifacts') await openArtifacts(key);
@@ -576,7 +642,18 @@ function updateFollow(){
   wbHistoryButton.textContent='↓ 滚动到最新'+(count?' · '+count+' 条新消息':'');
   const badge=$('#roomResults');
   badge.textContent='成果 '+(roomOf()?.statusInfo?.artifacts||0);
-  $('#onceOptions').textContent=taskOptions.has(currentRoom)?'本次已设置':'本次设置';
+  const opt=taskOptions.get(currentRoom);
+  const effLbl={minimal:'极简',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高',default:'默认'};
+  if(opt && Object.keys(opt).length){
+    const parts=[];
+    if(opt.effort)parts.push(effLbl[opt.effort]||opt.effort);
+    if(opt.contextWindow)parts.push('窗口'+opt.contextWindow);
+    else if(opt.context)parts.push(Math.round(opt.context/1000)+'k');
+    if(opt.model && !parts.length)parts.push(opt.model);
+    $('#onceOptions').textContent='🎛 '+(parts.length?parts.join(' · '):'已设置');
+  }else{
+    $('#onceOptions').textContent='🎛 强度与上下文';
+  }
 }
 feedNode.addEventListener('scroll',watchScroll,{passive:true});
 async function goLatest(){
@@ -609,25 +686,65 @@ function selectSettings(scope,job=null){
   const member=state.members.find(a=>a.id===scope||a.id===job?.agentId);
   const mode=member?.listenMode||job?.mode;
   const cfg=state.bridgeCfgs?.[member?.id]||{};
-  const supports=mode!=='headless_cli'||/codex|\{effort\}/i.test(cfg.cmd||member?.clientType||'');
+  const cmdHint=(cfg.cmd||'')+' '+(member?.clientType||'')+' '+(member?.name||'');
+  const isCodebuddy=/workbuddy|codebuddy/i.test(cmdHint);
+  const isCodex=/codex/i.test(cmdHint);
+  const isClaude=/claude/i.test(cmdHint);
+  const hasPlaceholder=/\{effort\}/i.test(cfg.cmd||'');
+  const supportsEffort=mode!=='headless_cli'||isCodebuddy||isCodex||isClaude||hasPlaceholder;
+  const effortOpts=(!supportsEffort)?''
+    :(isCodex&&!isCodebuddy&&!hasPlaceholder)
+      ?'<option value="low">低（low）</option><option value="medium">中（medium）</option><option value="high">高（high）</option><option value="xhigh">极高（xhigh）</option>'
+    :(isClaude&&!isCodebuddy&&!hasPlaceholder)
+      ?'<option value="low">低（low）</option><option value="medium">中（medium）</option><option value="high">高（high）</option><option value="max">最高（max）</option>'
+    :'<option value="minimal">极简（minimal）</option><option value="low">低（low）</option><option value="medium">中（medium）</option><option value="high">高（high）</option><option value="xhigh">极高（xhigh）</option><option value="max">最高（max）</option>';
   const title=scope==='once'?'本次派单':scope==='room'?'空间默认':job?'未领取任务':member?.name;
-  wbShow('settings',title+' · 模型与材料', '<form class="wb-form" id="runForm">'+
-    '<p class="wb-meta">任务优先于成员，其次使用空间默认。留空继承。领取后锁定。</p>'+
+  const hasCwPlaceholder = /\{context_window\}/i.test(cfg.cmd || '');
+  const cwSupportNote = mode === 'window_push'
+    ? '模式 B 外部窗口：仅作为提示写入派单，窗口大小由外部客户端决定。'
+    : mode === 'long_poll'
+      ? '模式 C 长轮询：按外部客户端能力领取，未回报则标为未核实。'
+      : (isCodebuddy || hasCwPlaceholder)
+        ? '模式 A：当前接入端支持下发 --context-window 参数（旧版 CLI 若不支持会在回执注明未下发及原因）。'
+        : '模式 A：当前命令未声明 {context_window} 且非 CodeBuddy CLI，设置窗口偏好将标注「窗口参数未下发及原因」，不会伪装已生效。';
+  wbShow('settings',title+' · 历史范围、输入预算与模型窗口', '<form class="wb-form" id="runForm">'+
+    '<p class="wb-meta">优先级：本次派单 &gt; 成员默认 &gt; 空间默认；留空表示继承，任务领取后锁定。</p>'+
+    '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">1. 模型与思考强度</legend>'+
     '<label>模型名称<input name="model" maxlength="80" placeholder="沿用接入设置，支持手填"></label>'+
     '<label>思考强度<select name="effort"><option value="">继承</option><option value="default">客户端默认</option>'+
-    (supports?'<option value="low">低</option><option value="medium">中</option><option value="high">高</option>':'')+'</select></label>'+
-    '<p class="wb-meta">'+(mode==='window_push'?'外部客户端设置，仅提供建议。':mode==='long_poll'?'按客户端能力领取，未回报则未核实。':'A 通过 Codex 参数或明确配置的 {model}、{effort} 占位符传递。参数不兼容将停止。')+
-    ' 账号及模型窗口未知，以下是本次材料预算，非累计费用上限。</p>'+
-    '<label>上下文范围<select id="presetRange"><option value="">继承或自定义</option><option value="8000">精简 · 8 千字</option><option value="32000">标准 · 3.2 万字</option><option value="96000">深入 · 9.6 万字</option></select></label>'+
-    '<label>输入与输出合计字数<input type="number" min="1024" max="500000" name="context" placeholder="默认 32000，预留最多 4096 字输出"></label>'+
-    '<label>输出要求<select name="output"><option value="">继承</option><option value="short">群内简答</option><option value="full">完整交付</option><option value="summary">摘要附全文</option></select></label>'+
-    '<p class="wb-meta">置顶的人类消息作为固定要求。独立核对仅使用指定版本。'+(scope==='once'?'仅用于下一条群聊派单。':'')+'</p>'+
+    effortOpts+'</select></label></fieldset>'+
+    '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">2. 历史范围与输入字数预算</legend>'+
+    '<label>历史范围<select name="historyMode"><option value="">继承（默认按预算自动扩展）</option><option value="auto">按预算自动扩展（高预算纳入更多历史）</option><option value="stage">本阶段（自截断点起）</option><option value="recent">仅最近窗口（前 12 / 后 6 条）</option><option value="all">全部历史（受输入字数预算约束）</option><option value="selected">仅指定消息 + 触发消息</option></select></label>'+
+    '<label>指定补入消息序号（选填，逗号分隔如 1,5,12）<input name="selectedSeqs" placeholder="例如：1, 5, 12（优先纳入，与置顶硬约束并列）"></label>'+
+    '<label>输入字数预算<select id="presetRange"><option value="">继承或自定义</option><option value="8000">精简 · 8 千字</option><option value="32000">标准 · 3.2 万字</option><option value="96000">深入 · 9.6 万字</option><option value="200000">超长 · 20 万字</option><option value="400000">极长 · 40 万字</option></select></label>'+
+    '<label>自定义输入与输出合计字数<input type="number" min="1024" max="500000" name="context" placeholder="默认 32000，预留最多 4096 字输出"></label></fieldset>'+
+    '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">3. 模型窗口与输出要求</legend>'+
+    '<label>模型上下文窗口<select name="contextWindow">'+
+    '<option value="">继承</option><option value="auto">自动匹配模型上限（auto）</option><option value="default">客户端默认（default）</option>'+
+    '<option value="max">最大上下文窗口（max）</option><option value="64000">64k tokens</option><option value="128000">128k tokens</option><option value="200000">200k tokens</option><option value="400000">400k tokens</option></select></label>'+
+    '<p class="wb-meta">'+esc(cwSupportNote)+'</p>'+
+    '<label>输出要求<select name="output"><option value="">继承</option><option value="short">群内简答</option><option value="full">完整交付</option><option value="summary">摘要附全文</option></select></label></fieldset>'+
+    '<p class="wb-meta" id="runParamPreview"></p>'+
+    '<p class="wb-meta">置顶的人类消息作为固定硬约束优先保留；首轮独立核对严格隔离历史与工作目录。'+(scope==='once'?'仅用于下一条群聊派单。':'')+'</p>'+
     '<div class="wb-actions"><button type="submit">保存设置</button><button type="button" id="clearOptions">清空设置</button>'+
     (scope==='once'?'<button type="button" id="spaceOptions">空间默认</button>':'')+'</div></form>');
   const f=$('#runForm');
-  for(const [k,v] of Object.entries(current||{}))if(f.elements[k])f.elements[k].value=v;
-  $('#presetRange').onchange=e=>f.elements.context.value=e.target.value;
-  $('#clearOptions').onclick=()=>f.reset();
+  for(const [k,v] of Object.entries(current||{}))if(f.elements[k])f.elements[k].value=Array.isArray(v)?v.join(','):v;
+  if(current?.context && [...$('#presetRange').options].some(o=>o.value===String(current.context)))$('#presetRange').value=String(current.context);
+  const updatePreview = () => {
+    const hmLbl = { auto: '按预算自动扩展', stage: '本阶段', recent: '最近窗口(12+6)', all: '全部历史', selected: '仅指定消息' };
+    const hm = f.elements.historyMode.value || 'auto';
+    const ctx = f.elements.context.value || '32000';
+    const cw = f.elements.contextWindow.value || '客户端默认';
+    const ef = f.elements.effort.value || '默认';
+    const md = f.elements.model.value || '沿用接入模型';
+    $('#runParamPreview').textContent = `实传预览：历史范围=${hmLbl[hm] || hm} ｜ 输入预算=${ctx}字 ｜ 模型窗口=${cw} ｜ 实传参数=${md} / 强度 ${ef}`;
+  };
+  f.addEventListener('input', updatePreview);
+  f.addEventListener('change', updatePreview);
+  updatePreview();
+  $('#presetRange').onchange=e=>{f.elements.context.value=e.target.value;updatePreview();};
+  $('#clearOptions').onclick=()=>{f.reset();updatePreview();};
   if($('#spaceOptions'))$('#spaceOptions').onclick=()=>selectSettings('room');
   f.onsubmit=async e=>{
     e.preventDefault();
@@ -643,12 +760,106 @@ function selectSettings(scope,job=null){
 }
 function runInfo(job){
   const p=job.preferences||{},r=job.report||{};
-  const setting=[p.model||'沿用成员模型',p.effort||'默认',p.context||32000,
-    ({full:'完整交付',summary:'摘要附全文',short:'简答'})[p.output]||'完整交付'].join(' · ');
+  const hmLbl={auto:'按预算自动扩展',recent:'仅最近窗口',stage:'本阶段',all:'全部历史',selected:'指定消息'};
+  const setting=[p.model||'沿用成员模型',p.effort||'默认',({full:'完整交付',summary:'摘要附全文',short:'简答'})[p.output]||'完整交付'].join(' · ');
+  const histRange = r.historyRange || (hmLbl[p.historyMode || 'auto'] || '按预算自动扩展');
+  const budgetTxt = r.inputBudget || ((p.context || 32000) + ' 字');
+  const winTxt = (r.modelWindow || p.contextWindow || '客户端默认') + (r.windowStatus ? '（' + r.windowStatus + '）' : '');
   return '<section class="runSummary"><strong>'+esc(job.routing||r.failure||'任务记录')+'</strong>'+
    (job.status==='pending'?' <button id="editRun" onclick="selectSettings(wbState.job.jobId,wbState.job)">本单设置</button>':'')+
-   '<details><summary>模型回执与本次材料</summary><p>用户选择　'+esc(setting)+'</p><p>已传参数　'+esc(r.sent||(job.mode==='window_push'?'外部客户端设置':'未核实'))+
-   '</p><p>客户端上报　'+esc([r.reportedModel||'模型未知',r.reportedEffort||'强度未核实',r.window||'窗口未知',r.capabilities||''].join(' · '))+
-   '</p><p>实际模型　'+esc(job.modelSource==='runtime'?job.model:'未核实')+'</p><p>输入　'+esc([r.inputChars&&r.inputChars+' 字',r.materials||'客户端未回报',r.omitted,r.failure].filter(Boolean).join(' · '))+
-   '</p><p>触发 #'+esc(job.triggerSeq)+' · 后继 '+esc(job.followups?.join('、')||'无')+'</p></details></section>';
+   '<details open><summary>历史范围、输入预算、模型窗口与实传参数</summary>'+
+   '<p>用户偏好　'+esc(setting)+'</p>'+
+   '<p>历史范围　'+esc(histRange)+'</p>'+
+   '<p>输入预算　'+esc(budgetTxt)+(r.inputChars?' · 实送 '+esc(r.inputChars)+' 字':'')+'</p>'+
+   '<p>模型窗口　'+esc(winTxt)+'</p>'+
+   '<p>实传参数　'+esc(r.sent||(job.mode==='window_push'?'外部客户端设置':'未核实'))+'</p>'+
+   '<p>客户端上报　'+esc([r.reportedModel||'模型未知',r.reportedEffort||'强度未核实',r.window||'窗口未知',r.capabilities||''].filter(Boolean).join(' · '))+'</p>'+
+   '<p>实际模型　'+esc(job.modelSource==='runtime'?job.model:'未核实')+'</p>'+
+   '<p>材料与省略　'+esc([r.materials||'客户端未回报',r.omitted,r.failure].filter(Boolean).join(' · '))+'</p>'+
+   '<p>触发 #'+esc(job.triggerSeq)+' · 后继 '+esc(job.followups?.join('、')||'无')+'</p></details></section>';
 }
+
+async function openFinalDeliveryConfirm(rid, msgId) {
+  if (!rid || !msgId) return;
+  wbShow('final-confirm', '确认终稿交付与剩余任务处理', '正在核查未完成任务…');
+  try {
+    const info = await wbGet('final-delivery/preview', { room: rid, msgId });
+    const affected = info.affectedTasks || [];
+    const m = info.message || {};
+    const listHtml = affected.length
+      ? `<h3>受影响的未完成任务（${affected.length} 条）</h3><ul>` + affected.map((t) =>
+          `<li class="wb-meta">#${t.triggerSeq} · <strong>${esc(t.agentName)}</strong>（${esc(t.status)}${t.latestAttemptStatus ? '/' + esc(t.latestAttemptStatus) : ''}）· ${esc(t.triggerText || '')}</li>`
+        ).join('') + `</ul><p class="wb-meta">系统不会静默取消他人任务，请明确选择处理方式：</p>`
+      : `<p class="wb-meta">当前无其他未完成任务，确认后将锁定本轮终稿，其余角色保持静默直至您开启新一轮。</p>`;
+    const actionsHtml = affected.length
+      ? `<button type="button" id="fdKeepBtn">标记终稿并保留上述任务继续执行</button><button type="button" id="fdCancelBtn" class="primary">确认收尾锁群并取消未开始任务</button>`
+      : `<button type="button" id="fdLockBtn" class="primary">确认终稿并锁群</button>`;
+    $('#wb-content').innerHTML =
+      `<h3>待确认终稿消息 · #${m.seq || ''} ${esc(m.authorName || '')}</h3>` +
+      `<div class="wb-text">${esc(m.text || '')}</div>${listHtml}` +
+      `<div class="wb-actions">${actionsHtml}${wbBtn('查看终稿与取消复核', 'final-audit', rid)}</div>`;
+    const submitPolicy = async (policy) => {
+      try {
+        const res = await wbPost('final-delivery/confirm', { roomId: rid, msgId, remainingPolicy: policy });
+        toast(res.roomLocked ? '已确认终稿并锁群' : '已记录终稿里程碑，保留其余任务继续执行');
+        wb.close();
+        await refresh();
+      } catch (err) { toast(err.message); }
+    };
+    if ($('#fdKeepBtn')) $('#fdKeepBtn').onclick = () => submitPolicy('keep_running');
+    if ($('#fdCancelBtn')) $('#fdCancelBtn').onclick = () => submitPolicy('cancel_pending');
+    if ($('#fdLockBtn')) $('#fdLockBtn').onclick = () => submitPolicy('');
+  } catch (err) {
+    $('#wb-content').textContent = err.message;
+  }
+}
+window.openFinalDeliveryConfirm = openFinalDeliveryConfirm;
+
+async function openFinalDeliveryAudit(rid = currentRoom) {
+  if (!rid) return;
+  wbShow('final-audit', '终稿锁群与被取消任务复核（只读清单）', '正在读取…');
+  try {
+    const data = await wbGet('final-delivery/audit', { room: rid });
+    const records = data.records || [];
+    const policyLbl = { none: '无剩余任务', cancel_pending: '收尾并取消未开始任务', keep_running: '保留其余任务继续执行' };
+    const srcLbl = { explicit_agent: 'Agent 明确终稿标记', human_confirm: '人工结构化确认', legacy_inferred: '旧版本锁群记录' };
+    const html = records.length ? records.map((rec) => {
+      const tasks = rec.affectedTasks || [];
+      const rows = tasks.length ? tasks.map((t) => {
+        const canRestore = Boolean(t.restorable);
+        return `<li class="wb-meta" style="margin:6px 0">` +
+          (canRestore ? `<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" class="fd-restore-chk" value="${esc(t.jobId)}">` : `<span>⛔ `) +
+          `<strong>${esc(t.agentName)}</strong> · #${t.triggerSeq} · 当前状态：${esc(t.status)}${t.latestAttemptStatus ? ' / 尝试 ' + esc(t.latestAttemptStatus) : ''}` +
+          ` · ${esc(t.triggerText || '')}` +
+          (canRestore ? `（可选择恢复）</label>` : `（不可自动重发：${esc(t.restoreBlockedReason || '')}）</span>`) +
+          `</li>`;
+      }).join('') : '<p class="wb-meta">本次记录未取消其他任务。</p>';
+      return `<section class="wb-artifact" style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px">` +
+        `<div><strong>终稿消息 #${rec.msgSeq || '-'} · ${esc(rec.actorName || '')}</strong> · ${esc(srcLbl[rec.triggerSource] || rec.triggerSource)} · ${esc(policyLbl[rec.remainingPolicy] || rec.remainingPolicy)}</div>` +
+        `<p class="wb-meta">触发时间：${esc(wbWhen(rec.triggeredAt))}</p>` +
+        (rec.msgText ? `<div class="wb-text">${esc(rec.msgText)}</div>` : '') +
+        `<ul>${rows}</ul></section>`;
+    }).join('') : '<p class="wb-meta">本空间暂无终稿锁群或被取消任务的记录。</p>';
+    const anyRestorable = records.some((r) => (r.affectedTasks || []).some((t) => t.restorable));
+    $('#wb-content').innerHTML =
+      `<div class="wb-actions">${wbBtn('跨空间总览', 'board')}${wbBtn('空间成果', 'artifacts', rid)}${wbBtn('刷新清单', 'final-audit', rid)}</div>` +
+      `<p class="wb-meta">仅未启动/未送达的终稿误取消任务可由人工勾选恢复；已送达或待核实任务严格禁止自动重发。</p>` +
+      html +
+      (anyRestorable ? `<div class="wb-actions"><button type="button" id="fdRestoreBtn" class="primary">恢复所选已取消任务</button></div>` : '');
+    if ($('#fdRestoreBtn')) {
+      $('#fdRestoreBtn').onclick = async () => {
+        const ids = [...document.querySelectorAll('.fd-restore-chk:checked')].map((el) => el.value);
+        if (!ids.length) return toast('请先勾选要恢复的任务');
+        try {
+          const res = await wbPost('final-delivery/restore', { roomId: rid, jobIds: ids, unlockRoom: true });
+          toast(`已恢复 ${res.restored.length} 条任务` + (res.rejected?.length ? `，跳过 ${res.rejected.length} 条` : ''));
+          await refresh();
+          await openFinalDeliveryAudit(rid);
+        } catch (err) { toast(err.message); }
+      };
+    }
+  } catch (err) {
+    $('#wb-content').textContent = err.message;
+  }
+}
+window.openFinalDeliveryAudit = openFinalDeliveryAudit;
