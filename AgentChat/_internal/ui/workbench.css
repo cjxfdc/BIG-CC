@@ -64,3 +64,15 @@
 .quote-diff ins {background:#28987d14;border-left:3px solid #28987d}
 #verifyTasks {display:flex;gap:8px 16px;flex-wrap:wrap;padding-top:10px}
 #quote-alert,[id^=quote-] [role=alert] {color:#bd5032}
+
+.composer{position:relative}
+#wb-history{position:absolute;z-index:9;right:18px;bottom:calc(100% + 12px);padding:8px 15px;color:#fff;background:#5041ad;border:1px solid #897cdd;border-radius:22px;box-shadow:0 4px 16px #27216130;font-weight:600}
+.room .sdot.spinning{background:transparent;width:13px;height:13px;flex:0 0 13px;border:2px solid #bdb7ec;border-top-color:#654acf;animation:roomWorking 1s linear infinite}
+@keyframes roomWorking{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.room .sdot.spinning{animation:none}}
+.room .manualCount{padding:1px 6px;margin-left:6px;color:#98420a;background:#fff0d5;border:0;font-size:11px;border-radius:10px}
+#roomResults,#onceOptions{white-space:nowrap}
+.runSummary,#manualRegister{padding:10px 12px;margin:10px 0;border:1px solid #9994;border-radius:10px;font-size:13px}
+.runSummary summary,#manualRegister summary,.longReport summary{cursor:pointer;color:#7865d1;font-weight:600}
+.runSummary p{overflow-wrap:anywhere}
+#artFilter button:focus{background:#5545b5;color:white}

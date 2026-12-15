@@ -246,7 +246,7 @@ function renderCollaboration() {
   const assignments = collab.assignments || [];
   const waiting = assignments.filter(item => item.status === 'waiting');
   if (discussing) {
-    container.innerHTML = '<strong>讨论锁定中</strong><span>' + (lead ? '仅牵头 ' + esc(lead.name) + ' 回复，其他成员暂不接单' : '请选择一名牵头') + '</span>' +
+    container.innerHTML = '<strong>讨论中</strong><span>（已锁定，仅牵头 ' + (lead ? esc(lead.name) + ' 回复，其他成员暂不接单）' : '请先选择一名牵头）') + '</span>' +
       (underway ? '<span class="collaboration-attention">群聊 #' + collab.delivery.sourceSeq + ' · 等待牵头处理</span>' : '') +
       '<button type="button" class="primary" onclick="exitDiscussionAndStart(true)" title="立即解除讨论锁定并让牵头按已定口径 @同事 开干出成果">🚀 结束讨论 · 直接开干</button>' +
       '<button type="button" onclick="requestCollaborationPlan()" ' + (lead ? '' : 'disabled') + '>📋 请牵头拟分工</button>' +

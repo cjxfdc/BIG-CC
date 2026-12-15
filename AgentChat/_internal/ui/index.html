@@ -1246,6 +1246,7 @@
         <button type="button" class="ghost" aria-label="跨空间任务总览" onclick="openWorkboard()"><span class="lbl">总览</span><svg class="ic sm"><use href="#i-tasks"/></svg></button>
         <button type="button" id="inviteBtn" onclick="openInvite()" data-tip="邀请新的 Agent 加入当前对话，支持指定角色、生成专属 token 或配置自动值守"><svg class="ic sm"><use href="#i-userplus"/></svg><span class="lbl">邀请 Agent</span></button>
         <div class="morewrap">
+          <button type="button" class="ghost" id="roomResults" onclick="openArtifacts()">成果 0</button>
           <button type="button" class="ghost iconbtn" id="moreBtn" aria-label="更多空间工具" onclick="toggleMoreMenu(event)" data-tip="更多工具：搜索历史、语音播报、导出 Markdown、管理目录、归档空间"><svg class="ic"><use href="#i-more"/></svg></button>
           <div class="morepop" id="morePop">
             <div class="ctxitem narrow-only" onclick="closeMoreMenu();openInvite()"><span>邀请 Agent 进群</span></div>
@@ -1308,6 +1309,7 @@
       <div class="attach-bar" id="chatAttachBar"></div>
       <textarea id="input" aria-label="消息输入框" placeholder="输入消息… 输入 @ 点名成员，支持直接粘贴截图或拖拽文件/图片"></textarea>
       <div class="inputtools">
+        <button class="ghost" id="onceOptions" onclick="selectSettings('once')">本次设置</button>
         <select id="as" aria-label="发言身份选择" data-tip="切换发言身份（默认以人类身份发言，也可模拟指定 Agent）"></select>
         <button type="button" class="ghost qatbtn" id="quickAtBtn" aria-label="展开快捷点名与协作工具" onclick="toggleQuickAtPop(event)">@ 协作</button>
         <span id="identityHint"></span>
@@ -1343,79 +1345,102 @@
   <div class="taskfoot"><span id="taskStat"></span><span>未完成任务会自动注入 Agent 上下文</span></div>
 </div>
 
-<!-- 邀请弹窗 -->
+<!-- 邀请弹窗（与新建向导第 3 步保持一致，支持模式 A 一键登记并自动拉起 CLI 入场） -->
 <div class="mask" id="inviteMask">
-  <div class="modal">
+  <div class="modal" style="max-width:680px">
     <h2>邀请 Agent 进群</h2>
-    <p>给 Agent 起个名字并指定角色（角色会写进它的接入说明和群内身份），把下面的接入说明原样发给它即可。</p>
-    <div class="grid2">
-      <div class="field">
-        <label>Agent 名称</label>
-        <input type="text" id="invName" placeholder="例如：核对员-WorkBuddy（留空则由 Agent 自报）">
+    <p style="margin-top:0">与新建协作向导一致：选配角色、本机客户端与监听模式；选<b>模式 A</b> 点击「登记并拉起入场」会自动启动后台 CLI 挂机入场。</p>
+    <div class="field" style="margin-bottom:8px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+        <label style="margin:0;white-space:nowrap">团队 / 角色预设</label>
+        <select id="invRoleCatSel" onchange="renderInvRoleLibrary()" style="max-width:260px"></select>
+        <span id="invRoleCatDesc" style="font-size:11px;color:var(--ink3);flex:1;min-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
       </div>
-      <div class="field">
-        <label>绑定本机客户端（可选 · 用于点击芯片唤醒）</label>
-        <select id="invClientSel" style="width:100%"></select>
-      </div>
-    </div>
-    <div class="grid2" style="margin-top:6px">
-      <div class="field">
-        <label>监听模式</label>
-        <select id="invListenMode" onchange="updateInviteText()" style="width:100%">
-          <option value="long_poll">模式 C · 兼容长轮询（默认）</option>
-          <option value="headless_cli">模式 A · 后台无头 CLI 托管（需启动挂机）</option>
-          <option value="window_push">模式 B · 桌面窗口提醒（不轮询、干完即停）</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>长轮询超时档位（模式 C 生效）</label>
-        <select id="invPollTimeout" onchange="updateInviteText()" style="width:100%">
-          <option value="45">45s（极短超时宿主兼容 · 客户端 52s &lt; 60s）</option>
-          <option value="55" selected>55s（短超时宿主兼容 · 客户端 65s）</option>
-          <option value="120">120s（中长轮询 · 客户端 130s）</option>
-          <option value="180">180s（长轮询省步数 · 客户端 190s）</option>
-          <option value="240">240s（客户端 250s）</option>
-          <option value="300">300s（客户端 310s）</option>
-        </select>
-      </div>
-    </div>
-    <div class="grid2">
-      <div class="field" id="invHandoffWrap" hidden>
-        <label for="invPushHandoff">窗口回传能力</label>
-        <select id="invPushHandoff" onchange="updateInviteText()">
-          <option value="text">纯聊天 · 人工代传</option>
-          <option value="terminal">有终端 · 单次凭据回传</option>
-        </select>
-      </div>
-      <div class="field" id="invBrandWrap" hidden><label for="invBrand">客户端品牌（选填）</label><input id="invBrand" maxlength="64" placeholder="未绑定客户端时可自填"></div>
-      <div class="field"><label for="invModel">模型（选填）</label><input id="invModel" placeholder="留空跟随客户端设置"></div>
-    </div>
-    <div class="roleset">
-      <div class="t">角色（在本群中的分工）</div>
-      <div id="roleList"></div>
-      <div class="custom" id="customWrap">
-        <input type="text" id="customRole" placeholder="自定义角色，如：风险官">
-      </div>
-      <div class="savepreset" id="savePresetWrap">
-        <input type="checkbox" id="savePreset"><label for="savePreset" style="margin:0;cursor:pointer">把自定义角色保存为预设</label>
-      </div>
-      <details style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--line)">
-        <summary style="font-size:12px;color:var(--ink2);cursor:pointer;user-select:none">🏛 更多团队与架构角色预设（公司 / 项目 / 业务 / 应用 / 游戏开发）</summary>
-        <div style="margin-top:6px">
-          <select id="invRoleCatSel" onchange="renderInvRoleLibrary()" style="width:100%;margin-bottom:6px"></select>
-          <div class="role-pool" id="invRolePool"></div>
+      <div class="role-pool" id="roleList" style="margin-bottom:7px"></div>
+      <div class="grid2" style="margin-bottom:6px">
+        <div class="field" style="margin-bottom:0">
+          <label for="customRole">角色名称</label>
+          <div style="display:flex;gap:6px;align-items:center" id="customWrap" class="show">
+            <input type="text" id="customRole" placeholder="点上方预设或自定义输入" style="flex:1" oninput="updateInviteText()">
+            <label id="savePresetWrap" class="show" for="savePreset" style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--ink2);margin:0;white-space:nowrap;cursor:pointer">
+              <input type="checkbox" id="savePreset"> 保存为预设
+            </label>
+          </div>
         </div>
-      </details>
+        <div class="field" style="margin-bottom:0">
+          <label for="invClientSel">绑定本机 Agent（可选）</label>
+          <select id="invClientSel" onchange="onInvClientChange()" style="width:100%"></select>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:6px">
+        <label for="invName">成员名称（选填）</label>
+        <input type="text" id="invName" placeholder="留空自动按「角色-客户端」命名，同角色多人时用于区分" oninput="updateInviteText()">
+      </div>
+      <div class="grid2" style="margin-bottom:6px">
+        <div class="field" style="margin-bottom:0">
+          <label for="invListenMode">监听模式（A / B / C 模式）</label>
+          <select id="invListenMode" onchange="onInvListenModeChange()" style="width:100%">
+            <option value="headless_cli">模式 A · 后台无头 CLI 托管（自动入场：WorkBuddy/Codex/Grok/Claude）</option>
+            <option value="window_push">模式 B · 桌面窗口提醒（不轮询 · Antigravity/豆包/Gemini）</option>
+            <option value="long_poll">模式 C · 兼容长轮询（手动窗口）</option>
+          </select>
+        </div>
+        <div class="field" id="invPollWrap" style="margin-bottom:0;display:none">
+          <label for="invPollTimeout">长轮询超时档位（模式 C 生效）</label>
+          <select id="invPollTimeout" onchange="updateInviteText()" style="width:100%">
+            <option value="45">45s（极短超时宿主 · 客户端 52s）</option>
+            <option value="55" selected>55s（兼容档 · 客户端 65s）</option>
+            <option value="120">120s（客户端 130s）</option>
+            <option value="180">180s（长轮询省步数 · 客户端 190s）</option>
+            <option value="240">240s（客户端 250s）</option>
+            <option value="300">300s（客户端 310s）</option>
+          </select>
+        </div>
+        <div class="field" id="invModelWrap" style="margin-bottom:0">
+          <label for="invModel">本次指定模型</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="invModel" list="invModelList" placeholder="留空沿用客户端默认" style="flex:1" oninput="updateInviteText()">
+            <button type="button" id="invModelRefresh" class="ghost" style="white-space:nowrap;padding:0 8px;height:30px;font-size:11px" onclick="readInviteModels()">重读</button>
+          </div>
+          <datalist id="invModelList"></datalist>
+          <div id="invModelSource" class="collaboration-note" aria-live="polite" style="margin-top:3px"></div>
+        </div>
+        <div class="field" id="invHandoffWrap" style="margin-bottom:0" hidden>
+          <label for="invPushHandoff">窗口回传能力</label>
+          <select id="invPushHandoff" onchange="updateInviteText()" style="width:100%">
+            <option value="text">纯聊天 · 人工代传</option>
+            <option value="terminal">有终端 · 单次凭据回传</option>
+          </select>
+          <div id="invBrandWrap" style="margin-top:6px">
+            <label for="invBrand">客户端品牌（选填）</label>
+            <input id="invBrand" maxlength="64" placeholder="未绑定客户端时可自填">
+          </div>
+        </div>
+      </div>
+      <div id="invCliPermWrap" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--ink2);margin-top:4px">
+        <span style="color:var(--ink3)">模式 A 初始权限：</span>
+        <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" id="invAllowEdit"> 授权 CLI 文件编辑</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" id="invAllowExec"> 授权 CLI 任意命令</label>
+      </div>
     </div>
-    <div class="code" id="inviteCode">----</div>
-    <pre class="snippet" id="snippet"></pre>
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="primary" id="invPrimaryBtn" onclick="registerAgent(true)">🚀 登记并拉起入场</button>
+      <button type="button" onclick="registerAgent(false)">📋 仅登记并复制说明</button>
+      <button type="button" class="ghost" id="invLaunchBtn" style="display:none" onclick="launchRegisteredAgent()">⚙ 调整值守与权限</button>
+    </div>
     <div class="tokenline" id="tokenLine" style="display:none"></div>
-    <div class="acts">
-      <button class="ghost" onclick="rotateCode()">换一个邀请码</button>
-      <button class="ghost" onclick="registerAgent()">登记并生成说明</button>
-      <button id="invLaunchBtn" style="display:none" onclick="launchRegisteredAgent()">▶ 一键挂机</button>
-      <button onclick="copySnippet()">复制说明</button>
-      <button class="primary" onclick="closeAll()">完成</button>
+    <details id="invSnippetWrap" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:var(--panel)">
+      <summary style="font-size:12px;color:var(--ink2);cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px">
+        <span>📋 邀请码：<b id="inviteCode" style="font-family:var(--mono);color:var(--accent)">----</b> · 查看/复制接入说明</span>
+      </summary>
+      <pre class="snippet" id="snippet" style="margin-top:8px;max-height:190px;overflow:auto"></pre>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button type="button" class="ghost" onclick="rotateCode()">换一个邀请码</button>
+        <button type="button" onclick="copySnippet()">复制说明</button>
+      </div>
+    </details>
+    <div class="acts" style="margin-top:10px">
+      <button type="button" class="primary" onclick="closeAll()">完成</button>
     </div>
   </div>
 </div>
@@ -1425,6 +1450,7 @@
   <div class="modal" style="max-width:660px">
     <h2 id="brTitle">Agent 自动值守与预算控制</h2>
     <p id="brSub"></p>
+    <button class="ghost" id="memberRun" onclick="selectSettings(brAgentId)">成员模型、思考强度与上下文</button>
     <p style="font-size:12px;color:var(--ink3);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:7px 10px;margin:-4px 0 10px">
       💡 <b>三模式监听与预算说明：</b>每小时调用次数为<b>硬上限</b>（启动前原子预留）；Token 上限在 CLI 无真实用量回调时为<b>估算软限/告警</b>。
     </p>
@@ -1499,11 +1525,11 @@
       </div>
       <div class="field">
         <label>Agent 间触发冷却（秒）</label>
-        <input type="number" id="brCooldown" min="0" value="30">
+        <input type="number" id="brCooldown" min="0" value="0">
       </div>
       <div class="field">
         <label>Agent 间接力上限（防乒乓跳数）</label>
-        <input type="number" id="brHopLimit" min="0" value="2">
+        <input type="number" id="brHopLimit" min="0" value="8">
       </div>
       <div class="field">
         <label>单次回复字数上限（超出自动落盘）</label>
@@ -2248,6 +2274,9 @@ async function refresh() {
     const nextState = await api('/api/human/state' + q + before);
     if (reqGen !== roomReqGen || (reqRoom && reqRoom !== currentRoom)) return;
     if (history !== window.workbenchHistory) return;
+    if(follow.room===reqRoom && follow.held && !history && !follow.forcing){
+      nextState.messages=state.messages;
+    }
     state = nextState;
     if (window.updateInbox) window.updateInbox();
     if (!prefsSynced && state.prefs) {
@@ -2262,7 +2291,12 @@ async function refresh() {
     }
     if (currentRoom && !state.rooms.some((r) => r.id === currentRoom)) currentRoom = firstPool[0] ? firstPool[0].id : null;
     if (state.messages && state.messages.length) oldestSeq = state.messages[0].seq;
+    const entering=follow.room!==currentRoom;
+    if(entering)Object.assign(follow,{room:currentRoom,held:false,forcing:false,seen:state.lastSeq});
     render();
+    if(entering && !history)feedNode.scrollTop=feedNode.scrollHeight;
+    if(!follow.held)follow.seen=state.lastSeq;
+    updateFollow();
     speakNew();
     loadPushList();
   } catch (e) { /* 服务短暂不可用时静默重试 */ }
@@ -2306,10 +2340,10 @@ function renderRoomItem(r) {
   const meta = `${r.count || 0} Agent${mo ? ' · ' + esc(mo.short) : ''}`;
   const pinMark = r.pinned ? `<span class="pinmark" data-tip="已置顶">${ico('pin', '')}</span>` : '';
   return `<div class="room ${r.id === currentRoom ? 'active' : ''} ${r.archived ? 'archived' : ''} ${r.pinned ? 'pinned' : ''}" data-room-id="${r.id}" onclick="switchRoom('${r.id}')">
-    <span class="sdot ${st.cls}" data-tip="当前项目状态：${esc(st.label || '待命')}（右键可切换状态或置顶）"></span>
+    <span class="sdot ${st.cls} ${st.executing?.length?'spinning':''}" data-tip="${esc(st.executing?.join('、')||'')} 当前项目状态：${esc(st.label || '待命')}（右键可切换状态或置顶）"></span>
     <div class="rbody">
       <div class="room-top"><div class="n">${esc(cleanTitle(r.name))}</div>${pinMark}</div>
-      <div class="m">${stPart}${meta}</div>
+      <div class="m">${stPart}${meta}${st.manual?'<button class="manualCount" onclick="event.stopPropagation();openInbox()">待处理 '+st.manual+'</button>':''}${st.exceptions?' · 异常 '+st.exceptions:''}</div>
     </div>
     <div class="racts">
       <button type="button" class="rpin" aria-label="${r.pinned ? '取消置顶' : '置顶空间'}" onclick="toggleRoomPin(event,'${r.id}')" data-tip="${r.pinned ? '取消置顶' : '置顶到侧栏顶部'}">${ico('pin')}</button>
@@ -2367,7 +2401,7 @@ let lastMembersSig = '';
 function renderRooms(force) {
   const kw = ($('#roomFilter') ? $('#roomFilter').value : '').trim().toLowerCase();
   const rSig = `${currentRoom}|${kw}|${archOpen}|${JSON.stringify(collapsedGroups)}|` +
-    (state.rooms || []).map((r) => `${r.id}:${r.name}:${r.groupName || ''}:${r.pinned ? 1 : 0}:${r.archived ? 1 : 0}:${r.count || 0}:${r.mode || ''}:${(r.statusInfo && r.statusInfo.code) || ''}`).join(',');
+    (state.rooms || []).map((r) => `${r.id}:${r.name}:${r.groupName || ''}:${r.pinned ? 1 : 0}:${r.archived ? 1 : 0}:${r.count || 0}:${r.mode || ''}:${JSON.stringify(r.statusInfo) || ''}`).join(',');
   if (!force && rSig === lastRoomsSig) return;
   lastRoomsSig = rSig;
   const match = (r) => !kw || r.name.toLowerCase().includes(kw) || (r.groupName || '').toLowerCase().includes(kw) || ((r.statusInfo && r.statusInfo.label) || '').toLowerCase().includes(kw);
@@ -2396,7 +2430,7 @@ function renderRooms(force) {
     }
     for (const [g, list] of groups.entries()) {
       const closed = !!collapsedGroups[g] && !kw;
-      html += `<div class="grphead ${closed ? '' : 'open'}" data-grp="${esc(g)}" onclick="toggleGroup(this.dataset.grp)"><span class="garr">${ico('chev','')}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g)}</span><span class="gcnt">${list.length}</span></div>`;
+      html += `<div class="grphead ${closed ? '' : 'open'}" data-grp="${esc(g)}" onclick="toggleGroup(this.dataset.grp)"><span class="garr">${ico('chev','')}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g)}</span><span class="gcnt">${list.length}${closed?' · 执行 '+list.reduce((n,x)=>n+(x.statusInfo?.executing?.length||0),0):''}</span></div>`;
       if (!closed) html += list.map(renderRoomItem).join('');
     }
     $('#rooms').innerHTML = html;
@@ -2600,7 +2634,7 @@ function render() {
     $('#feedInner').innerHTML = msgs.length ? renderMessageStream(msgs)
       : `<div class="empty">还没有消息。点右上角「邀请 Agent」开始。</div>`;
     lastFeedKey = feedKey;
-    if (atBottom) feed.scrollTop = feed.scrollHeight;
+    if (atBottom && !follow.held && !window.workbenchHistory) feed.scrollTop = feed.scrollHeight;
   }
   checkMentionMeAlert();
 
@@ -3031,7 +3065,7 @@ function renderLiveProgress() {
       `</div></div>`;
   }).join('');
   box.querySelectorAll('.lp-thought').forEach((el) => { el.scrollTop = el.scrollHeight; });
-  if (atBottom) feed.scrollTop = feed.scrollHeight;
+  if (atBottom && !follow.held && !window.workbenchHistory) feed.scrollTop = feed.scrollHeight;
 }
 
 function bubble(m) {
@@ -3045,7 +3079,7 @@ function bubble(m) {
   const meBadge = mentionMe ? '<span class="metag">@你</span>' : '';
   const finalBadge = finalDeliv ? '<span class="finaltag">✅ 终稿已交付 · 待你拍板</span>' : '';
   const thoughtHtml = renderThoughtFold(m.thought);
-  const html = renderMd(m.text);
+  const html = m.text.length>1500 ? '<details class="longReport"><summary>'+esc(m.text.slice(0,175))+'… 展开全文（'+m.text.length+' 字）</summary>'+renderMd(m.text)+'</details>':renderMd(m.text);
   const delivHtml = renderDeliverableBar(m);
   const raw = esc(JSON.stringify(m.text));
   let quoteHtml = '';
@@ -3548,6 +3582,7 @@ function switchRoom(id) {
   if (prevRoom && prevRoom !== id) _saveCurrentRoomDraft(prevRoom);
   currentRoom = id;
   roomReqGen += 1;
+  if (typeof follow !== 'undefined') Object.assign(follow, { room: '', held: false, forcing: false, seen: 0 });
   _applyRoomDraft(id);
   es && es.close(); es = null;
   oldestSeq = null; lastSpokenSeq = 0;
@@ -3568,6 +3603,7 @@ async function loadEarlier() {
   if (data.messages && data.messages.length) {
     const seen = new Set(state.messages.map((m) => m.id));
     const older = data.messages.filter((m) => !seen.has(m.id));
+    follow.held=true;
     state.messages = older.concat(state.messages);
     oldestSeq = state.messages[0].seq;
     render();
@@ -3611,6 +3647,7 @@ async function send() {
     ? prevPending.clientRequestId
     : ('req_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
   const body = { room: sentRoom, text, as: asVal, clientRequestId: reqId };
+  if(taskOptions.has(sentRoom))body.preferences=taskOptions.get(sentRoom);
   if (curReplyId) { body.replyTo = curReplyId; }
   pendingSendByRoom[sentRoom] = {
     clientRequestId: reqId,
@@ -3634,10 +3671,11 @@ async function send() {
       body: JSON.stringify(body),
     });
     delete pendingSendByRoom[sentRoom];
+    if(body.preferences===taskOptions.get(sentRoom))taskOptions.delete(sentRoom);
     if (currentRoom === sentRoom) {
       await refresh();
       const feed = $('#feed');
-      if (feed) feed.scrollTop = feed.scrollHeight;
+      if (feed && !follow.held && !window.workbenchHistory) feed.scrollTop = feed.scrollHeight;
     }
   } catch (e) {
     // 严格按原空间保存失败草稿，若已切到其他空间绝不污染当前输入框或引用栏
@@ -3792,120 +3830,197 @@ async function removeDir(dirId) {
   });
 }
 
-/* ---------- 邀请（角色必选，进库生效） ---------- */
+/* ---------- 邀请（与新建向导第 3 步统一交互，支持模式 A 自动拉起 CLI 入场） ---------- */
+let invRoleCat = 'cat:core';
+let invModelGen = 0;
+
 function openInvite() {
   rememberModalFocus();
   inviteCtx.registered = null;
   $('#invName').value = '';
   $('#customRole').value = '';
   $('#savePreset').checked = false;
+  if ($('#invModel')) $('#invModel').value = '';
+  if ($('#invBrand')) $('#invBrand').value = '';
+  if ($('#invAllowEdit')) $('#invAllowEdit').checked = false;
+  if ($('#invAllowExec')) $('#invAllowExec').checked = false;
   $('#tokenLine').style.display = 'none';
   if ($('#invLaunchBtn')) $('#invLaunchBtn').style.display = 'none';
-  renderRoleList();
-  renderInvRoleLibrary();
+  invRoleCat = 'cat:core';
   fillInvClientSelect();
-  updateInviteText();
+  renderInvRoleLibrary();
+  onInvClientChange();
   $('#inviteMask').classList.add('show');
-  setTimeout(() => { if ($('#inviteMask').classList.contains('show')) $('#invName').focus(); }, 30);
+  setTimeout(() => { if ($('#inviteMask').classList.contains('show')) $('#customRole').focus(); }, 30);
 }
 
 function fillInvClientSelect() {
   const sel = $('#invClientSel');
   if (!sel) return;
   const list = state.localAgents || [];
-  sel.innerHTML = '<option value="">不绑定（纯邀请码 / 任意终端）</option>' +
+  sel.innerHTML = '<option value="">不绑定（纯邀请码 / 手动接入）</option>' +
     list.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.running ? '（运行中）' : (a.installed ? '（已安装）' : '')}</option>`).join('');
+  // 与新建向导一致：优先默认选中已安装/运行中的本机 CLI 客户端
+  const prefer = list.find((a) => (a.running || a.installed) && ['workbuddy', 'codebuddy', 'codex', 'codexpp', 'claude', 'grok', 'deepseek'].includes(String(a.id || '').toLowerCase()))
+    || list.find((a) => a.running || a.installed);
+  sel.value = prefer ? prefer.id : '';
 }
 
-let invRoleCat = 'org:strong_matrix';
 function renderInvRoleLibrary() {
   const sel = $('#invRoleCatSel');
-  const pool = $('#invRolePool');
+  const pool = $('#roleList');
   if (!sel || !pool) return;
   const orgs = state.orgTemplates || [];
-  const cats = (state.roleCategories || []).filter((c) => c.id !== 'core');
+  const cats = state.roleCategories || [];
+  const prevVal = sel.value || invRoleCat || 'cat:core';
   if (!sel.options.length && (orgs.length || cats.length)) {
     let html = '';
+    const core = cats.find((c) => c.id === 'core');
+    if (core) html += `<option value="cat:core">⭐ ${esc(core.name)}</option>`;
     if (orgs.length) {
       html += `<optgroup label="🏛 推荐团队架构">` +
-        orgs.map((o) => `<option value="org:${esc(o.id)}">${esc(o.name)}（${esc(o.desc)}）</option>`).join('') +
+        orgs.map((o) => `<option value="org:${esc(o.id)}">${esc(o.name)}</option>`).join('') +
         `</optgroup>`;
     }
-    if (cats.length) {
+    const otherCats = cats.filter((c) => c.id !== 'core');
+    if (otherCats.length) {
       html += `<optgroup label="📂 按角色分类">` +
-        cats.map((c) => `<option value="cat:${esc(c.id)}">${esc(c.name)}</option>`).join('') +
+        otherCats.map((c) => `<option value="cat:${esc(c.id)}">${esc(c.name)}</option>`).join('') +
         `</optgroup>`;
     }
     sel.innerHTML = html;
-    sel.value = invRoleCat;
+    sel.value = prevVal;
     if (!sel.value && sel.options.length) sel.selectedIndex = 0;
   }
-  invRoleCat = sel.value || invRoleCat;
+  invRoleCat = sel.value || 'cat:core';
   let roles = [];
-  if (invRoleCat.startsWith('org:')) {
+  let desc = '点击下方角色标签即可快速填入';
+  if (invRoleCat === 'cat:core') {
+    const core = cats.find((c) => c.id === 'core');
+    const seen = new Set();
+    for (const r of [...(state.presetRoles || []), ...((core && core.roles) || [])]) {
+      if (r && !seen.has(r)) { seen.add(r); roles.push(r); }
+    }
+  } else if (invRoleCat.startsWith('org:')) {
     const o = orgs.find((x) => x.id === invRoleCat.slice(4));
     roles = (o && o.roles) || [];
+    if (o && o.desc) desc = o.desc;
   } else if (invRoleCat.startsWith('cat:')) {
     const c = cats.find((x) => x.id === invRoleCat.slice(4));
     roles = (c && c.roles) || [];
   }
+  const descEl = $('#invRoleCatDesc');
+  if (descEl) descEl.textContent = desc;
+  const cur = ($('#customRole') ? $('#customRole').value.trim() : '');
   pool.innerHTML = roles.map((r) =>
-    `<button type="button" class="cat-tab" data-role="${esc(r)}">${esc(r)}</button>`
-  ).join('');
-}
-if ($('#invRolePool')) {
-  $('#invRolePool').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-role]');
-    if (b) pickInvLibraryRole(b.dataset.role);
-  });
-}
-function pickInvLibraryRole(roleName) {
-  const customRadio = document.querySelector('input[name=invRole][value="__custom__"]');
-  if (customRadio) {
-    customRadio.checked = true;
-    onRoleChange();
-  }
-  $('#customRole').value = roleName;
-  updateInviteText();
-  toast('已选角色：' + roleName);
+    `<label class="cat-tab${cur === r ? ' sel' : ''}" data-role="${esc(r)}" style="cursor:pointer"><input type="radio" name="invRole" value="${esc(r)}" ${cur === r ? 'checked' : ''} style="display:none">${esc(r)}</label>`
+  ).join('') +
+    `<label class="cat-tab${!cur || !roles.includes(cur) ? '' : ''}" data-role="__custom__" style="cursor:pointer"><input type="radio" name="invRole" value="__custom__" style="display:none">自定义…</label>`;
+  pool.querySelectorAll('input[name=invRole]').forEach((el) => el.addEventListener('change', onRoleChange));
 }
 
-function renderRoleList() {
-  const presets = state.presetRoles || [];
-  const box = $('#roleList');
-  box.innerHTML = presets.map((r, i) =>
-    `<label class="opt"><input type="radio" name="invRole" value="${esc(r)}" ${i === 0 ? 'checked' : ''}>${esc(r)}</label>`).join('')
-    + `<label class="opt"><input type="radio" name="invRole" value="__custom__">自定义…</label>`;
-  box.querySelectorAll('input[name=invRole]').forEach((el) => el.addEventListener('change', onRoleChange));
-  onRoleChange();
-}
+function renderRoleList() { renderInvRoleLibrary(); }
 
 function currentRole() {
+  const typed = $('#customRole') ? $('#customRole').value.trim() : '';
+  if (typed) return typed;
   const sel = document.querySelector('input[name=invRole]:checked');
-  if (!sel) return '';
-  return sel.value === '__custom__' ? $('#customRole').value.trim() : sel.value;
+  if (sel && sel.value !== '__custom__') return sel.value;
+  return (state.presetRoles && state.presetRoles[0]) || '协作者';
 }
 
 function onRoleChange() {
   const sel = document.querySelector('input[name=invRole]:checked');
-  const custom = sel && sel.value === '__custom__';
-  $('#customWrap').classList.toggle('show', !!custom);
-  $('#savePresetWrap').classList.toggle('show', !!custom);
+  if (sel) {
+    $('#roleList').querySelectorAll('.cat-tab').forEach((el) => el.classList.remove('sel'));
+    const lbl = sel.closest('.cat-tab');
+    if (lbl) lbl.classList.add('sel');
+    if (sel.value === '__custom__') {
+      $('#customRole').focus();
+    } else {
+      $('#customRole').value = sel.value;
+    }
+  }
   updateInviteText();
+}
+
+function onInvClientChange() {
+  const cid = (($('#invClientSel') && $('#invClientSel').value) || '').toLowerCase();
+  const sel = $('#invListenMode');
+  if (sel) {
+    if (['workbuddy', 'codebuddy', 'codex', 'codexpp', 'grok', 'claude', 'deepseek'].includes(cid)) {
+      sel.value = 'headless_cli';
+    } else if (['antigravity', 'doubao', 'gemini'].includes(cid)) {
+      sel.value = 'window_push';
+    } else if (!cid) {
+      sel.value = 'long_poll';
+    }
+  }
+  onInvListenModeChange();
+}
+
+function onInvListenModeChange() {
+  const mode = ($('#invListenMode') && $('#invListenMode').value) || 'headless_cli';
+  const isA = mode === 'headless_cli';
+  const isB = mode === 'window_push';
+  const isC = mode === 'long_poll';
+  if ($('#invPollWrap')) $('#invPollWrap').style.display = isC ? 'block' : 'none';
+  if ($('#invModelWrap')) $('#invModelWrap').style.display = isA ? 'block' : 'none';
+  if ($('#invHandoffWrap')) $('#invHandoffWrap').hidden = !isB;
+  if ($('#invCliPermWrap')) $('#invCliPermWrap').style.display = isA ? 'flex' : 'none';
+  if ($('#invSnippetWrap')) $('#invSnippetWrap').open = isC;
+  const pbtn = $('#invPrimaryBtn');
+  if (pbtn) {
+    pbtn.textContent = isA
+      ? '🚀 登记并自动启动 CLI 入场'
+      : (isB ? '🚀 登记并激活桌面窗口' : '🚀 登记并复制监听指令');
+  }
+  updateInviteText();
+  if (isA) readInviteModels();
+}
+
+async function readInviteModels() {
+  const clientId = ($('#invClientSel') && $('#invClientSel').value) || '';
+  const status = $('#invModelSource');
+  const list = $('#invModelList');
+  if (!status || !list) return;
+  const gen = ++invModelGen;
+  list.replaceChildren();
+  if (!clientId) {
+    status.textContent = '未选本机客户端，可手填或留空沿用默认模型。';
+    return;
+  }
+  status.textContent = '正在读取本机模型…';
+  try {
+    const data = await api('/api/human/models/probe', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, roomId: currentRoom || '' }),
+    });
+    if (gen !== invModelGen || clientId !== $('#invClientSel').value) return;
+    const labels = [data.cliStatus];
+    if (data.default) labels.push(data.default.source + ' ' + data.default.id);
+    if (data.recent) labels.push(data.recent.source + ' ' + data.recent.id);
+    if (data.models && data.models.length) labels.push('可选 ' + data.models.length + ' 项');
+    status.textContent = labels.filter(Boolean).join(' · ');
+    list.innerHTML = (data.models || []).map((m) =>
+      `<option value="${esc(m.id)}" label="${esc(m.source || '')}"></option>`).join('');
+  } catch {
+    if (gen === invModelGen) status.textContent = '模型读取失败，可点「重读」、手填或留空。';
+  }
 }
 
 function updateInviteText() {
   const room = roomOf();
   if (!room) return;
   const code = room.inviteCode || '--------';
+  const role = currentRole();
   const isB = $('#invListenMode').value === 'window_push';
-  $('#invHandoffWrap').hidden = !isB;
-  const cli = $('#invListenMode').value === 'headless_cli';
-  $('#invModel').hidden = !cli;
-  $('label[for="invModel"]').textContent = cli ? '指定模型（选填）' : isB ? '由外部客户端选模' : '仅显示客户端实际回报的模型';
-  $('#invBrandWrap').hidden = !isB;
-  $('#inviteCode').textContent = isB ? '由桌面端派发' : code;
-  $('#snippet').textContent = pairingText(code, currentRole());
+  $('#inviteCode').textContent = code;
+  $('#snippet').textContent = pairingText(code, role);
+  if (isB) {
+    const bw = $('#invBrandWrap');
+    if (bw) bw.hidden = false;
+  }
 }
 
 function pairingText(code, role) {
@@ -3978,33 +4093,82 @@ ${dirLines}${rosterLine}
 - 只要返回 "stop": true 或 "paused": true 或连续 2 次连不上服务端，请**立刻停止监听**！`;
 }
 
-async function registerAgent() {
-  const name = $('#invName').value.trim();
+async function registerAgent(autoLaunch = true) {
   const role = currentRole();
-  const listenMode = $('#invListenMode').value;
+  const listenMode = $('#invListenMode').value || 'headless_cli';
+  const isA = listenMode === 'headless_cli';
   const isB = listenMode === 'window_push';
-  if (!name) { toast('请填 Agent 名称，或直接把说明发给 Agent 自行配对'); return; }
+  const clientId = ($('#invClientSel') && $('#invClientSel').value) || '';
+  const clientObj = (state.localAgents || []).find((x) => x.id === clientId);
+  const typedName = ($('#invName') ? $('#invName').value : '').trim();
+  const name = typedName || (clientObj ? `${role}-${clientObj.name}` : role);
+  const room = roomOf();
+  const convTitle = `${role}-${room ? room.name : '协作空间'}`;
+  if (!name) { toast('请填角色或成员名称'); return; }
+  const btn = $('#invPrimaryBtn');
+  if (btn) btn.disabled = true;
   try {
     const r = await api('/api/human/invite', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: currentRoom, name, role,
-                             customRole: document.querySelector('input[name=invRole]:checked').value === '__custom__' ? role : '',
-                             savePreset: $('#savePreset').checked,
-                             clientType: $('#invClientSel').value || (isB ? $('#invBrand').value.trim() : ''),
-                             model: listenMode === 'headless_cli' ? $('#invModel').value.trim() : '',
-                             listenMode, ...(isB ? { pushHandoff: $('#invPushHandoff').value } : {}),
-                             pollTimeout: Number(($('#invPollTimeout') && $('#invPollTimeout').value) || 55) }),
+      body: JSON.stringify({
+        roomId: currentRoom, name, role,
+        customRole: role,
+        savePreset: !!($('#savePreset') && $('#savePreset').checked),
+        clientType: clientId || (isB ? ($('#invBrand') ? $('#invBrand').value.trim() : '') : ''),
+        convTitle,
+        model: isA ? ($('#invModel') ? $('#invModel').value.trim() : '') : '',
+        listenMode,
+        ...(isB ? { pushHandoff: $('#invPushHandoff').value } : {}),
+        pollTimeout: Number(($('#invPollTimeout') && $('#invPollTimeout').value) || 55),
+      }),
     });
     inviteCtx.registered = { ...r, name };
     updateInviteText();
     const tl = $('#tokenLine');
     tl.style.display = 'block';
-    tl.textContent = isB ? `已登记 ${name}（角色：${r.role || '-'}）。任务由桌面端逐条派发。` : `已登记 ${name}（角色：${r.role || '-'}）。上方已更新接入说明。`;
     const lb = $('#invLaunchBtn');
     if (lb) lb.style.display = 'inline-block';
-    toast('已登记 Agent');
-    refresh();
-  } catch (e) { toast('登记失败：' + e.message); }
+
+    if (autoLaunch && isA) {
+      const cliAllowEdit = !!($('#invAllowEdit') && $('#invAllowEdit').checked);
+      const cliAllowExec = !!($('#invAllowExec') && $('#invAllowExec').checked);
+      const w = await api('/api/human/agents/wake', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: currentRoom, agentId: r.agentId,
+          clientType: clientId,
+          cliAllowEdit, cliAllowExec,
+        }),
+      });
+      tl.textContent = `✅ ${w.message || (`已登记并启动 ${name} 的模式 A 后台 CLI 挂机`)}`;
+      toast(w.message || `已自动拉起 ${name} 的 CLI 挂机入场`);
+    } else if (autoLaunch && clientId) {
+      const snippet = $('#snippet').textContent;
+      copyTextRaw(snippet, `已复制 ${name} 的接入引导说明`);
+      const w = await api('/api/human/agents/wake', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: currentRoom, agentId: r.agentId,
+          clientType: clientId, openProject: true, clipText: snippet,
+        }),
+      });
+      tl.textContent = `✅ ${w.message || (`已登记 ${name} 并拉起窗口，请按 Ctrl+V 粘贴说明`)}`;
+      toast(w.message || `已登记 ${name}`);
+    } else {
+      const snippet = $('#snippet').textContent;
+      copyTextRaw(snippet, `已登记 ${name} 并复制接入说明`);
+      tl.textContent = isB
+        ? `✅ 已登记 ${name}（角色：${r.role || '-'}）。任务由桌面端逐条派发。`
+        : `✅ 已登记 ${name}（角色：${r.role || '-'}），已复制接入说明（可展开下方随时重复制）。`;
+    }
+    // 保留连邀便捷性：清空名称与角色方便继续邀请下一位
+    $('#invName').value = '';
+    await refresh();
+  } catch (e) {
+    toast('登记或拉起失败：' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 function launchRegisteredAgent() {
   if (!inviteCtx.registered) return;
@@ -4561,8 +4725,8 @@ function openBridgeModal(aid) {
     `<button type="button" class="${activePresetId === p.id ? 'sel' : ''}" data-preset-id="${esc(p.id)}" title="${esc(p.note || '')}">${esc(p.name)}</button>`).join('');
   $('#brCmd').value = cfg.cmd || (defPreset ? defPreset.cmd : '');
   $('#brTrigger').value = cfg.trigger || 'mention';
-  $('#brCooldown').value = cfg.cooldown ?? 30;
-  $('#brHopLimit').value = cfg.hopLimit ?? 2;
+  $('#brCooldown').value = cfg.cooldown ?? 0;
+  $('#brHopLimit').value = cfg.hopLimit ?? 8;
   $('#brMaxReply').value = cfg.maxReply ?? 1500;
   $('#brMaxCalls').value = u.maxCallsHour ?? 30;
   $('#brMaxTokens').value = u.maxTokensRoom ?? 120000;
@@ -4778,8 +4942,8 @@ async function startBridge() {
         roomId: currentRoom, agentId: brAgentId, cmd,
         preset: presetObj ? presetObj.id : 'custom',
         trigger: $('#brTrigger').value,
-        cooldown: Number($('#brCooldown').value || 30),
-        hopLimit: Number($('#brHopLimit').value || 2),
+        cooldown: Number($('#brCooldown').value === '' ? 0 : $('#brCooldown').value),
+        hopLimit: Number($('#brHopLimit').value === '' ? 8 : $('#brHopLimit').value),
         maxReply: Number($('#brMaxReply').value || 1500),
         resume: $('#brResume').checked,
         cliAllowEdit: $('#brAllowEdit').checked,
@@ -5314,12 +5478,12 @@ async function wizAddRole(autoLaunch) {
     if ($('#wSaveRolePreset')) $('#wSaveRolePreset').checked = false;
     saveWizDraft();
     copyTextRaw(setupPrompt, `已复制「${convTitle}」后台监听引导词`);
-    if (autoLaunch && clientId) {
+    if (autoLaunch && (clientId || listenMode === 'headless_cli')) {
       const w = await api('/api/human/agents/wake', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ roomId: wizRoomId, agentId: r.agentId, clientType: clientId, openProject: true, clipText: setupPrompt }),
       });
-      toast(w.message || `已拉起 ${clientObj ? clientObj.name : clientId}，请按 Ctrl+V 粘贴引导词`);
+      toast(w.message || `已拉起 ${clientObj ? clientObj.name : (clientId || agentName)}，请按 Ctrl+V 粘贴引导词`);
     }
     await refresh();
     syncWizardMembers();
@@ -6066,6 +6230,9 @@ function renderPushReminderBar() {
         </span>
       </div>`;
     }).join('') + `</div>`;
+  if (typeof follow !== 'undefined' && !follow.held && !window.workbenchHistory && typeof feedNode !== 'undefined') {
+    feedNode.scrollTop = feedNode.scrollHeight;
+  }
 }
 
 async function pushCopyItem(idx) {
@@ -6387,7 +6554,7 @@ setInterval(() => {
 }, 4000);
 
 /* ---------- 启动 / 截图演示参数 ---------- */
-(async function init() {
+window.addEventListener('DOMContentLoaded',async function init() {
   const demo = new URLSearchParams(location.search).get('demo');
   syncViewportMode();
   initAppearance();
@@ -6399,7 +6566,7 @@ setInterval(() => {
   if (demo === 'newroom') openNewRoom();
   if (demo === 'tasks') toggleDrawer();
   if (demo === 'dirs') openDirModal();
-})();
+});
 </script>
 <link rel="stylesheet" href="/ui/workbench.css">
 <script src="/ui/workbench.js"></script>
