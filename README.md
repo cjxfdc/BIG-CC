@@ -9,7 +9,7 @@ CC的 工作仓库。
 
 AgentChat 是 Windows 上的多 Agent 协作桌面应用，支持在同一协作空间内把讨论澄清、起草、独立核对、独立审计和汇总定稿分派给不同成员（覆盖 A 后台 CLI、B 桌面窗口、C 长轮询三模式），并统一追踪派单进度、结构化拍板、版本对比与成果归档。
 
-[下载 Windows x64 稳定版 2.6.29.1](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.29.1.zip) · [Release 与 Android APK](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.29.1) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
+[下载 Windows x64 稳定版 2.6.29.2](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.29.2.zip) · [Release 与 Android APK](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.29.2) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
 
 ### 文档导航
 

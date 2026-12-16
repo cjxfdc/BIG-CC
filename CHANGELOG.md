@@ -4,6 +4,11 @@
 
 > 说明：本仓库同步发布 Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建 Android APK）。
 
+## 2.6.29.2（2026-12-17 Android 真机配对输入框时序修复）
+
+- **修复 Android 独立 App 配对界面缺少输入框与按钮**：修复 `mobile-app/www/native-bridge.js` 等待原生安全存储异步回调后再监听 `DOMContentLoaded` 导致的真机竞态漏挂载问题，现在无论 `Capacitor Preferences` 耗时多久均立即显示「粘贴电脑端配对链接（HTTPS）」输入框与「载入电脑入口并开始配对」按钮，并支持从整段粘贴文本中自动提取 `https://...` 链接。
+- **启动同步等待原生存储就绪**：`mobile.js` 启动前等待 `AgentChatNative.ready` 完成，避免已配对手机重开 App 时误判未配置入口。
+
 ## 2.6.29.1（2026-12-17 双端架构全项审计整改、模型切换兜底与协作体验升级）
 
 ### 模型切换与错误回执彻底闭环（终结“400 模型不存在仍被当成功回复”）

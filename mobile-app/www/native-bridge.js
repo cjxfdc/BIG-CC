@@ -57,10 +57,61 @@
     return u.origin;
   }
 
+  function mountNativeEndpointBox() {
+    const pairCard = document.querySelector("#pair-screen .pair-card");
+    if (!pairCard) return;
+    let box = document.querySelector("#native-endpoint-box");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "native-endpoint-box";
+      box.style.cssText = "display:grid;gap:10px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)";
+      box.innerHTML = `
+        <label for="native-pair-url" style="font-size:13px;font-weight:600">粘贴电脑端配对链接（HTTPS）</label>
+        <input id="native-pair-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+          placeholder="https://你的电脑.tailnet.ts.net/#pair=..."
+          style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:14px">
+        <button id="native-apply-url" type="button" class="primary" style="width:100%">载入电脑入口并开始配对</button>
+      `;
+      const form = pairCard.querySelector("#pair-form");
+      if (form) pairCard.insertBefore(box, form);
+      else pairCard.appendChild(box);
+      box.querySelector("#native-apply-url").onclick = async () => {
+        const raw = box.querySelector("#native-pair-url").value.trim();
+        const matched = raw.match(/https:\/\/[^\s]+/i);
+        const val = matched ? matched[0] : raw;
+        try {
+          const u = new URL(val);
+          const orig = normalizeOrigin(u.origin);
+          cachedOrigin = orig;
+          await storeSet(ORIGIN_KEY, orig);
+          localStorage.setItem(ORIGIN_KEY, orig);
+          if (u.hash) {
+            location.hash = u.hash;
+          } else {
+            history.replaceState(null, "", location.pathname);
+          }
+          location.reload();
+        } catch (err) {
+          alert(err.message || "请输入有效的 https:// 配对链接");
+        }
+      };
+    }
+    const inp = box.querySelector("#native-pair-url");
+    if (inp && !inp.value && cachedOrigin) inp.value = cachedOrigin;
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", mountNativeEndpointBox, { once: true });
+  } else {
+    mountNativeEndpointBox();
+  }
+
   async function initNativeBridge() {
-    cachedOrigin = await storeGet(ORIGIN_KEY);
-    cachedToken = await storeGet(TOKEN_KEY);
-    cachedPairSecret = await storeGet(PAIR_KEY);
+    try {
+      cachedOrigin = (await storeGet(ORIGIN_KEY)) || cachedOrigin;
+      cachedToken = await storeGet(TOKEN_KEY);
+      cachedPairSecret = await storeGet(PAIR_KEY);
+    } catch (_) {}
 
     // 若从深度链接/二维码带入完整配对链接，自动解析私网 Origin 与配对码
     const params = new URLSearchParams(location.search);
@@ -71,6 +122,7 @@
         if (u.protocol === "https:") {
           cachedOrigin = u.origin;
           await storeSet(ORIGIN_KEY, cachedOrigin);
+          localStorage.setItem(ORIGIN_KEY, cachedOrigin);
           if (u.hash && u.hash.includes("pair=")) {
             history.replaceState(null, "", location.pathname + u.hash);
           }
@@ -78,38 +130,16 @@
       } catch (_) {}
     }
 
-    // 在配对界面插入原生 App 专用的「电脑私网入口 / 配对链接」输入框
-    document.addEventListener("DOMContentLoaded", () => {
-      const pairCard = document.querySelector("#pair-screen .pair-card");
-      if (!pairCard || document.querySelector("#native-endpoint-box")) return;
-      const box = document.createElement("div");
-      box.id = "native-endpoint-box";
-      box.style.cssText = "display:grid;gap:8px;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--line)";
-      box.innerHTML = `
-        <label for="native-pair-url" style="font-size:13px;font-weight:600">粘贴电脑端配对链接（HTTPS）</label>
-        <input id="native-pair-url" type="url" placeholder="https://你的电脑.tailnet.ts.net/#pair=..." value="${cachedOrigin ? cachedOrigin : ""}">
-        <button id="native-apply-url" type="button" class="sm-btn primary">载入电脑入口并开始配对</button>
-      `;
-      pairCard.insertBefore(box, pairCard.querySelector("#pair-form"));
-      box.querySelector("#native-apply-url").onclick = async () => {
-        const val = box.querySelector("#native-pair-url").value.trim();
-        try {
-          const u = new URL(val);
-          const orig = normalizeOrigin(u.origin);
-          cachedOrigin = orig;
-          await storeSet(ORIGIN_KEY, orig);
-          localStorage.setItem(ORIGIN_KEY, orig);
-          location.href = location.pathname + (u.hash || "");
-          location.reload();
-        } catch (err) {
-          alert(err.message || "请输入有效的 https:// 配对链接");
-        }
-      };
-    });
+    if (document.readyState !== "loading") {
+      mountNativeEndpointBox();
+    }
   }
+
+  const readyPromise = initNativeBridge();
 
   window.AgentChatNative = {
     isNative: true,
+    ready: readyPromise,
     hasOrigin() {
       return Boolean(cachedOrigin || localStorage.getItem(ORIGIN_KEY));
     },
@@ -117,6 +147,7 @@
       return (cachedOrigin || localStorage.getItem(ORIGIN_KEY) || "") + "/api/mobile/v1";
     },
     async getHeaders() {
+      await readyPromise;
       if (!cachedToken) cachedToken = await storeGet(TOKEN_KEY);
       if (!cachedPairSecret) cachedPairSecret = await storeGet(PAIR_KEY);
       const h = { "X-AgentChat-Native": "1", "X-AgentChat-Mobile": "1" };
@@ -141,6 +172,4 @@
       await storeSet(PAIR_KEY, "");
     },
   };
-
-  initNativeBridge();
 })();

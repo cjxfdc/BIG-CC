@@ -1671,21 +1671,31 @@
 
   // 启动（审计 §三.3：严禁在核实会话前提前清 sessionStorage/localStorage！）
   syncLayout();
-  if (pairCode || (NATIVE?.hasOrigin && !NATIVE.hasOrigin())) {
-    signedOut(pairCode ? "" : "请先在下方粘贴电脑端生成的私网配对链接（https://.../#pair=...）。", false);
-  } else {
-    $("#pair-screen").hidden = true;
-    $("#app-shell").hidden = true;
-    bootSignedIn().catch((err) => {
-      if (err.status === 401) {
-        finishPair().catch(() => signedOut(err.message, true));
-      } else {
-        setOnline(false);
-        $("#pair-screen").hidden = false;
-        $("#pair-help").textContent = "暂时无法连接电脑端，请确认网络和远程服务已开启后刷新。";
+  (async () => {
+    if (NATIVE?.ready) {
+      try { await NATIVE.ready; } catch (_) {}
+      // 若 native-bridge 从 pairUrl 深度链接写入了 #pair=...，在此补读
+      if (!pairCode) {
+        pairCode = new URLSearchParams(location.hash.slice(1)).get("pair");
+        if (pairCode) history.replaceState(null, "", location.pathname);
       }
-    });
-  }
+    }
+    if (pairCode || (NATIVE?.hasOrigin && !NATIVE.hasOrigin())) {
+      signedOut(pairCode ? "" : "请先在下方粘贴电脑端生成的私网配对链接（https://.../#pair=...）。", false);
+    } else {
+      $("#pair-screen").hidden = true;
+      $("#app-shell").hidden = true;
+      bootSignedIn().catch((err) => {
+        if (err.status === 401) {
+          finishPair().catch(() => signedOut(err.message, true));
+        } else {
+          setOnline(false);
+          $("#pair-screen").hidden = false;
+          $("#pair-help").textContent = "暂时无法连接电脑端，请确认网络和远程服务已开启后刷新。";
+        }
+      });
+    }
+  })();
   setInterval(() => {
     if (st.device && st.expiresAt && Date.now() >= st.expiresAt) {
       signedOut("手机会话已到期，请在电脑端重新配对。", true);
