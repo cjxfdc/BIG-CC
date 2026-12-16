@@ -721,6 +721,9 @@
   .msg.me .bubble code{background:rgba(255,255,255,.18);color:#fff}
   .msg.me .bubble .mention{background:rgba(255,255,255,.22);color:#fff}
   .msg.me .bubble .quote{background:rgba(0,0,0,.14);border-left-color:rgba(255,255,255,.65);color:rgba(255,255,255,.92)}
+  .msg.me:not(.long) .bubble a.md-ext-link{color:#fff;text-decoration-color:rgba(255,255,255,.78)}
+  .msg.me:not(.long) .bubble .md-file-link{background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.35)}
+  .msg.me:not(.long) .bubble .md-file-link:hover{background:rgba(255,255,255,.30);color:#fff}
   .msg.me.long .bubble{
     background:linear-gradient(180deg,rgba(16,163,127,.14),rgba(16,163,127,.09)),var(--panel2);
     color:var(--ink);
@@ -1043,13 +1046,64 @@
     background:var(--accent);color:#fff;border-color:transparent;
   }
   .deliverable-bar .db-btn.pri:hover{filter:brightness(1.06)}
-  .msg-routing{margin-top:6px;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:11.5px;color:var(--ink2);display:flex;flex-direction:column;gap:5px}
-  .msg-routing .mr-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-  .msg-routing .mr-ok{color:var(--accent);font-weight:500}
-  .msg-routing .mr-warn{color:var(--warn,#d97706);font-weight:500}
-  .msg-routing .mr-cand{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);cursor:pointer}
-  .msg-routing button{font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);cursor:pointer}
-  .msg-routing button.pri{border-color:var(--accent-line);color:var(--accent);background:var(--accent-soft)}
+  .msg-routing{
+    margin-top:8px;padding:8px 11px;border-radius:10px;
+    border:1px solid var(--hairline-strong);background:var(--panel2);
+    font-size:12px;color:var(--ink);display:flex;flex-direction:column;gap:6px;
+    box-shadow:0 1px 2px rgba(0,0,0,.06);
+  }
+  .msg.me .bubble .msg-routing{color:var(--ink);background:var(--panel2)}
+  .msg.me .bubble .msg-routing code,.msg-routing code{
+    background:var(--code-bg);color:var(--ink);
+    border:1px solid var(--hairline-strong);padding:1px 6px;border-radius:5px;
+    font-weight:600;font-size:12px;
+  }
+  .msg.me .bubble .msg-routing strong,.msg-routing strong{color:var(--ink)}
+  .msg.me .bubble .deliverable-bar,.msg.me .bubble .thought-fold{color:var(--ink)}
+  .msg.me .bubble .deliverable-bar code,.msg.me .bubble .thought-fold code{background:var(--code-bg);color:var(--ink)}
+  .msg.me .bubble .deliverable-bar strong,.msg.me .bubble .thought-fold strong{color:var(--ink)}
+  .msg-routing .mr-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;line-height:1.5}
+  .msg-routing .mr-ok{color:var(--accent);font-weight:600}
+  .msg-routing .mr-warn{color:var(--amber,#b45309);font-weight:600}
+  .msg-routing .mr-cand{
+    display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:7px;
+    border:1px solid var(--hairline-strong);background:var(--panel);color:var(--ink);font-weight:500;cursor:pointer;
+  }
+  .msg-routing button{
+    height:26px;font-size:11.5px;padding:0 10px;border-radius:7px;
+    border:1px solid var(--hairline-strong);background:var(--panel);color:var(--ink);cursor:pointer;box-shadow:none;
+  }
+  .msg-routing button.pri{border-color:var(--accent-line);color:var(--accent);background:var(--accent-soft);font-weight:600}
+
+  /* 成员配置弹窗分类卡片布局 */
+  .br-status{
+    font-size:12px;color:var(--ink2);line-height:1.55;
+    background:var(--seg-bg);border:1px solid var(--hairline);border-radius:10px;
+    padding:8px 12px;margin:6px 0 10px;word-break:break-word;
+  }
+  .br-pane{display:none;flex-direction:column;gap:10px}
+  .br-pane.active{display:flex}
+  .br-card{
+    background:var(--panel);border:1px solid var(--hairline);border-radius:11px;
+    padding:12px 14px;display:flex;flex-direction:column;gap:10px;
+  }
+  .br-card[hidden],.br-pane [hidden]{display:none !important}
+  .br-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .br-card-title{font-size:12.5px;font-weight:650;color:var(--ink);letter-spacing:-.01em}
+  .br-card-sub{font-size:11.5px;color:var(--ink3)}
+  .br-card .field{margin-bottom:0}
+  .br-checks{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font-size:12.5px;color:var(--ink)}
+  .br-checks label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;color:var(--ink)}
+  .br-checks input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px;margin:0}
+  .br-note{
+    font-size:11.5px;color:var(--ink2);line-height:1.55;
+    background:var(--seg-bg);border:1px solid var(--hairline);border-radius:9px;
+    padding:8px 11px;margin:0;
+  }
+  .br-mode-hint{
+    font-size:12px;color:var(--ink2);line-height:1.55;
+    background:var(--seg-bg);border-radius:8px;padding:9px 11px;
+  }
   /* 全局弹窗右上角关闭按钮 */
   .modal{position:relative}
   .modal-x{
@@ -1498,41 +1552,54 @@
   </div>
 </div>
 
-<!-- Agent 自动值守（CLI 后台代理）与预算控制弹窗 -->
+<!-- Agent 成员配置（分类页签：接入与模式 / 模型与上下文 / 触发与预算限额） -->
 <div class="mask" id="bridgeMask">
-  <div class="modal" style="max-width:660px">
-    <h2 id="brTitle">Agent 自动值守与预算控制</h2>
-    <p id="brSub"></p>
-    <button class="ghost" id="memberRun" onclick="selectSettings(brAgentId)">成员模型、思考强度与上下文</button>
-    <p style="font-size:12px;color:var(--ink3);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:7px 10px;margin:-4px 0 10px">
-      💡 <b>三模式监听与预算说明：</b>每小时调用次数为<b>硬上限</b>（启动前原子预留）；Token 上限在 CLI 无真实用量回调时为<b>估算软限/告警</b>。
-    </p>
-    <div class="grid2" style="margin-bottom:8px">
-      <div class="field">
-        <label>监听模式（成员级独立配置）</label>
-        <select id="brListenMode" style="width:100%" onchange="document.getElementById('brPushWrap').hidden = this.value !== 'window_push'">
-          <option value="unconfirmed">待确认（升级迁移默认，暂不自动派单）</option>
-          <option value="headless_cli">模式 A · 后台无头 CLI 托管</option>
-          <option value="window_push">模式 B · 桌面窗口提醒（不轮询）</option>
-          <option value="long_poll">模式 C · 兼容长轮询</option>
-        </select>
-        <div id="brPushWrap" hidden>
-          <label for="brPushHandoff">窗口回传能力</label>
-          <select id="brPushHandoff">
+  <div class="modal" style="max-width:680px">
+    <h2 id="brTitle">Agent 成员配置</h2>
+    <p id="brSub" class="br-status"></p>
+
+    <div class="set-tabs" id="brTabs" role="tablist" style="margin:6px 0 12px">
+      <button type="button" class="set-tab active" data-brtab="access" role="tab" aria-selected="true" onclick="switchBridgeTab('access')">🔌 接入与模式</button>
+      <button type="button" class="set-tab" data-brtab="model" role="tab" aria-selected="false" onclick="switchBridgeTab('model')">🧠 模型与上下文</button>
+      <button type="button" class="set-tab" data-brtab="budget" role="tab" aria-selected="false" onclick="switchBridgeTab('budget')">🛡️ 触发与预算限额</button>
+    </div>
+
+    <!-- 分类 1：接入与模式 -->
+    <div class="br-pane active" id="brPaneAccess" data-brpane="access">
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">监听模式与切换策略</span>
+          <span class="br-card-sub">成员级独立配置，修改后点底部「保存配置」生效</span>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brListenMode">监听模式</label>
+            <select id="brListenMode" style="width:100%" onchange="syncBridgeModeUI()">
+              <option value="unconfirmed">待确认（暂不自动派单）</option>
+              <option value="headless_cli">模式 A · 后台无头 CLI 托管</option>
+              <option value="window_push">模式 B · 桌面窗口提醒（不轮询）</option>
+              <option value="long_poll">模式 C · 兼容长轮询</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brSwitchStrategy">模式切换策略</label>
+            <select id="brSwitchStrategy" style="width:100%">
+              <option value="drain_then_switch">优雅排空（保留在途任务）</option>
+              <option value="force_abort_switch">强制中止切换</option>
+            </select>
+          </div>
+        </div>
+        <div class="field" id="brPushWrap" hidden>
+          <label for="brPushHandoff">窗口回传能力（模式 B）</label>
+          <select id="brPushHandoff" style="width:100%">
             <option value="">沿用现有客户端配置</option>
             <option value="text">纯聊天 · 人工代传</option>
             <option value="terminal">有终端 · 单次凭据回传</option>
           </select>
         </div>
-      </div>
-      <div class="field">
-        <label>模式切换策略 &amp; 轮询档位</label>
-        <div style="display:flex;gap:6px">
-          <select id="brSwitchStrategy" style="flex:1">
-            <option value="drain_then_switch">优雅排空（保留在途）</option>
-            <option value="force_abort_switch">强制中止切换</option>
-          </select>
-          <select id="brPollTimeout" style="width:86px">
+        <div class="field" id="brPollWrap" hidden>
+          <label for="brPollTimeout">长轮询等待超时（模式 C）</label>
+          <select id="brPollTimeout" style="width:160px">
             <option value="45">45s</option>
             <option value="55">55s</option>
             <option value="120">120s</option>
@@ -1542,32 +1609,129 @@
           </select>
         </div>
       </div>
-    </div>
-    <div class="grid2" style="margin-bottom:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel)">
-      <div class="field" style="margin-bottom:0">
-        <label for="brEffort">思考强度（WorkBuddy/Codex/Claude 生效）</label>
-        <select id="brEffort" style="width:100%">
-          <option value="">跟随空间/客户端默认</option>
-          <option value="minimal">极简（minimal）</option>
-          <option value="low">低（low）</option>
-          <option value="medium">中（medium）</option>
-          <option value="high">高（high）</option>
-          <option value="xhigh">极高（xhigh）</option>
-          <option value="max">最高（max）</option>
-        </select>
+
+      <!-- 模式 A 专属配置 -->
+      <div class="br-card" id="brModeABox">
+        <div class="br-card-head">
+          <span class="br-card-title">模式 A · CLI 托管与执行权限</span>
+          <span class="br-card-sub">从 stdin 读 prompt，stdout 自动回帖</span>
+        </div>
+        <div class="field">
+          <label>CLI 预设（点选填入命令，可在命令里用 --model 指定模型）</label>
+          <div class="presets" id="brPresets"></div>
+        </div>
+        <div class="field">
+          <label for="brCmd">启动命令</label>
+          <input type="text" id="brCmd" placeholder="例如：codex exec --skip-git-repo-check -">
+        </div>
+        <div class="br-checks">
+          <label title="允许创建和修改项目文件"><input type="checkbox" id="brAllowEdit"> 授权 CLI 文件编辑</label>
+          <label title="生成 Word 等需要执行脚本的任务时，与文件编辑一并启用"><input type="checkbox" id="brAllowExec"> 授权 CLI 任意命令</label>
+        </div>
       </div>
-      <div class="field" style="margin-bottom:0">
-        <label for="brContext">上下文长度 &amp; 模型窗口</label>
-        <div style="display:flex;gap:6px">
-          <select id="brContext" style="flex:1">
-            <option value="">材料预算：标准 3.2万字</option>
-            <option value="8000">精简 · 8千字</option>
-            <option value="32000">标准 · 3.2万字</option>
-            <option value="96000">深入 · 9.6万字</option>
-            <option value="200000">超长 · 20万字</option>
-            <option value="400000">极长 · 40万字</option>
+
+      <!-- 模式 B 专属配置 -->
+      <div class="br-card" id="brWinBindBox" hidden>
+        <div class="br-card-head">
+          <span class="br-card-title">模式 B · 桌面窗口绑定</span>
+          <span class="br-card-sub">零模拟按键，仅定位窗口供核对后手动粘贴</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <select id="brWinSelect" style="flex:1;min-width:180px">
+            <option value="">（点击右侧刷新枚举当前桌面窗口）</option>
           </select>
-          <select id="brContextWindow" style="width:118px" title="CodeBuddy/WorkBuddy --context-window">
+          <input type="text" id="brWinHint" placeholder="标题线索（窗口重启后兜底匹配）" style="width:170px">
+          <button type="button" class="ghost" style="height:32px;padding:0 10px;font-size:12px" onclick="refreshWindowList()">🔄 刷新窗口</button>
+          <button type="button" class="ghost" style="height:32px;padding:0 10px;font-size:12px" onclick="bindMemberWindow()">📌 绑定窗口</button>
+        </div>
+      </div>
+
+      <!-- 模式 C 提示卡 -->
+      <div class="br-card" id="brModeCBox" hidden>
+        <div class="br-card-head">
+          <span class="br-card-title">模式 C · 兼容长轮询</span>
+        </div>
+        <div class="br-mode-hint">
+          由外部客户端脚本主动长轮询 <code>/api/wait_mention</code> 领单并回帖。如需调整等待时长请在上方选择「长轮询等待超时」；若旧监听脚本残留，可点击左下角「更多 ▾ → 轮换本空间凭据」作废旧密钥。
+        </div>
+      </div>
+
+      <!-- 待确认提示卡 -->
+      <div class="br-card" id="brModeUnconfirmedBox" hidden>
+        <div class="br-card-head">
+          <span class="br-card-title">尚未确认接入模式</span>
+        </div>
+        <div class="br-mode-hint">
+          请在上方「监听模式」中为该成员选择 <b>模式 A（后台 CLI 托管）</b>、<b>模式 B（桌面窗口提醒）</b> 或 <b>模式 C（兼容长轮询）</b>，并保存后才会自动接收派单。
+        </div>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">空间角色权限</span>
+        </div>
+        <div class="br-checks">
+          <label><input type="checkbox" id="brIsLead"> 核心牵头角色（允许总结收口并提请终稿锁群）</label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 分类 2：模型与上下文 -->
+    <div class="br-pane" id="brPaneModel" data-brpane="model">
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">模型选择（新派单生效，不影响已排队/在途任务）</span>
+          <button type="button" class="ghost" style="height:24px;padding:0 8px;font-size:11.5px" onclick="refreshBridgeModelCandidates(true)">🔄 刷新本机列表</button>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brModelSelect">选择模型（从本机探测列表点选）</label>
+            <select id="brModelSelect" style="width:100%" onchange="onBridgeModelSelectChange()">
+              <option value="">跟随空间/客户端默认</option>
+              <option value="__custom__">自定义手填模型 ID…</option>
+            </select>
+          </div>
+          <div class="field" id="brModelCustomWrap" hidden>
+            <label for="brModelCustom">自定义模型 ID（区分大小写）</label>
+            <input type="text" id="brModelCustom" maxlength="80" placeholder="例如：deepseek-v4.1-flash" oninput="checkBridgeModelCmdConflict()">
+          </div>
+        </div>
+        <p class="br-note" id="brModelWarn" style="color:var(--amber,#b45309)" hidden></p>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">思考强度与上下文预算</span>
+          <span class="br-card-sub">WorkBuddy / Codex / Claude 生效</span>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brEffort">思考强度</label>
+            <select id="brEffort" style="width:100%">
+              <option value="">跟随空间/客户端默认</option>
+              <option value="minimal">极简（minimal）</option>
+              <option value="low">低（low）</option>
+              <option value="medium">中（medium）</option>
+              <option value="high">高（high）</option>
+              <option value="xhigh">极高（xhigh）</option>
+              <option value="max">最高（max）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brContext">材料上下文预算</label>
+            <select id="brContext" style="width:100%">
+              <option value="">材料预算：标准 3.2万字</option>
+              <option value="8000">精简 · 8千字</option>
+              <option value="32000">标准 · 3.2万字</option>
+              <option value="96000">深入 · 9.6万字</option>
+              <option value="200000">超长 · 20万字</option>
+              <option value="400000">极长 · 40万字</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="brContextWindow">模型上下文窗口（CodeBuddy / WorkBuddy <code>--context-window</code>）</label>
+          <select id="brContextWindow" style="width:220px" title="CodeBuddy/WorkBuddy --context-window">
             <option value="">窗口默认</option>
             <option value="auto">窗口 auto</option>
             <option value="max">窗口 max</option>
@@ -1577,64 +1741,73 @@
           </select>
         </div>
       </div>
-    </div>
-    <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px;font-size:12px">
-      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="brIsLead"> 核心牵头角色（允许终稿锁群）</label>
-      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="允许创建和修改项目文件"><input type="checkbox" id="brAllowEdit"> 授权 CLI 文件编辑</label>
-      <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="生成 Word 等需要执行脚本的任务时，与文件编辑一并启用"><input type="checkbox" id="brAllowExec"> 授权 CLI 任意命令</label>
-      <button type="button" class="ghost" style="margin-left:auto;height:26px;padding:0 10px;font-size:11.5px" onclick="saveMemberListenConfig()">💾 保存监听模式与权限</button>
-    </div>
-    <div class="field" id="brWinBindBox" style="padding:8px 10px;border:1px solid var(--hairline);border-radius:8px;margin-bottom:10px;background:rgba(127,127,127,.04)">
-      <label style="margin-bottom:6px">模式 B · 桌面窗口绑定（零模拟按键，仅定位窗口供您核对对话后手动粘贴）</label>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-        <select id="brWinSelect" style="flex:1;min-width:180px">
-          <option value="">（点击右侧刷新枚举当前桌面窗口）</option>
-        </select>
-        <input type="text" id="brWinHint" placeholder="标题线索（窗口重启后兜底匹配）" style="width:160px">
-        <button type="button" class="ghost" style="height:30px;padding:0 9px;font-size:11.5px" onclick="refreshWindowList()">🔄 刷新窗口</button>
-        <button type="button" class="ghost" style="height:30px;padding:0 9px;font-size:11.5px" onclick="bindMemberWindow()">📌 绑定窗口</button>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">指定模型与高级运行偏好</span>
+        </div>
+        <p class="br-note">如需为该成员单独指定具体模型、输出风格（简答 / 摘要 / 详尽）或覆盖空间默认运行设置，请打开高级偏好面板。</p>
+        <div>
+          <button type="button" id="memberRun" onclick="selectSettings(brAgentId)">⚙️ 打开成员模型、思考强度与上下文面板…</button>
+        </div>
       </div>
     </div>
-    <div class="field">
-      <label>CLI 预设（点选填入命令，可在命令里用 --model 指定模型）</label>
-      <div class="presets" id="brPresets"></div>
+
+    <!-- 分类 3：触发与预算限额 -->
+    <div class="br-pane" id="brPaneBudget" data-brpane="budget">
+      <p class="br-note">
+        💡 <b>限额说明：</b>下列所有数值项默认均为 <code>0</code>（不设限制），有需要时再按需填写；每小时调用次数为<b>硬上限</b>，Token 上限在 CLI 无真实用量回调时为<b>估算软限/告警</b>。
+      </p>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">触发与防循环规则</span>
+          <button type="button" class="ghost" style="height:24px;padding:0 8px;font-size:11.5px" onclick="resetBridgeLimitsToZero()">一键全部清零（不限）</button>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brTrigger">触发方式</label>
+            <select id="brTrigger" style="width:100%">
+              <option value="mention">仅被 @ 时触发（推荐 · 省 token）</option>
+              <option value="all">回应全部消息（耗 token，慎用）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brCooldown">Agent 间触发冷却（秒，0=不限）</label>
+            <input type="number" id="brCooldown" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="brHopLimit">Agent 间接力上限（0=不限，防乒乓跳数）</label>
+            <input type="number" id="brHopLimit" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="brMaxReply">单次回复字数上限（0=不限，超出自动落盘）</label>
+            <input type="number" id="brMaxReply" min="0" value="0">
+          </div>
+        </div>
+        <div class="br-checks">
+          <label><input type="checkbox" id="brResume"> 续接模式（仅发上次回复后的增量消息，需配合 CLI 续接参数）</label>
+        </div>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">调用次数与 Token 限额</span>
+          <span class="br-card-sub">设为 0 表示不限制</span>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brMaxCalls">每小时最多调用次数（0=不限）</label>
+            <input type="number" id="brMaxCalls" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="brMaxTokens">本群估算 token 上限（0=不限）</label>
+            <input type="number" id="brMaxTokens" min="0" step="10000" value="0">
+          </div>
+        </div>
+      </div>
     </div>
-    <div class="field">
-      <label>启动命令（从 stdin 读 prompt，stdout 回帖）</label>
-      <input type="text" id="brCmd" placeholder="例如：codex exec --skip-git-repo-check -">
-    </div>
-    <div class="grid2">
-      <div class="field">
-        <label>触发方式</label>
-        <select id="brTrigger">
-          <option value="mention">仅被 @ 时触发（推荐 · 省 token）</option>
-          <option value="all">回应全部消息（耗 token，慎用）</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Agent 间触发冷却（秒）</label>
-        <input type="number" id="brCooldown" min="0" value="0">
-      </div>
-      <div class="field">
-        <label>Agent 间接力上限（防乒乓跳数）</label>
-        <input type="number" id="brHopLimit" min="0" value="8">
-      </div>
-      <div class="field">
-        <label>单次回复字数上限（超出自动落盘）</label>
-        <input type="number" id="brMaxReply" min="0" value="1500">
-      </div>
-      <div class="field">
-        <label>每小时最多调用次数（0=不限）</label>
-        <input type="number" id="brMaxCalls" min="0" value="0">
-      </div>
-      <div class="field">
-        <label>本群估算 token 上限（0=不限）</label>
-        <input type="number" id="brMaxTokens" min="0" step="10000" value="0">
-      </div>
-    </div>
-    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2);margin:4px 0 10px;cursor:pointer">
-      <input type="checkbox" id="brResume"> 续接模式（仅发上次回复后的增量消息，需配合 CLI 续接参数）
-    </label>
+
     <pre class="logbox" id="brLog"></pre>
     <div class="acts">
       <details class="actmore" id="brMoreActs">
@@ -1647,10 +1820,27 @@
         </div>
       </details>
       <button type="button" class="ghost" onclick="wakeAgent(brAgentId)" data-tip="自动切到对应桌面客户端或重启挂机并复制唤醒指令">⚡ 唤醒</button>
-      <button type="button" class="ghost" onclick="saveAgentBudget()">保存预算</button>
       <button type="button" class="ghost" id="brPauseBtn" onclick="toggleAgentPause()">⏸ 暂停</button>
+      <button type="button" id="brSaveAllBtn" onclick="saveAllBridgeConfig()">💾 保存配置</button>
       <button type="button" class="danger" id="brStopBtn" onclick="stopBridge()" style="display:none">⏹ 停止自动值守</button>
-      <button type="button" class="primary" id="brStartBtn" onclick="startBridge()">▶ 开启自动值守</button>
+      <button type="button" class="primary" id="brStartBtn" onclick="startBridge()">▶ 启动挂机</button>
+    </div>
+  </div>
+</div>
+
+<!-- 成员托管运行日志独立弹窗（点击「查看日志」立即可见，避免被长弹窗滚动折叠遮挡） -->
+<div class="mask" id="bridgeLogMask" style="z-index:260" onclick="if(event.target===this)closeBridgeLogModal()">
+  <div class="modal" style="max-width:780px;width:92vw">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
+      <h2 id="brLogModalTitle" style="margin:0;font-size:16px">📜 成员运行日志</h2>
+      <button type="button" class="ghost" style="height:28px;padding:0 10px" onclick="closeBridgeLogModal()" aria-label="关闭日志弹窗">✕ 关闭</button>
+    </div>
+    <p id="brLogModalSub" style="margin:0 0 8px;font-size:12px;color:var(--ink3)"></p>
+    <pre id="brLogModalPre" class="logbox show" style="display:block;max-height:56vh;min-height:220px;margin-top:0;font-size:12px;line-height:1.55;user-select:text"></pre>
+    <div class="acts" style="margin-top:12px">
+      <button type="button" class="ghost" onclick="viewBridgeLog(true)">↻ 刷新日志</button>
+      <button type="button" class="ghost" onclick="copyBridgeLogModal()">📋 复制日志</button>
+      <button type="button" class="primary" onclick="closeBridgeLogModal()">关闭</button>
     </div>
   </div>
 </div>
@@ -1710,7 +1900,7 @@
       <div class="field">
         <label for="wLaunchPath">启动方式</label>
         <select id="wLaunchPath" onchange="updateWizardPath();saveWizDraft()">
-          <option value="discussion">先讨论 · 牵头在原群聊澄清</option>
+          <option value="discussion">先讨论 · 默认牵头回应，可 @成员 一起议</option>
           <option value="direct">直接派发 · 已有明确任务</option>
         </select>
       </div>
@@ -2401,8 +2591,9 @@ async function refresh() {
     const before = history && history.room === reqRoom ? '&before=' + (history.seq + 1) : '';
     const nextState = await api('/api/human/state' + q + before);
     if (reqGen !== roomReqGen || (reqRoom && reqRoom !== currentRoom)) return;
+    if (nextState.room && reqRoom && nextState.room.id !== reqRoom) return;
     if (history !== window.workbenchHistory) return;
-    if(follow.room===reqRoom && follow.held && !history && !follow.forcing){
+    if(follow.room===reqRoom && state.room?.id===reqRoom && follow.held && !history && !follow.forcing){
       nextState.messages=state.messages;
     }
     state = nextState;
@@ -2751,17 +2942,26 @@ function render() {
     if (prevA && [...tas.options].some((o) => o.value === prevA)) tas.value = prevA;
   }
 
-  // 消息流（关键修复：仅在消息/置顶实际变化且用户未选中文字时重绘，彻底解决选字复制被4秒轮询打断的问题！）
+  // 消息流（关键修复：同空间轮询时若有文字选中则暂缓重绘防打断复制；但切换空间时必须无条件清选区并强制重绘，绝不允许串空间残留！）
   const feed = $('#feed');
   const msgs = state.messages || [];
-  const feedKey = `${currentRoom}|${msgs.length}|${msgs.length ? msgs[0].seq : 0}|${msgs.length ? msgs[msgs.length - 1].seq : 0}|${msgs.filter((m) => m.pinned).map((m) => m.id).join(',')}|${(state.members || []).map((a) => a.id + ':' + (a.role || '')).join(',')}`;
-  const hasSel = !!(window.getSelection && window.getSelection().toString());
+  const routeSig = msgs.map((m) => {
+    const r = m && m.routing;
+    return r ? `${m.id}:${(r.dispatched || []).length}:${(r.blocked || []).length}:${(r.unmatched || []).length}:${r.finalIntent || ''}` : '';
+  }).filter(Boolean).join(';');
+  const feedKey = `${currentRoom}|${msgs.length}|${msgs.length ? msgs[0].seq : 0}|${msgs.length ? msgs[msgs.length - 1].seq : 0}|${msgs.filter((m) => m.pinned).map((m) => m.id).join(',')}|${(state.members || []).map((a) => a.id + ':' + (a.role || '')).join(',')}|${routeSig}`;
+  const roomChanged = lastRenderedRoom !== (currentRoom || '');
+  if (roomChanged) {
+    try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+  }
+  const hasSel = !roomChanged && !!(window.getSelection && window.getSelection().toString());
   $('#loadEarlier').style.display = (msgs.length && msgs[0].seq > 1) ? 'block' : 'none';
-  if (feedKey !== lastFeedKey && !hasSel) {
-    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  if (roomChanged || (feedKey !== lastFeedKey && !hasSel)) {
+    const atBottom = roomChanged || (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80);
     $('#feedInner').innerHTML = msgs.length ? renderMessageStream(msgs)
       : `<div class="empty">还没有消息。点右上角「邀请 Agent」开始。</div>`;
     lastFeedKey = feedKey;
+    lastRenderedRoom = currentRoom || '';
     if (atBottom && !follow.held && !window.workbenchHistory) feed.scrollTop = feed.scrollHeight;
   }
   checkMentionMeAlert();
@@ -2916,6 +3116,14 @@ function renderRoutingBar(m) {
   }
   if (blk.length) {
     rows.push(`<div class="mr-row"><span class="mr-warn">⚠ 未派发：</span><span>${blk.map((b) => esc(b.name || b.agentId) + '（' + esc(b.reason || '') + '）').join('；')}</span></div>`);
+    const releasable = blk.filter((b) => b.agentId && (b.canRelease || /循环点名|接力上限/.test(b.reason || '')));
+    if (releasable.length) {
+      const seenRel = new Set();
+      const relHtml = releasable.filter((b) => !seenRel.has(b.agentId) && seenRel.add(b.agentId)).map((b) =>
+        `<label class="mr-cand"><input type="checkbox" class="mr-rel-chk" data-mid="${esc(m.id)}" value="${esc(b.agentId)}" checked>${esc(b.name || b.agentId)}</label>`
+      ).join('');
+      rows.push(`<div class="mr-row">${relHtml}<button type="button" class="pri" onclick="releaseBlockedDispatch('${esc(m.id)}')">▶ 人工放行派发</button></div>`);
+    }
   }
   if (unm.length) {
     const dispIds = new Set(disp.map((d) => d.agentId));
@@ -2956,6 +3164,18 @@ async function supplementMsgDispatch(msgId) {
   const chks = [...document.querySelectorAll(`.mr-sup-chk[data-mid="${msgId}"]:checked`)];
   const agentIds = chks.map((el) => el.value).filter(Boolean);
   if (!agentIds.length) { toast('请先勾选要补派的目标成员'); return; }
+  await _doSupplementDispatch(msgId, agentIds, '补派');
+}
+
+async function releaseBlockedDispatch(msgId) {
+  if (!currentRoom || !msgId) return;
+  const chks = [...document.querySelectorAll(`.mr-rel-chk[data-mid="${msgId}"]:checked`)];
+  const agentIds = chks.map((el) => el.value).filter(Boolean);
+  if (!agentIds.length) { toast('请先勾选要放行的目标成员'); return; }
+  await _doSupplementDispatch(msgId, agentIds, '放行派发');
+}
+
+async function _doSupplementDispatch(msgId, agentIds, label) {
   try {
     const res = await api('/api/human/dispatch/supplement', {
       method: 'POST',
@@ -2963,13 +3183,13 @@ async function supplementMsgDispatch(msgId) {
       body: JSON.stringify({ roomId: currentRoom, msgId, agentIds }),
     });
     const parts = [];
-    if (res.created?.length) parts.push(`已补派 ${res.created.map((x) => x.name).join('、')}`);
+    if (res.created?.length) parts.push(`已${label} ${res.created.map((x) => x.name).join('、')}`);
     if (res.skippedExisting?.length) parts.push(`已有任务不重复：${res.skippedExisting.map((x) => x.name).join('、')}`);
     if (res.rejected?.length) parts.push(`未派：${res.rejected.map((x) => (x.name || x.agentId) + '(' + x.reason + ')').join('、')}`);
-    toast(parts.join('；') || '补派完成');
+    toast(parts.join('；') || `${label}完成`);
     await refresh();
   } catch (err) {
-    toast(err.message || '补派失败');
+    toast(err.message || `${label}失败`);
   }
 }
 
@@ -3042,6 +3262,7 @@ function renderMd(raw) {
 }
 
 let lastFeedKey = '';
+let lastRenderedRoom = '';
 let lastHumanAlertSeq = 0;
 let humanAlertInitialized = false;
 
@@ -3789,14 +4010,23 @@ function switchRoom(id) {
   if (prevRoom && prevRoom !== id) _saveCurrentRoomDraft(prevRoom);
   currentRoom = id;
   roomReqGen += 1;
+  const reqGen = roomReqGen;
   if (typeof follow !== 'undefined') Object.assign(follow, { room: '', held: false, forcing: false, seen: 0 });
   _applyRoomDraft(id);
   es && es.close(); es = null;
   oldestSeq = null; lastSpokenSeq = 0;
-  lastFeedKey = ''; humanAlertInitialized = false;
+  lastFeedKey = ''; lastRenderedRoom = ''; lastLiveProgKey = ''; humanAlertInitialized = false;
+  try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+  if ($('#feedInner')) $('#feedInner').innerHTML = '';
+  if ($('#liveProgressBox')) $('#liveProgressBox').innerHTML = '';
   dismissMeAlert();
+  dismissDoneBar();
   window.publishDesktopFocus?.({ roomId: id, view: 'chat' });
-  return refresh().then(() => { loadPushList(); connectSSE(); });
+  return refresh().then(() => {
+    if (reqGen !== roomReqGen || currentRoom !== id) return;
+    loadPushList();
+    connectSSE();
+  });
 }
 
 /* ---------- 加载更早（保留阅读位置 + 空间代次防串空间） ---------- */
@@ -4915,7 +5145,7 @@ function openBridgeModal(aid) {
   const br = a.bridge || {};
   const u = ((state.usage && state.usage.byAgent) || {})[aid] || {};
   const cfg = (state.bridgeCfgs && state.bridgeCfgs[aid]) || {};
-  $('#brTitle').textContent = `🤖 ${a.name} · 模型挂机与预算控制`;
+  $('#brTitle').textContent = `🤖 ${a.name} · 成员配置`;
   const stStr = br.stopping ? `进程退出中${br.pid ? ' (PID ' + br.pid + ')' : ''}`
     : (br.running ? `运行中${br.pid ? ' (PID ' + br.pid + ')' : ''}${br.busy ? ' · 处理中' : ''}`
       : (br.managed && br.pid ? `进程已退出 (rc=${br.exitCode ?? '-'})` : '未挂机'));
@@ -4952,14 +5182,13 @@ function openBridgeModal(aid) {
   $('#brCmd').value = cfg.cmd || (defPreset ? defPreset.cmd : '');
   $('#brTrigger').value = cfg.trigger || 'mention';
   $('#brCooldown').value = cfg.cooldown ?? 0;
-  $('#brHopLimit').value = cfg.hopLimit ?? 8;
-  $('#brMaxReply').value = cfg.maxReply ?? 1500;
+  $('#brHopLimit').value = cfg.hopLimit ?? 0;
+  $('#brMaxReply').value = cfg.maxReply ?? 0;
   $('#brMaxCalls').value = u.maxCallsHour ?? 0;
   $('#brMaxTokens').value = u.maxTokensRoom ?? 0;
   $('#brResume').checked = !!cfg.resume;
   if ($('#brListenMode')) $('#brListenMode').value = a.listenMode || 'unconfirmed';
-  $('#brPushWrap').hidden = a.listenMode !== 'window_push';
-  $('#brPushHandoff').value = a.pushHandoff || '';
+  if ($('#brPushHandoff')) $('#brPushHandoff').value = a.pushHandoff || '';
   if ($('#brPollTimeout')) $('#brPollTimeout').value = String(a.pollTimeout || 55);
   if ($('#brIsLead')) $('#brIsLead').checked = !!a.isLead;
   if ($('#brAllowEdit')) $('#brAllowEdit').checked = !!a.cliAllowEdit;
@@ -4969,12 +5198,48 @@ function openBridgeModal(aid) {
   if ($('#brContext')) $('#brContext').value = mOpt.context ? String(mOpt.context) : '';
   if ($('#brContextWindow')) $('#brContextWindow').value = mOpt.contextWindow || '';
   if ($('#brWinHint')) $('#brWinHint').value = a.targetTitleHint || '';
+  _populateBridgeModelOptions(a, mOpt.model || '', []);
+  refreshBridgeModelCandidates(false);
   $('#brPauseBtn').textContent = u.paused ? '▶ 恢复此Agent' : '⏸ 暂停此Agent';
   $('#brStopBtn').style.display = br.running ? 'inline-block' : 'none';
   $('#brStartBtn').textContent = br.running ? '↻ 重启挂机' : '▶ 启动挂机';
+  syncBridgeModeUI();
+  switchBridgeTab('access');
   $('#brLog').classList.remove('show');
   $('#brLog').textContent = '';
   $('#bridgeMask').classList.add('show');
+}
+
+function switchBridgeTab(tab) {
+  const target = tab || 'access';
+  document.querySelectorAll('#brTabs [data-brtab]').forEach((btn) => {
+    const active = btn.dataset.brtab === target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('#bridgeMask [data-brpane]').forEach((pane) => {
+    pane.classList.toggle('active', pane.dataset.brpane === target);
+  });
+}
+
+function syncBridgeModeUI() {
+  const mode = ($('#brListenMode') && $('#brListenMode').value) || 'unconfirmed';
+  const show = (id, vis) => {
+    const el = document.getElementById(id);
+    if (el) el.hidden = !vis;
+  };
+  show('brModeABox', mode === 'headless_cli');
+  show('brWinBindBox', mode === 'window_push');
+  show('brPushWrap', mode === 'window_push');
+  show('brPollWrap', mode === 'long_poll');
+  show('brModeCBox', mode === 'long_poll');
+  show('brModeUnconfirmedBox', mode === 'unconfirmed');
+  const startBtn = $('#brStartBtn');
+  if (startBtn) {
+    const a = (state.members || []).find((x) => x.id === brAgentId);
+    const running = !!(a && a.bridge && a.bridge.running);
+    startBtn.style.display = (mode === 'headless_cli' || running) ? 'inline-flex' : 'none';
+  }
 }
 
 function selectPreset(pid) {
@@ -4990,22 +5255,127 @@ if ($('#brPresets')) {
   });
 }
 
+function _populateBridgeModelOptions(member, selectedModel, probedModels) {
+  const sel = $('#brModelSelect');
+  const cw = $('#brModelCustomWrap');
+  const ci = $('#brModelCustom');
+  if (!sel) return;
+  const seen = new Set();
+  const opts = ['<option value="">跟随空间/客户端默认</option>'];
+  const addOpt = (id, label) => {
+    const clean = String(id || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    opts.push(`<option value="${esc(clean)}">${esc(label || clean)}</option>`);
+  };
+  for (const m of (probedModels || [])) {
+    const mid = m.id || m.name || '';
+    const src = m.source ? `（${m.source}）` : '';
+    addOpt(mid, `${mid}${src}`);
+  }
+  const la = (state.localAgents || []).find((x) => x.id === member?.clientType);
+  if (la) {
+    if (la.currentModel) addOpt(la.currentModel, `${la.currentModel}（本机默认）`);
+    for (const c of (la.models || [])) addOpt(c, `${c}（本机候选）`);
+  }
+  if (member?.model) addOpt(member.model, `${member.model}（成员接入配置）`);
+  opts.push('<option value="__custom__">自定义手填模型 ID…</option>');
+  sel.innerHTML = opts.join('');
+  const cur = String(selectedModel || '').trim();
+  if (!cur) {
+    sel.value = '';
+    if (cw) cw.hidden = true;
+    if (ci) ci.value = '';
+  } else if (seen.has(cur)) {
+    sel.value = cur;
+    if (cw) cw.hidden = true;
+    if (ci) ci.value = cur;
+  } else {
+    sel.value = '__custom__';
+    if (cw) cw.hidden = false;
+    if (ci) ci.value = cur;
+  }
+  checkBridgeModelCmdConflict();
+}
+
+function _currentBridgeModelValue() {
+  const sel = $('#brModelSelect');
+  if (!sel) return '';
+  if (sel.value === '__custom__') return ($('#brModelCustom')?.value || '').trim();
+  return (sel.value || '').trim();
+}
+
+function onBridgeModelSelectChange() {
+  const sel = $('#brModelSelect');
+  const cw = $('#brModelCustomWrap');
+  const ci = $('#brModelCustom');
+  if (!sel) return;
+  const isCustom = sel.value === '__custom__';
+  if (cw) cw.hidden = !isCustom;
+  if (!isCustom && ci) ci.value = sel.value || '';
+  if (isCustom && ci) ci.focus();
+  checkBridgeModelCmdConflict();
+}
+
+function checkBridgeModelCmdConflict() {
+  const warn = $('#brModelWarn');
+  if (!warn) return;
+  const chosen = _currentBridgeModelValue();
+  const cmd = ($('#brCmd')?.value || '').trim();
+  const m = cmd.match(/(?:^|\s)(?:--model|-m)(?:=|\s+)([^\s]+)/);
+  if (chosen && m && m[1] && m[1] !== '{model}' && m[1] !== chosen) {
+    warn.hidden = false;
+    warn.textContent = `⚠ 启动命令中已固定参数 ${m[0].trim()}，与当前所选模型「${chosen}」冲突；为安全起见不会静默改写命令，请前往「接入与模式」核对启动命令。`;
+  } else {
+    warn.hidden = true;
+    warn.textContent = '';
+  }
+}
+
+async function refreshBridgeModelCandidates(manual) {
+  if (!brAgentId || !currentRoom) return;
+  const a = (state.members || []).find((x) => x.id === brAgentId);
+  if (!a || !a.clientType) return;
+  const aid = brAgentId;
+  const rid = currentRoom;
+  try {
+    const data = await collaborationJson('/api/human/models/probe', { clientId: a.clientType, roomId: rid, agentId: aid }, AbortSignal.timeout(8500));
+    if (currentRoom !== rid || brAgentId !== aid) return;
+    const curSel = _currentBridgeModelValue() || ((state.runOptions && state.runOptions[aid]) || {}).model || '';
+    _populateBridgeModelOptions(a, curSel, data.models || []);
+    if (manual) toast(`已刷新 ${a.clientType} 本机模型列表（${(data.models || []).length} 项）`);
+  } catch (e) {
+    if (manual) toast('刷新模型列表失败：' + (e.message || '请稍后重试'));
+  }
+}
+
 async function _saveMemberRunOptionsInline() {
   if (!brAgentId || !currentRoom) return;
   const base = { ...((state.runOptions && state.runOptions[brAgentId]) || {}) };
+  const mdl = _currentBridgeModelValue();
   const eff = $('#brEffort') ? $('#brEffort').value : '';
   const ctx = $('#brContext') ? $('#brContext').value : '';
   const cw = $('#brContextWindow') ? $('#brContextWindow').value : '';
+  if (mdl) base.model = mdl; else delete base.model;
   if (eff) base.effort = eff; else delete base.effort;
   if (ctx) base.context = Number(ctx); else delete base.context;
   if (cw) base.contextWindow = cw; else delete base.contextWindow;
-  await api('/api/human/run-options', {
+  const res = await api('/api/human/run-options', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ roomId: currentRoom, scope: brAgentId, preferences: base }),
   });
+  if (res && res.note) toast(res.note);
 }
 
-async function saveMemberListenConfig() {
+function resetBridgeLimitsToZero() {
+  for (const id of ['#brCooldown', '#brHopLimit', '#brMaxReply', '#brMaxCalls', '#brMaxTokens']) {
+    const el = $(id);
+    if (el) el.value = 0;
+  }
+  toast('已全部设为 0（不限），点底部「保存配置」生效');
+}
+
+async function saveAllBridgeConfig() {
   if (!brAgentId || !currentRoom) return;
   try {
     await _saveMemberRunOptionsInline();
@@ -5019,16 +5389,30 @@ async function saveMemberListenConfig() {
         strategy: $('#brSwitchStrategy').value,
         pollTimeout: Number($('#brPollTimeout').value || 55),
         triggerPolicy: $('#brTrigger').value || 'mention',
+        cooldown: Number($('#brCooldown').value === '' ? 0 : $('#brCooldown').value),
+        hopLimit: Number($('#brHopLimit').value === '' ? 0 : $('#brHopLimit').value),
+        maxReply: Number($('#brMaxReply').value === '' ? 0 : $('#brMaxReply').value),
+        resume: $('#brResume').checked,
         isLead: $('#brIsLead').checked,
         cliAllowEdit: $('#brAllowEdit').checked,
         cliAllowExec: $('#brAllowExec').checked,
       }),
     });
-    if (r && r.ok) {
-      toast(r.draining ? '已进入优雅排空切换（等待在途任务完成）' : '已保存监听模式与权限，新任务将使用此设置');
-      await refresh();
-    }
+    await api('/api/human/guard/agent', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomId: currentRoom, agentId: brAgentId,
+        maxCallsHour: Number($('#brMaxCalls').value || 0),
+        maxTokensRoom: Number($('#brMaxTokens').value || 0),
+      }),
+    });
+    toast(r && r.draining ? '已保存配置并进入优雅排空切换（等待在途任务完成）' : '已保存成员配置（模式、权限、上下文与预算）');
+    await refresh();
   } catch (e) { toast('保存失败：' + e.message); }
+}
+
+async function saveMemberListenConfig() {
+  return saveAllBridgeConfig();
 }
 
 async function resolveUnknownJob(jobId, attemptId, memberConfigVer, action) {
@@ -5190,8 +5574,8 @@ async function startBridge() {
         preset: presetObj ? presetObj.id : 'custom',
         trigger: $('#brTrigger').value,
         cooldown: Number($('#brCooldown').value === '' ? 0 : $('#brCooldown').value),
-        hopLimit: Number($('#brHopLimit').value === '' ? 8 : $('#brHopLimit').value),
-        maxReply: Number($('#brMaxReply').value || 1500),
+        hopLimit: Number($('#brHopLimit').value === '' ? 0 : $('#brHopLimit').value),
+        maxReply: Number($('#brMaxReply').value === '' ? 0 : $('#brMaxReply').value),
         resume: $('#brResume').checked,
         cliAllowEdit: $('#brAllowEdit').checked,
         cliAllowExec: $('#brAllowExec').checked,
@@ -5216,18 +5600,53 @@ async function stopBridge() {
   } catch (e) { toast('停止失败：' + e.message); }
 }
 
-async function viewBridgeLog() {
+function closeBridgeLogModal() {
+  const m = $('#bridgeLogMask');
+  if (m) m.classList.remove('show');
+}
+
+function copyBridgeLogModal() {
+  const txt = ($('#brLogModalPre') && $('#brLogModalPre').textContent) || '';
+  if (!txt) { toast('暂无可复制的日志内容'); return; }
+  navigator.clipboard.writeText(txt).then(() => toast('已复制日志到剪贴板')).catch(() => toast('复制失败，请手动选中复制'));
+}
+
+async function viewBridgeLog(isRefresh = false) {
   if (!brAgentId) return;
+  const a = (state.members || []).find((x) => x.id === brAgentId);
+  const titleEl = $('#brLogModalTitle');
+  const subEl = $('#brLogModalSub');
+  const preEl = $('#brLogModalPre');
+  const maskEl = $('#bridgeLogMask');
+  if (titleEl) titleEl.textContent = `📜 ${a ? a.name : brAgentId} · 托管运行日志`;
+  if (subEl) subEl.textContent = isRefresh ? '正在刷新最新日志…' : '正在读取最近运行日志…';
+  if (preEl && !isRefresh) preEl.textContent = '正在加载日志…';
+  if (maskEl) maskEl.classList.add('show');
   try {
     const r = await api('/api/human/bridge/log', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ roomId: currentRoom, agentId: brAgentId }),
     });
+    const modeHint = a && a.listenMode !== 'headless_cli'
+      ? `（该成员当前为「${a.listenMode === 'window_push' ? '模式 B · 桌面窗口提醒' : '模式 C · 长轮询'}」，暂无本机托管 CLI 日志；若需托管日志请切换为模式 A 并启动挂机。）`
+      : '（暂无日志，启动模式 A 自动值守并触发对话后将实时记录在此。）';
+    const content = (r.log && r.log.trim()) ? r.log : modeHint;
+    if (subEl) subEl.textContent = `最近读取：${new Date().toLocaleTimeString('zh-CN')} · 共 ${content.length} 字符`;
+    if (preEl) {
+      preEl.textContent = content;
+      preEl.scrollTop = preEl.scrollHeight;
+    }
     const box = $('#brLog');
-    box.textContent = r.log || '（暂无日志）';
-    box.classList.add('show');
-    box.scrollTop = box.scrollHeight;
-  } catch (e) { toast('读取日志失败：' + e.message); }
+    if (box) {
+      box.textContent = content;
+      box.classList.add('show');
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) {
+    if (subEl) subEl.textContent = '读取失败：' + e.message;
+    if (preEl) preEl.textContent = '读取日志失败：' + e.message;
+    toast('读取日志失败：' + e.message);
+  }
 }
 
 function removeCurrentMember() {
@@ -6473,7 +6892,7 @@ function renderPushReminderBar() {
       const expTag = it.tokenExpired ? '<span style="color:#ef4444;margin-left:4px">[凭据已过期]</span>' : '';
       return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 8px;border-radius:6px;background:rgba(127,127,127,.07)">
         <b>${esc(it.agentName)}</b>
-        ${it.collaborationKind === 'discussion' || it.collaborationKind === 'plan' ? '<span class="roletag">牵头讨论</span>' : ''}
+        ${it.collaborationKind === 'plan' ? '<span class="roletag">牵头拟分工</span>' : (it.collaborationKind === 'discussion' ? '<span class="roletag">讨论发言</span>' : '')}
         <span style="opacity:.75">[${esc(stTxt)}]${noTermTag}${expTag}</span>
         <span style="opacity:.7;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.triggerText || '')}</span>
         <span style="margin-left:auto;display:inline-flex;gap:4px;flex-wrap:wrap">
@@ -6783,8 +7202,11 @@ function connectSSE() {
   if (new URLSearchParams(location.search).get('nosse')) return; // 截图/演示模式跳过长连接
   try {
     const sseRoom = currentRoom;
-    es = new EventSource('/api/stream?room=' + encodeURIComponent(sseRoom));
-    es.onmessage = (ev) => {
+    const sseGen = roomReqGen;
+    const curEs = new EventSource('/api/stream?room=' + encodeURIComponent(sseRoom));
+    es = curEs;
+    curEs.onmessage = (ev) => {
+      if (es !== curEs || sseGen !== roomReqGen || sseRoom !== currentRoom) return;
       try {
         const d = JSON.parse(ev.data || '{}');
         if (d && d.type === 'push_pending') {
@@ -6794,7 +7216,12 @@ function connectSSE() {
       } catch (_) {}
       if (sseRoom === currentRoom) refresh();
     };
-    es.onerror = () => { es.close(); es = null; setTimeout(connectSSE, 3000); };
+    curEs.onerror = () => {
+      if (es !== curEs) return;
+      curEs.close();
+      es = null;
+      setTimeout(() => { if (sseGen === roomReqGen && sseRoom === currentRoom) connectSSE(); }, 3000);
+    };
   } catch (e) { es = null; }
 }
 setInterval(() => {

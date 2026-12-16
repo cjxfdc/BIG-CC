@@ -765,7 +765,8 @@ function selectSettings(scope,job=null){
   wbShow('settings',title+' · 历史范围、输入预算与模型窗口', '<form class="wb-form" id="runForm">'+
     '<p class="wb-meta">优先级：本次派单 &gt; 成员默认 &gt; 空间默认；留空表示继承，任务领取后锁定。</p>'+
     '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">1. 模型与思考强度</legend>'+
-    '<label>模型名称<input name="model" maxlength="80" placeholder="沿用接入设置，支持手填"></label>'+
+    '<label>模型名称（可从候选下拉点选，亦支持手填）<input name="model" list="runModelDatalist" maxlength="80" placeholder="沿用接入设置，点选或手填"></label>'+
+    '<datalist id="runModelDatalist"></datalist>'+
     '<label>思考强度<select name="effort"><option value="">继承</option><option value="default">客户端默认</option>'+
     effortOpts+'</select></label></fieldset>'+
     '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">2. 历史范围与输入字数预算</legend>'+
@@ -785,6 +786,27 @@ function selectSettings(scope,job=null){
     (scope==='once'?'<button type="button" id="spaceOptions">空间默认</button>':'')+'</div></form>');
   const f=$('#runForm');
   for(const [k,v] of Object.entries(current||{}))if(f.elements[k])f.elements[k].value=Array.isArray(v)?v.join(','):v;
+  const fillModelDatalist=(items)=>{
+    const dl=$('#runModelDatalist');
+    if(!dl)return;
+    const seen=new Set();
+    const out=[];
+    for(const raw of items){
+      const id=String(typeof raw==='string'?raw:(raw?.id||raw?.name||'')).trim();
+      if(!id||seen.has(id))continue;
+      seen.add(id);
+      const src=raw?.source?`（${raw.source}）`:'';
+      out.push(`<option value="${esc(id)}">${esc(id+src)}</option>`);
+    }
+    dl.innerHTML=out.join('');
+  };
+  const la=(state.localAgents||[]).find(a=>a.id===member?.clientType);
+  fillModelDatalist([...(la?.models||[]), la?.currentModel||'', member?.model||''].filter(Boolean));
+  if(member?.clientType&&typeof collaborationJson==='function'){
+    collaborationJson('/api/human/models/probe',{clientId:member.clientType,roomId:rid,agentId:member.id},AbortSignal.timeout(8500))
+      .then(d=>fillModelDatalist([...(d?.models||[]), ...(la?.models||[]), member?.model||''].filter(Boolean)))
+      .catch(()=>{});
+  }
   if(current?.context && [...$('#presetRange').options].some(o=>o.value===String(current.context)))$('#presetRange').value=String(current.context);
   const updatePreview = () => {
     const hmLbl = { auto: '按预算自动扩展', stage: '本阶段', recent: '最近窗口(12+6)', all: '全部历史', selected: '仅指定消息' };
@@ -831,6 +853,8 @@ function runInfo(job){
    '<p>客户端上报　'+esc([r.reportedModel||'模型未知',r.reportedEffort||'强度未核实',r.window||'窗口未知',r.capabilities||''].filter(Boolean).join(' · '))+'</p>'+
    '<p>实际模型　'+esc(job.modelSource==='runtime'?job.model:'未核实')+'</p>'+
    '<p>材料与省略　'+esc([r.materials||'客户端未回报',r.omitted,r.failure].filter(Boolean).join(' · '))+'</p>'+
+   (r.failureKind||r.errorCode||r.errorDetail?'<p style="color:var(--danger,#e5484d)">失败诊断　'+esc([r.failureKind,r.failureSource,r.errorCode,r.requestedModel?'请求模型='+r.requestedModel:''].filter(Boolean).join(' · '))+(r.errorDetail?'<br>'+esc(r.errorDetail):'')+'</p>':'')+
+   (Array.isArray(r.hintModels)&&r.hintModels.length?'<p class="wb-meta">报错附带候选提示（不可信来源，仅供参考，未改写本机核准名单）：'+esc(r.hintModels.join('、'))+'</p>':'')+
    '<p>触发 #'+esc(job.triggerSeq)+' · 后继 '+esc(job.followups?.join('、')||'无')+'</p></details></section>';
 }
 

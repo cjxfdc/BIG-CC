@@ -1,6 +1,6 @@
 # AgentChat 手机独立 App（Capacitor 工程）
 
-本目录为 AgentChat 手机独立 App 工程（与桌面端 `v2.6.29.0` 配套），复用 `desktop/ui/mobile.*` 响应式核心界面并通过 `www/native-bridge.js` 提供原生 Bearer 鉴权、`fetch()` SSE 流、分片上传与隔离导航配置。
+本目录为 AgentChat 手机独立 App 工程（与桌面端 `v2.6.29.1` 配套），复用 `desktop/ui/mobile.*` 响应式核心界面并通过 `www/native-bridge.js` 提供原生 Bearer 鉴权、`fetch()` SSE 流、分片上传与隔离导航配置。
 
 ## 安全与分发边界（遵循独立审计意见）
 1. **隔离导航**：`capacitor.config.json` 配置 `allowNavigation: []`、`allowMixedContent: false`、`webContentsDebuggingEnabled: false`，外部预览页面与原生桥隔离。

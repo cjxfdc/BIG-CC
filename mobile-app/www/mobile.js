@@ -35,6 +35,9 @@
     desktopFocus: null,
     followDesktop: false,
     selectedRoom: "",
+    roomSwitchGen: 0,   // 每次切换空间递增，彻底丢弃旧空间迟到响应
+    roomLoading: false, // 切空间同步完成前严格锁死发送/上传/控场/审批，杜绝画面甲、消息进乙
+    roomError: "",
     nav: "spaces",      // spaces | chat | todo | artifacts
     inspTab: "todo",    // todo | artifacts
     layout: "single",   // single | dual | triple
@@ -626,12 +629,22 @@
     ).join("");
 
     // 输入框、待核回执条、上传按钮与权限
-    const blocked = room.paused || room.globalPaused || room.locked || room.status === "ended";
+    const blocked = st.roomLoading || room.paused || room.globalPaused || room.locked || room.status === "ended";
     $("#composer").hidden = !caps.has("write");
     $("#btn-upload").hidden = !caps.has("upload");
-    $("#entry").readOnly = Boolean(r.pendingOp?.busy);
-    $("#btn-send").disabled = Boolean(r.pendingOp?.busy) || (!r.pendingOp && blocked);
-    $("#btn-send").textContent = r.pendingOp ? (r.pendingOp.checkedMissing ? "按原单号重试" : "查上次提交结果") : "发送";
+    $("#btn-upload").disabled = st.roomLoading || !caps.has("upload");
+    $("#entry").readOnly = st.roomLoading || Boolean(r.pendingOp?.busy);
+    $("#btn-send").disabled = st.roomLoading || Boolean(r.pendingOp?.busy) || (!r.pendingOp && blocked);
+    $("#btn-send").textContent = st.roomLoading ? "切换中…" : (r.pendingOp ? (r.pendingOp.checkedMissing ? "按原单号重试" : "查上次提交结果") : "发送");
+    if ($("#pref-model")) {
+      $("#pref-model").disabled = st.roomLoading || !caps.has("control");
+      $("#pref-model").placeholder = caps.has("control") ? "仅填电脑端已批准模型（留空默认）" : "需「控场」权限方可指定模型";
+      if (!caps.has("control")) $("#pref-model").value = "";
+    }
+    if ($("#pref-effort")) {
+      $("#pref-effort").disabled = st.roomLoading || !caps.has("control");
+      if (!caps.has("control")) $("#pref-effort").value = "";
+    }
     renderPendingOpBar(rid);
 
     $("#mention-select").disabled = !caps.has("dispatch") || blocked;
@@ -754,9 +767,37 @@
     }
   }
 
-  async function syncRoom(rid = st.selectedRoom, older = false) {
+  function renderRoomSwitching(rid, errorMsg = "") {
+    const sp = st.spaces.find((s) => s.id === rid);
+    $("#empty-stage").hidden = true;
+    $("#room-stage").hidden = false;
+    $("#room-name").textContent = sp ? sp.name : "正在切换空间…";
+    $("#room-status").textContent = errorMsg ? "同步失败 · 已锁定发送" : "正在同步最新状态…";
+    $("#btn-control").hidden = true;
+    $("#btn-discussion").hidden = true;
+    $("#btn-reopen").hidden = true;
+    $("#btn-older").hidden = true;
+    $("#live-progress").innerHTML = "";
+    $("#reply-preview").hidden = true;
+    $("#pending-op-bar").hidden = true;
+    $("#entry").value = "";
+    $("#entry").readOnly = true;
+    $("#btn-send").disabled = true;
+    $("#btn-send").textContent = errorMsg ? "请重试" : "同步中…";
+    $("#btn-upload").disabled = true;
+    $("#mention-select").disabled = true;
+    $("#messages-list").innerHTML = errorMsg
+      ? `<li class="card"><strong>加载空间失败</strong><div class="meta">${esc(errorMsg)}</div><div class="row-gap"><button type="button" class="sm-btn primary" id="btn-retry-room">重新加载此空间</button></div></li>`
+      : '<li class="meta">正在同步所选空间内容，同步完成前已锁定发送、上传与审批…</li>';
+    if ($("#btn-retry-room")) {
+      $("#btn-retry-room").onclick = () => enterRoom(rid, true, st.nav);
+    }
+  }
+
+  async function syncRoom(rid = st.selectedRoom, older = false, expectedGen = null) {
     if (!rid || !st.device) return;
     const myEpoch = st.authEpoch;
+    const myGen = expectedGen == null ? st.roomSwitchGen : expectedGen;
     const r = ensureRoomState(rid);
     const q = new URLSearchParams();
     if (r.epoch) {
@@ -766,8 +807,10 @@
     }
     try {
       const info = await api(`/spaces/${rid}/sync?` + q.toString(), undefined, { roomId: rid });
-      // 审计 §三.2：权限已变更时立即丢弃迟到响应，绝不重新污染画面！
+      // 审计 §三 图1 & §三.2：权限变更或已切走空间时立即丢弃迟到响应，绝不重新污染画面！
       if (st.authEpoch !== myEpoch || !st.device) return;
+      if (rid !== st.selectedRoom || myGen !== st.roomSwitchGen) return;
+      if (info.room?.id && info.room.id !== rid) return;
       r.info = info;
       r.epoch = info.epoch;
       r.history = info.history;
@@ -782,7 +825,9 @@
         r.messages = [...merged.values()].sort((a, b) => a.seq - b.seq);
         if (info.page === "before") r.older = info.more;
       }
-      if (rid === st.selectedRoom) {
+      st.roomLoading = false;
+      st.roomError = "";
+      if (rid === st.selectedRoom && myGen === st.roomSwitchGen) {
         if ($("#entry").value !== r.draft && !document.activeElement?.matches?.("#entry")) {
           $("#entry").value = r.draft;
         }
@@ -791,10 +836,16 @@
       setOnline(true);
     } catch (err) {
       if (err.name === "AbortError") return;
+      if (rid !== st.selectedRoom || myGen !== st.roomSwitchGen) return;
       if (err.status === 403) {
+        st.roomLoading = false;
         purgeSpaceData(rid, "该空间的手机权限已变更或撤回，已清除画面与草稿。");
         await loadOverview();
         return;
+      }
+      if (st.roomLoading) {
+        st.roomError = err.message || "网络异常，未能加载目标空间";
+        renderRoomSwitching(rid, st.roomError);
       }
       handleError(err);
     }
@@ -802,18 +853,29 @@
 
   async function enterRoom(rid, manual = true, targetNav = "chat") {
     if (!rid) return;
+    const prevRid = st.selectedRoom;
+    if (prevRid && prevRid !== rid) {
+      const prevR = st.rooms.get(prevRid);
+      if (prevR && !st.roomLoading) prevR.draft = $("#entry").value || "";
+      abortRoomRequests(prevRid);
+      closeSheet(true);
+    }
     if (manual && st.followDesktop) {
       st.followDesktop = false;
       $("#follow-btn").setAttribute("aria-pressed", "false");
     }
+    const myGen = ++st.roomSwitchGen;
     st.selectedRoom = rid;
+    st.roomLoading = true;
+    st.roomError = "";
     const r = ensureRoomState(rid);
-    $("#entry").value = r.draft || "";
     try { if (st.device?.id) sessionStorage.setItem("ac_mob_last_room_" + st.device.id, rid); } catch (_) {}
     renderSpaces();
     setNav(targetNav);
-    await syncRoom(rid);
-    if (r.pendingOp && !r.pendingOp.checkedMissing) {
+    // 审计 §三 图1：切换瞬间立刻清空旧空间画面并禁用发送/上传/审批，等目标空间同步成功才解锁！
+    renderRoomSwitching(rid);
+    await syncRoom(rid, false, myGen);
+    if (rid === st.selectedRoom && myGen === st.roomSwitchGen && !st.roomLoading && r.pendingOp && !r.pendingOp.checkedMissing) {
       reconcilePendingOp(rid, { autoOnly: true });
     }
   }
@@ -958,7 +1020,10 @@
   async function sendComposerMessage() {
     const rid = st.selectedRoom;
     const r = st.rooms.get(rid);
-    if (!r || !r.info) return;
+    if (st.roomLoading || !r || !r.info || r.info.room?.id !== rid) {
+      showNotice("目标空间仍在同步中，同步完成前禁止发送");
+      return;
+    }
     if (r.pendingOp?.busy) return;
     if (r.pendingOp) {
       if (r.pendingOp.checkedMissing) return retryPendingMessage(rid);
@@ -1015,6 +1080,10 @@
   async function handleFileUpload(file) {
     const rid = st.selectedRoom;
     if (!rid || !file) return;
+    if (st.roomLoading || st.rooms.get(rid)?.info?.room?.id !== rid) {
+      showNotice("目标空间仍在同步中，同步完成前禁止上传");
+      return;
+    }
     showNotice(`正在安全上传「${file.name}」…`);
     try {
       const buf = await file.arrayBuffer();

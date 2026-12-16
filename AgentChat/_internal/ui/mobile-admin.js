@@ -246,7 +246,16 @@
     const rb = $m("mobile-rollback-warn");
     if (state.rollbackDetected) {
       rb.hidden = false;
-      rb.textContent = "⛔ 安全告警：" + (state.rollbackReason || "检测到数据库回档，历史授权已自动作废，请重新核验后配对。");
+      rb.innerHTML = "";
+      const txt = document.createElement("span");
+      txt.textContent = "⛔ 安全告警：" + (state.rollbackReason || "检测到数据库回档，历史授权已自动作废，请重新核验后配对。");
+      const btn = mkBtn("确认恢复并重新配对", "primary", () => run(async () => {
+        state = await postAdmin("confirm-recovery");
+        render();
+        feedback("已切换至新授权代次并永久保留历史撤销记录，现在可开启网关并配对新设备。");
+      }));
+      btn.style.marginLeft = "10px";
+      rb.append(txt, btn);
     } else {
       rb.hidden = true;
     }

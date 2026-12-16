@@ -13,11 +13,23 @@
   const PAIR_KEY = "ac_native_pair_secret";
 
   const CapPrefs = window.Capacitor?.Plugins?.Preferences || null;
+  const IS_CAP_NATIVE = Boolean(window.Capacitor?.isNativePlatform?.());
+
+  // 审计 §五.3：原生容器下清除旧版明文 localStorage 凭据，禁止无安全存储时静默回退到明文 localStorage
+  if (IS_CAP_NATIVE) {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(PAIR_KEY);
+    } catch (_) {}
+  }
 
   async function storeGet(key) {
     if (CapPrefs) {
       const r = await CapPrefs.get({ key });
       return r?.value || "";
+    }
+    if (IS_CAP_NATIVE && (key === TOKEN_KEY || key === PAIR_KEY)) {
+      throw new Error("原生安全存储插件未就绪，已拒绝明文回退");
     }
     return localStorage.getItem(key) || "";
   }
@@ -27,6 +39,9 @@
       if (value) await CapPrefs.set({ key, value: String(value) });
       else await CapPrefs.remove({ key });
       return;
+    }
+    if (IS_CAP_NATIVE && (key === TOKEN_KEY || key === PAIR_KEY)) {
+      throw new Error("原生安全存储插件未就绪，已拒绝明文保存凭据");
     }
     if (value) localStorage.setItem(key, String(value));
     else localStorage.removeItem(key);

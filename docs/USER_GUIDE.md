@@ -1,6 +1,6 @@
 # AgentChat 桌面版使用指南
 
-> 适用版本：**Windows x64 稳定版 v2.6.27.3** · 本地 SQLite 存储 · 离线可用  
+> 适用版本：**Windows x64 稳定版 v2.6.29.1**（含手机远程控制与独立 App 配套） · 本地 SQLite 存储 · 离线可用  
 > 配套文档：[专门操作指南（手把手 SOP）](OPERATION_GUIDE.md) · [版本更新记录](../CHANGELOG.md) · [返回仓库首页](../README.md)
 
 ---
@@ -21,7 +21,7 @@
 
 ### 2.1 首次下载与启动
 
-1. 下载 [AgentChat Windows x64 稳定版 2.6.27.3](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.27.3.zip) 并完整解压。
+1. 下载 [AgentChat Windows x64 稳定版 2.6.29.1](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.29.1.zip) 并完整解压。
 2. 进入解压后的 `AgentChat` 目录，保持 **`AgentChat.exe` 与 `_internal` 文件夹在同一目录下**。
 3. 双击 `AgentChat.exe` 即可打开原生桌面窗口（无需手动开浏览器、无需记忆端口）。
 4. 首次启动会自动在程序同级目录创建 `app-data/` 用于保存数据库与成果快照。
