@@ -1,0 +1,1627 @@
+"use strict";
+
+(() => {
+  const NATIVE = window.AgentChatNative || null;
+  const apiBase = () => (NATIVE?.getApiBase ? NATIVE.getApiBase() : "/api/mobile/v1");
+  const $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmtTime = (ms) => ms ? new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(ms)) : "";
+  const fmtDate = (ms) => ms ? new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(ms)) : "";
+  const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : (n || 0) + " B";
+  const fmtRemain = (sec) => {
+    const s = Math.max(0, Number(sec || 0));
+    if (s >= 86400) return `${Math.floor(s / 86400)}天${Math.floor((s % 86400) / 3600)}时`;
+    if (s >= 3600) return `${Math.floor(s / 3600)}时${Math.floor((s % 3600) / 60)}分`;
+    return `${Math.max(1, Math.ceil(s / 60))}分`;
+  };
+  const MODE_LBL = { headless_cli: "A·托管", window_push: "B·桌面", long_poll: "C·长轮询" };
+
+  let pairCode = new URLSearchParams(location.hash.slice(1)).get("pair");
+  if (pairCode) history.replaceState(null, "", location.pathname);
+
+  const st = {
+    device: null,
+    pendingPair: false,
+    expiresAt: 0,
+    keepAlive: null,
+    lastSyncAt: 0,
+    lastActivityAt: 0,
+    epoch: "",
+    catalogVersion: -1,
+    authEpoch: 1,       // 每次权限变化/撤权/401 递增，彻底丢弃迟到异步响应
+    sheetRoomId: "",    // 记录当前弹窗所属空间，撤权即秒关并清空 DOM
+    spaces: [],
+    inbox: [],
+    desktopFocus: null,
+    followDesktop: false,
+    selectedRoom: "",
+    nav: "spaces",      // spaces | chat | todo | artifacts
+    inspTab: "todo",    // todo | artifacts
+    layout: "single",   // single | dual | triple
+    rooms: new Map(),   // rid -> { messages, older, epoch, history, stateVersion, info, draft, replyTo, pendingOp }
+    roomAborts: new Map(), // rid -> Set<AbortController>
+    blobUrls: [],       // 原生鉴权预览/下载创建的临时 ObjectURL，关闭或撤权即刻释放
+    sse: null,
+    sseAbort: null,
+    sseLastId: 0,
+    sseBackoff: 2000,
+    polling: false,
+    noticeTimer: null,
+  };
+
+  function opId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function storageKey(rid) {
+    const did = st.device?.id || "anon";
+    return `ac_mob_v2_${did}_${rid}`;
+  }
+
+  function saveRoomBackup(rid) {
+    try {
+      const r = st.rooms.get(rid);
+      if (!r || !st.device?.id) return;
+      const payload = JSON.stringify({
+        draft: r.draft || "",
+        pendingOp: r.pendingOp ? { ...r.pendingOp, busy: false } : null,
+        savedAt: Date.now(),
+      });
+      localStorage.setItem(storageKey(rid), payload);
+      sessionStorage.setItem("ac_mob_last_room_" + st.device.id, st.selectedRoom || "");
+    } catch (_) {}
+  }
+
+  function loadRoomBackup(rid) {
+    try {
+      if (!st.device?.id) return null;
+      const raw = localStorage.getItem(storageKey(rid));
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+
+  function clearRoomBackup(rid) {
+    try {
+      if (st.device?.id) localStorage.removeItem(storageKey(rid));
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("ac_mob_v2_") && k.endsWith("_" + rid)) localStorage.removeItem(k);
+      }
+    } catch (_) {}
+  }
+
+  function clearAllBackups() {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("ac_mob_")) localStorage.removeItem(k);
+      }
+      sessionStorage.clear();
+    } catch (_) {}
+  }
+
+  function trackRoomAbort(rid, ctrl) {
+    if (!rid) return;
+    if (!st.roomAborts.has(rid)) st.roomAborts.set(rid, new Set());
+    st.roomAborts.get(rid).add(ctrl);
+  }
+
+  function untrackRoomAbort(rid, ctrl) {
+    st.roomAborts.get(rid)?.delete(ctrl);
+  }
+
+  function abortRoomRequests(rid) {
+    const set = st.roomAborts.get(rid);
+    if (!set) return;
+    for (const ctrl of set) {
+      try { ctrl.abort(); } catch (_) {}
+    }
+    set.clear();
+  }
+
+  function showNotice(txt) {
+    const el = $("#notice");
+    el.textContent = txt || "";
+    el.hidden = !txt;
+    clearTimeout(st.noticeTimer);
+    if (txt) st.noticeTimer = setTimeout(() => { el.hidden = true; }, 4800);
+  }
+
+  function updateSyncMeta(ok) {
+    const el = $("#sync-meta");
+    if (!el) return;
+    const parts = [];
+    if (st.lastSyncAt) parts.push(`${ok ? "在线" : "离线"} · ${fmtTime(st.lastSyncAt)}`);
+    else parts.push("等待同步");
+    if (st.expiresAt > Date.now()) {
+      parts.push(`授权余 ${fmtRemain((st.expiresAt - Date.now()) / 1000)}`);
+    }
+    if (st.keepAlive?.enabled && st.keepAlive.remainingSec > 0) {
+      parts.push(`电脑保活余 ${fmtRemain(st.keepAlive.remainingSec)}`);
+    }
+    el.textContent = parts.join(" · ");
+  }
+
+  function setOnline(ok, labelOverride = "") {
+    if (ok) st.lastSyncAt = Date.now();
+    const el = $("#connection");
+    el.dataset.online = String(Boolean(ok));
+    el.lastElementChild.textContent = labelOverride || (ok
+      ? "电脑在线"
+      : st.lastSyncAt ? `电脑离线 · 上次同步 ${fmtTime(st.lastSyncAt)}` : "电脑离线");
+    updateSyncMeta(ok);
+  }
+
+  async function api(path, body, { roomId = "", rawBody = null, extraHeaders = null, timeoutMs = 10000 } = {}) {
+    const ctrl = new AbortController();
+    trackRoomAbort(roomId, ctrl);
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const headers = { ...(extraHeaders || {}) };
+      if (NATIVE?.getHeaders) Object.assign(headers, await NATIVE.getHeaders());
+      const opts = { signal: ctrl.signal, cache: "no-store", headers };
+      if (rawBody !== null) {
+        opts.method = "POST";
+        headers["X-AgentChat-Mobile"] = "1";
+        opts.body = rawBody;
+      } else if (body !== undefined) {
+        opts.method = "POST";
+        headers["Content-Type"] = "application/json";
+        headers["X-AgentChat-Mobile"] = "1";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(apiBase() + path, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw Object.assign(new Error(data.error || "电脑端暂不可用"), { status: res.status, code: data.code, data });
+      }
+      return data;
+    } finally {
+      clearTimeout(t);
+      untrackRoomAbort(roomId, ctrl);
+    }
+  }
+
+  function hasSpace(rid) {
+    return Boolean(rid && st.spaces.some((s) => s.id === rid));
+  }
+
+  // 审计 §三.2：撤权瞬间立即关闭弹窗、清空页面与草稿并作废迟到响应
+  function purgeSpaceData(rid, reason = "") {
+    st.authEpoch += 1;
+    abortRoomRequests(rid);
+    clearRoomBackup(rid);
+    st.rooms.delete(rid);
+    if (st.sheetRoomId === rid || !rid) {
+      closeSheet(true);
+    }
+    if (st.selectedRoom === rid) {
+      st.selectedRoom = "";
+      $("#room-name").textContent = "";
+      $("#room-status").textContent = "";
+      $("#messages-list").innerHTML = "";
+      $("#live-progress").innerHTML = "";
+      $("#jobs-list").innerHTML = "";
+      $("#tasks-list").innerHTML = "";
+      $("#rounds-list").innerHTML = "";
+      $("#artifacts-list").innerHTML = "";
+      $("#entry").value = "";
+      $("#pending-op-bar").hidden = true;
+      $("#reply-preview").hidden = true;
+      $("#room-stage").hidden = true;
+      $("#empty-stage").hidden = false;
+      setNav("spaces", false);
+      if (reason) showNotice(reason);
+    }
+    if (st.desktopFocus?.roomId === rid) st.desktopFocus = null;
+  }
+
+  // 响应式布局计算：严格遵守审计 >=960px 三栏、640–959 且高>=500 双栏、其余单栏兜底
+  function syncLayout() {
+    const vv = window.visualViewport;
+    const w = vv ? vv.width : window.innerWidth;
+    const h = vv ? vv.height : window.innerHeight;
+    document.documentElement.style.setProperty("--vvh", `${Math.round(h)}px`);
+    let layout = "single";
+    if (w >= 960 && h >= 500) layout = "triple";
+    else if (w >= 640 && h >= 500) layout = "dual";
+    st.layout = layout;
+    document.body.dataset.layout = layout;
+    document.body.dataset.nav = st.nav;
+    $("#rail-toggle").hidden = (layout === "single");
+    $("#bottom-nav").hidden = (!st.device || layout === "triple");
+    if (layout === "dual" && st.nav === "spaces") setNav("chat", false);
+  }
+
+  function setNav(target, pushHist = true) {
+    st.nav = target;
+    document.body.dataset.nav = target;
+    document.querySelectorAll("#bottom-nav [data-nav]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.nav === target));
+    });
+    if (target === "todo" || target === "artifacts") setInspectorTab(target);
+    if (pushHist) {
+      const h = `#${target}${st.selectedRoom ? "/" + st.selectedRoom : ""}`;
+      if (location.hash !== h) history.pushState({ nav: target, room: st.selectedRoom }, "", h);
+    }
+  }
+
+  function setInspectorTab(tab) {
+    st.inspTab = tab;
+    document.querySelectorAll(".insp-tabs [data-insp]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.insp === tab));
+    });
+    $("#todo-view").hidden = tab !== "todo";
+    $("#artifacts-view").hidden = tab !== "artifacts";
+  }
+
+  function openSheet(title, html, roomId = "") {
+    st.sheetRoomId = roomId || "";
+    $("#sheet-title").textContent = title;
+    $("#sheet-body").innerHTML = html;
+    if (!$("#sheet").open) {
+      $("#sheet").showModal();
+      history.pushState({ sheet: true }, "", location.hash || "#");
+    }
+  }
+
+  function revokeBlobUrls() {
+    while (st.blobUrls.length) {
+      try { URL.revokeObjectURL(st.blobUrls.pop()); } catch (_) {}
+    }
+  }
+
+  function closeSheet(wipe = false) {
+    if ($("#sheet").open) $("#sheet").close();
+    if (wipe) {
+      revokeBlobUrls();
+      $("#sheet-title").textContent = "";
+      $("#sheet-body").innerHTML = "";
+      st.sheetRoomId = "";
+    }
+  }
+
+  async function fetchAuthedBlobUrl(path, rid = "") {
+    const hdrs = NATIVE?.getHeaders ? await NATIVE.getHeaders() : {};
+    const res = await fetch(apiBase() + path, { headers: hdrs, cache: "no-store" });
+    if (!res.ok) throw new Error("获取文件失败（HTTP " + res.status + "）");
+    const blob = await res.blob();
+    const u = URL.createObjectURL(blob);
+    st.blobUrls.push(u);
+    return u;
+  }
+
+  function stopSSE() {
+    if (st.sse) { st.sse.close(); st.sse = null; }
+    if (st.sseAbort) { try { st.sseAbort.abort(); } catch (_) {} st.sseAbort = null; }
+  }
+
+  function handleSseEvent(evName, evData, lastId) {
+    if (lastId) st.sseLastId = Number(lastId) || st.sseLastId;
+    if (evName === "hello") {
+      try {
+        const d = JSON.parse(evData || "{}");
+        if (d.epoch) st.epoch = d.epoch;
+        if (d.eventId) st.sseLastId = d.eventId;
+      } catch (_) {}
+      st.sseBackoff = 2000;
+      setOnline(true);
+    } else if (evName === "update") {
+      try {
+        const d = JSON.parse(evData || "{}");
+        if (d.type === "rights_changed") st.authEpoch += 1;
+      } catch (_) {}
+      refresh();
+    } else if (evName === "resync") {
+      if (st.selectedRoom && st.rooms.has(st.selectedRoom)) {
+        st.rooms.get(st.selectedRoom).epoch = "";
+      }
+      refresh();
+    } else if (evName === "revoked") {
+      signedOut("此设备的远程权限已被电脑端撤销。", true);
+    }
+  }
+
+  function connectSSE() {
+    stopSSE();
+    if (!st.device || document.hidden) return;
+    const q = new URLSearchParams();
+    if (st.sseLastId) q.set("lastEventId", String(st.sseLastId));
+    if (st.epoch) q.set("epoch", st.epoch);
+    const url = apiBase() + "/stream?" + q.toString();
+
+    // 原生 App 模式使用带 Authorization: Bearer 请求头的 fetch 流；浏览器走标准 EventSource
+    if (NATIVE?.getHeaders) {
+      const ctrl = new AbortController();
+      st.sseAbort = ctrl;
+      (async () => {
+        try {
+          const hdrs = await NATIVE.getHeaders();
+          if (st.sseLastId) hdrs["Last-Event-ID"] = String(st.sseLastId);
+          const res = await fetch(url, { headers: hdrs, signal: ctrl.signal, cache: "no-store" });
+          if (res.status === 401) { signedOut("手机授权已失效，请重新配对。", true); return; }
+          if (!res.ok || !res.body) throw new Error("SSE stream failed");
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = "";
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf("\n\n")) !== -1) {
+              const block = buf.slice(0, idx);
+              buf = buf.slice(idx + 2);
+              let evName = "message", evId = "", dataLines = [];
+              for (const line of block.split("\n")) {
+                if (line.startsWith("event:")) evName = line.slice(6).trim();
+                else if (line.startsWith("id:")) evId = line.slice(3).trim();
+                else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+              }
+              if (dataLines.length || evName === "revoked" || evName === "resync") {
+                handleSseEvent(evName, dataLines.join("\n"), evId);
+              }
+            }
+          }
+        } catch (_) {
+          if (ctrl.signal.aborted) return;
+          setOnline(false);
+          const wait = st.sseBackoff;
+          st.sseBackoff = Math.min(15000, st.sseBackoff * 2);
+          setTimeout(() => { if (st.device && !document.hidden) connectSSE(); }, wait);
+        }
+      })();
+      return;
+    }
+
+    try {
+      const es = new EventSource(url);
+      st.sse = es;
+      es.addEventListener("hello", (ev) => handleSseEvent("hello", ev.data, ev.lastEventId));
+      es.addEventListener("update", (ev) => handleSseEvent("update", ev.data, ev.lastEventId));
+      es.addEventListener("resync", (ev) => handleSseEvent("resync", ev.data, ev.lastEventId));
+      es.addEventListener("revoked", (ev) => handleSseEvent("revoked", ev.data, ev.lastEventId));
+      es.onerror = () => {
+        stopSSE();
+        setOnline(false);
+        const wait = st.sseBackoff;
+        st.sseBackoff = Math.min(15000, st.sseBackoff * 2);
+        setTimeout(() => { if (st.device && !document.hidden) connectSSE(); }, wait);
+      };
+    } catch (_) {}
+  }
+
+  function signedOut(msg, wipeStorage = false) {
+    st.authEpoch += 1;
+    stopSSE();
+    closeSheet(true);
+    for (const rid of [...st.roomAborts.keys()]) abortRoomRequests(rid);
+    st.device = null;
+    st.pendingPair = false;
+    st.selectedRoom = "";
+    st.rooms.clear();
+    st.spaces = [];
+    st.inbox = [];
+    st.desktopFocus = null;
+    st.followDesktop = false;
+    st.expiresAt = 0;
+    st.keepAlive = null;
+    if (wipeStorage) {
+      clearAllBackups();
+      if (NATIVE?.clearToken) NATIVE.clearToken();
+    }
+    $("#messages-list").innerHTML = "";
+    $("#artifacts-list").innerHTML = "";
+    $("#jobs-list").innerHTML = "";
+    $("#tasks-list").innerHTML = "";
+    $("#app-shell").hidden = true;
+    $("#bottom-nav").hidden = true;
+    $("#follow-btn").hidden = true;
+    $("#pair-screen").hidden = false;
+    $("#pair-form").hidden = !pairCode;
+    $("#pair-pending").hidden = true;
+    $("#confirmation").textContent = "";
+    $("#pair-help").textContent = msg || "在电脑打开「远程手机控制」，通过私网 HTTPS 生成二维码并扫码配对。";
+    setOnline(false, "等待配对");
+  }
+
+  function handleError(err) {
+    if (err.status === 401) {
+      pairCode = null;
+      signedOut(err.message, true);
+    } else if (!err.status || err.status >= 500) {
+      setOnline(false);
+    }
+  }
+
+  async function touchActivity() {
+    if (!st.device || document.hidden || Date.now() - st.lastActivityAt < 60000) return;
+    st.lastActivityAt = Date.now();
+    try {
+      const info = await api("/activity", {});
+      st.expiresAt = Date.now() + (info.expiresIn || 600) * 1000;
+      st.keepAlive = info.keepAlive || st.keepAlive;
+      updateSyncMeta(true);
+    } catch (err) {
+      st.lastActivityAt = 0;
+      handleError(err);
+    }
+  }
+
+  function renderSpaces() {
+    $("#host-name").textContent = (st.device?.hostName || "本机电脑") + (st.device?.label ? " · " + st.device.label : "");
+    const f = st.desktopFocus;
+    const cont = $("#continue-card");
+    if (f && f.roomId && st.spaces.some((s) => s.id === f.roomId)) {
+      cont.hidden = false;
+      $("#continue-title").textContent = `${f.roomName}（第 ${f.roundId || 1} 轮）`;
+      $("#follow-btn").hidden = false;
+      $("#follow-btn").setAttribute("aria-pressed", String(st.followDesktop));
+    } else {
+      cont.hidden = true;
+      $("#follow-btn").hidden = true;
+    }
+
+    const ul = $("#spaces-list");
+    if (!st.spaces.length) {
+      ul.innerHTML = '<li class="meta">暂无已授权空间，请在电脑端勾选授权。</li>';
+      return;
+    }
+    // 按与电脑端一致的项目分组展示
+    const grouped = new Map();
+    for (const sp of st.spaces) {
+      const g = (sp.groupName || "").trim() || "未分组空间";
+      if (!grouped.has(g)) grouped.set(g, []);
+      grouped.get(g).push(sp);
+    }
+    const htmlParts = [];
+    for (const [grpName, list] of grouped.entries()) {
+      if (grouped.size > 1 || grpName !== "未分组空间") {
+        htmlParts.push(`<li class="space-group-hd">${esc(grpName)}（${list.length}）</li>`);
+      }
+      for (const sp of list) {
+        const a = sp.activity || {};
+        const badges = [];
+        if ((a.executing || []).length) badges.push(`<span class="badge run">执行中 ${a.executing.length}</span>`);
+        if (a.inbox) badges.push(`<span class="badge warn">待办 ${a.inbox}</span>`);
+        if (a.exceptions) badges.push(`<span class="badge err">异常 ${a.exceptions}</span>`);
+        if (sp.paused) badges.push('<span class="badge warn">已暂停</span>');
+        if (f?.roomId === sp.id) badges.push('<span class="badge run">电脑正看</span>');
+        htmlParts.push(`<li><button type="button" class="space-item" data-space="${esc(sp.id)}" data-active="${String(sp.id === st.selectedRoom)}">` +
+          `<span style="display:grid;gap:3px"><strong>${esc(sp.name)}</strong><span class="meta">${(sp.capabilities || []).length} 项权限 · 成果 ${a.artifacts || 0}</span></span>` +
+          `<span class="badges">${badges.join("")}</span></button></li>`);
+      }
+    }
+    ul.innerHTML = htmlParts.join("");
+  }
+
+  function renderInbox() {
+    const cnt = st.inbox.length;
+    $("#todo-badge").textContent = cnt ? `(${cnt})` : "";
+    $("#nav-todo-dot").textContent = cnt ? ` (${cnt})` : "";
+    const ul = $("#inbox-list");
+    if (!cnt) {
+      ul.innerHTML = '<li class="meta">当前所有授权空间暂无待你拍板或核实的事项。</li>';
+      return;
+    }
+    ul.innerHTML = st.inbox.map((it) =>
+      `<li class="card"><div class="row-gap" style="justify-content:space-between"><strong>${esc(it.action)} · ${esc(it.roomName)}</strong><span class="badge warn">${esc(it.agentName)}</span></div>` +
+      `<div class="meta">${esc(it.question || it.title || "")}</div>` +
+      `<div class="row-gap"><button type="button" class="sm-btn primary" data-open-job="${esc(it.roomId)}:${esc(it.jobId)}">查看并处理</button></div></li>`
+    ).join("");
+  }
+
+  function renderPendingOpBar(rid) {
+    const r = st.rooms.get(rid);
+    const bar = $("#pending-op-bar");
+    if (!r || !r.pendingOp) {
+      bar.hidden = true;
+      return;
+    }
+    const op = r.pendingOp;
+    const room = r.info?.room;
+    const caps = new Set(r.info?.capabilities || []);
+    bar.hidden = false;
+    const staleRound = Boolean(room && op.body?.round && op.body.round !== room.round);
+    const noCap = !caps.has("write");
+    if (op.checkedMissing) {
+      if (staleRound || noCap) {
+        $("#pending-op-msg").textContent = staleRound
+          ? "已核实电脑未收到上次提交，但空间已进入新一轮，禁止自动重发，请重新核对草稿后发送。"
+          : "已核实电脑未收到上次提交，且当前设备已失去发言权限。";
+        $("#pending-op-retry").hidden = true;
+      } else {
+        $("#pending-op-msg").textContent = "已核实电脑尚未收到上次提交（原单号与草稿已保留），可安全按原单号重试或放弃。";
+        $("#pending-op-retry").hidden = false;
+        $("#pending-op-retry").disabled = Boolean(op.busy);
+      }
+      $("#pending-op-check").hidden = true;
+    } else {
+      $("#pending-op-msg").textContent = "上次提交尚未收到电脑回执（已记录单号，绝不盲目重复派单）。请先查回执确认是否到达电脑。";
+      $("#pending-op-check").hidden = false;
+      $("#pending-op-check").disabled = Boolean(op.busy);
+      $("#pending-op-retry").hidden = true;
+    }
+  }
+
+  function renderRoom(rid, page = "") {
+    const r = st.rooms.get(rid);
+    if (!r || !r.info) return;
+    const info = r.info;
+    const room = info.room;
+    const caps = new Set(info.capabilities || []);
+    $("#empty-stage").hidden = true;
+    $("#room-stage").hidden = false;
+    $("#room-name").textContent = room.name;
+    const statusBits = [`第 ${room.round} 轮`, room.discussing ? "讨论中" : "自由执行"];
+    if (room.paused) statusBits.push("已暂停");
+    if (room.globalPaused) statusBits.push("全局暂停");
+    if (room.locked) statusBits.push(`终稿锁定 #${room.finalDeliverySeq}`);
+    $("#room-status").textContent = statusBits.join(" · ");
+
+    const btnCtrl = $("#btn-control");
+    btnCtrl.hidden = !caps.has("control");
+    btnCtrl.textContent = room.paused ? "恢复空间" : "暂停空间";
+    const btnDisc = $("#btn-discussion");
+    if (caps.has("control") && !room.locked && room.status !== "ended") {
+      btnDisc.hidden = false;
+      btnDisc.textContent = room.discussing ? "🚀 结束讨论·直接开干" : "💬 重新进入讨论";
+      btnDisc.disabled = room.discussing && !caps.has("dispatch");
+      btnDisc.title = (room.discussing && !caps.has("dispatch")) ? "需要「派单」权限才能结束讨论并唤醒牵头" : "";
+    } else {
+      btnDisc.hidden = true;
+    }
+    $("#btn-reopen").hidden = !(caps.has("control") && (room.locked || room.status === "ended"));
+
+    // 对话流（审计 §五.1：不暴露内部原始思考链，仅显示公开消息与路由状态）
+    const chatPane = $("#chat-view");
+    const oldH = chatPane.scrollHeight;
+    const oldTop = chatPane.scrollTop;
+    const atBottom = oldH - oldTop - chatPane.clientHeight < 80;
+    $("#btn-older").hidden = !r.older;
+    $("#messages-list").innerHTML = r.messages.length ? r.messages.map((m) => {
+      const cls = m.authorType === "human" ? "human" : m.authorType === "system" ? "system" : "agent";
+      const rt = m.routing || null;
+      let rtHtml = "";
+      if (rt) {
+        const lines = [];
+        if ((rt.dispatched || []).length) lines.push(`<div class="meta">✓ 已派给：${rt.dispatched.map((x) => esc(x.name)).join("、")}</div>`);
+        if ((rt.unmatched || []).length) {
+          const uTxt = rt.unmatched.map((u) => `${esc(u.token)}（${esc(u.reason)}）`).join("；");
+          const cands = [];
+          const seen = new Set();
+          for (const u of rt.unmatched) {
+            for (const c of (u.candidates || [])) {
+              if (!seen.has(c.agentId)) { seen.add(c.agentId); cands.push(c); }
+            }
+          }
+          const supBtns = caps.has("dispatch") && cands.length
+            ? cands.map((c) => `<button type="button" class="sm-btn" data-supplement="${esc(m.id)}:${esc(c.agentId)}">补派 ${esc(c.name)}</button>`).join("")
+            : (!caps.has("dispatch") ? '<span class="meta">（无「派单」权限，请在电脑端授权后补派）</span>' : "");
+          lines.push(`<div>⚠ 未匹配：${uTxt}</div><div class="row-gap">${supBtns}</div>`);
+        }
+        if (rt.finalIntent === "final_candidate" && !room.locked) {
+          lines.push(`<div class="row-gap"><span class="meta">📌 候选终稿（未自动锁群）</span>` +
+            (caps.has("decide")
+              ? `<button type="button" class="sm-btn primary" data-final-preview="${esc(m.id)}">核对并确认终稿…</button>`
+              : '<span class="meta">需「拍板」权限</span>') + `</div>`);
+        }
+        if (lines.length) rtHtml = `<div class="routing-box">${lines.join("")}</div>`;
+      }
+      const replyBtn = (m.authorType !== "system" && caps.has("write"))
+        ? `<button type="button" class="sm-btn" data-reply="${esc(m.id)}:${m.seq}">回复</button>` : "";
+      return `<li class="msg ${cls}" id="m-${esc(m.id)}">` +
+        (m.authorType !== "system" ? `<div class="msg-head"><strong>${esc(m.authorName)}</strong><span>#${m.seq}</span><span>${esc(fmtDate(m.ts))}</span></div>` : "") +
+        `<div class="msg-body">${esc(m.text)}</div>` +
+        `${rtHtml}${replyBtn ? `<div class="msg-foot">${replyBtn}</div>` : ""}</li>`;
+    }).join("") : '<li class="meta">此空间暂无消息。</li>';
+
+    if (page === "before") chatPane.scrollTop = oldTop + chatPane.scrollHeight - oldH;
+    else if (page === "reset" || atBottom) chatPane.scrollTop = chatPane.scrollHeight;
+
+    // 公开实时执行进度
+    $("#live-progress").innerHTML = (info.liveProgress || []).map((lp) =>
+      `<div class="lp-card"><strong>${esc(lp.agentName)}</strong> · ${esc(lp.phase || "执行中")} · ${lp.elapsedSec || 0}s` +
+      `<div class="meta">${esc(lp.step || "正在处理…")}</div></div>`
+    ).join("");
+
+    // 输入框、待核回执条、上传按钮与权限
+    const blocked = room.paused || room.globalPaused || room.locked || room.status === "ended";
+    $("#composer").hidden = !caps.has("write");
+    $("#btn-upload").hidden = !caps.has("upload");
+    $("#entry").readOnly = Boolean(r.pendingOp?.busy);
+    $("#btn-send").disabled = Boolean(r.pendingOp?.busy) || (!r.pendingOp && blocked);
+    $("#btn-send").textContent = r.pendingOp ? (r.pendingOp.checkedMissing ? "按原单号重试" : "查上次提交结果") : "发送";
+    renderPendingOpBar(rid);
+
+    $("#mention-select").disabled = !caps.has("dispatch") || blocked;
+    const sel = $("#mention-select");
+    const curVal = sel.value;
+    sel.innerHTML = '<option value="">@ 成员</option>' + (info.members || []).map((m) =>
+      `<option value="${esc(m.name)}">${esc(m.name)} (${esc(MODE_LBL[m.mode] || m.mode)})</option>`
+    ).join("");
+    sel.value = curVal;
+
+    // 动态任务清单
+    $("#task-add-row").hidden = !caps.has("write");
+    $("#task-dispatch-btn").hidden = !caps.has("dispatch");
+    const tasks = info.tasks || [];
+    $("#tasks-list").innerHTML = tasks.length ? tasks.map((t) =>
+      `<li class="card"><label class="row-gap" style="align-items:flex-start;cursor:pointer">` +
+      `<input type="checkbox" ${t.done ? "checked" : ""} ${caps.has("write") ? "" : "disabled"} data-toggle-task="${esc(rid)}:${t.id}">` +
+      `<span style="${t.done ? "text-decoration:line-through;color:var(--muted)" : ""}">${esc(t.text)}</span></label></li>`
+    ).join("") : '<li class="meta">当前空间暂无动态任务。</li>';
+
+    // 派单任务列表（按 A/B/C 清晰区分）
+    $("#jobs-list").innerHTML = (info.jobs || []).length ? info.jobs.map((j) => {
+      const mText = j.model ? `${j.modelSource === "runtime" ? "运行回报 " : "配置 "}${j.model}` : "模型未核实";
+      const deskTag = j.needsDesktop ? '<span class="badge warn">待电脑操作</span>' : "";
+      const stCls = j.group === "attention" ? "warn" : j.status === "completed" ? "" : "run";
+      return `<li class="card"><div class="row-gap" style="justify-content:space-between"><strong>${esc(j.agentName)} · #${j.triggerSeq}</strong><span class="badges"><span class="badge ${stCls}">${esc(j.label)}</span>${deskTag}</span></div>` +
+        `<div class="meta">${esc(MODE_LBL[j.mode] || j.mode)} · ${esc(mText)} · ${esc(fmtDate(j.updatedAt))}</div>` +
+        (j.step || j.reason ? `<div class="meta">${esc(j.step || j.reason)}</div>` : "") +
+        `<div class="row-gap"><button type="button" class="sm-btn" data-open-job="${esc(rid)}:${esc(j.jobId)}">查看回执与操作</button></div></li>`;
+    }).join("") : '<li class="meta">当前空间暂无派单任务。</li>';
+
+    // 成果区（审计 §二：展示全部历史版本不截断，支持任意两版对比）
+    const rounds = info.rounds || [];
+    const arts = info.artifacts || [];
+    $("#art-badge").textContent = arts.length ? `(${arts.length})` : "";
+    $("#rounds-list").innerHTML = rounds.length ? rounds.map((rd, idx) =>
+      `<details class="card" ${idx === 0 ? "open" : ""} style="margin-bottom:8px"><summary><strong>#${rd.seq} ${esc(rd.agentName)}</strong> · ${esc(fmtDate(rd.ts))}${rd.files?.length ? ` · ${rd.files.length} 份文件` : ""}</summary>` +
+      `<div class="meta">${esc(rd.summary || "")}</div>` +
+      (rd.files || []).map((f) => `<div class="meta">📄 <strong>${esc(f.dirLabel ? f.dirLabel + " / " : "")}${esc(f.path)}</strong>${f.size ? " · " + esc(fmtSize(f.size)) : ""}${f.sha256 ? " · " + esc(f.sha256.slice(0, 8)) : ""}${f.registered ? " · 已留存" : " · 待电脑登记"}</div>`).join("") +
+      `</details>`
+    ).join("") : '<p class="meta">暂无对话交付轮次。</p>';
+
+    $("#artifacts-list").innerHTML = arts.length ? arts.map((a) => {
+      const cur = a.currentVersionId || a.versions[0]?.id;
+      const heading = a.displayTitle || a.path;
+      const vers = a.versions || [];
+      const verRows = vers.map((v, idx) =>
+        `<div class="row-gap" style="padding-top:4px;border-top:1px dashed var(--line)">` +
+        `<span class="meta" style="flex:1">${v.id === cur ? "当前版" : `历史版 #${vers.length - idx}`} · ${esc(fmtDate(v.at))} · ${esc(v.sha256.slice(0, 10))}</span>` +
+        `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(v.id)}:${esc(a.id)}">看稿/核审</button>` +
+        (caps.has("download")
+          ? (NATIVE
+            ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(v.id)}:${esc(a.path)}">下载 (${esc(fmtSize(v.size))})</button>`
+            : `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(v.id)}" target="_blank" rel="noopener">下载 (${esc(fmtSize(v.size))})</a>`)
+          : "") +
+        `</div>`
+      ).join("");
+      const cmpBar = vers.length > 1
+        ? `<div class="row-gap" style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line)">` +
+          `<select class="cmp-sel-a" data-art-cmp="${esc(a.id)}" style="flex:1;min-width:90px">${vers.map((v, idx) => `<option value="${esc(v.id)}" ${idx === 1 ? "selected" : ""}>${v.id === cur ? "当前版" : "历史#" + (vers.length - idx)} (${esc(v.sha256.slice(0, 6))})</option>`).join("")}</select>` +
+          `<span class="meta">→</span>` +
+          `<select class="cmp-sel-b" data-art-cmp="${esc(a.id)}" style="flex:1;min-width:90px">${vers.map((v, idx) => `<option value="${esc(v.id)}" ${idx === 0 ? "selected" : ""}>${v.id === cur ? "当前版" : "历史#" + (vers.length - idx)} (${esc(v.sha256.slice(0, 6))})</option>`).join("")}</select>` +
+          `<button type="button" class="sm-btn" data-compare-pick="${esc(rid)}:${esc(a.id)}">对比两版</button></div>`
+        : "";
+      return `<li class="card"><strong>${esc(heading)}</strong>` +
+        `<div class="meta">${a.dirId === "@delivery" ? "交付正文" : "相对路径：" + esc(a.path)} · 共 ${vers.length} 个版本</div>` +
+        verRows + cmpBar + `</li>`;
+    }).join("") : '<li class="meta">暂无已留存成果。</li>';
+  }
+
+  function ensureRoomState(rid) {
+    if (!st.rooms.has(rid)) {
+      const bk = loadRoomBackup(rid);
+      st.rooms.set(rid, {
+        messages: [], older: false, epoch: "", history: 0, stateVersion: 0, info: null,
+        draft: bk?.draft || "", replyTo: null, pendingOp: bk?.pendingOp || null,
+      });
+    }
+    return st.rooms.get(rid);
+  }
+
+  async function reconcilePendingOp(rid, { autoOnly = false } = {}) {
+    const r = st.rooms.get(rid);
+    if (!r || !r.pendingOp || r.pendingOp.busy) return;
+    const myEpoch = st.authEpoch;
+    r.pendingOp.busy = true;
+    if (rid === st.selectedRoom) renderRoom(rid);
+    try {
+      const opCode = r.pendingOp.body.operationId;
+      const chk = await api(`/spaces/${rid}/operations/${encodeURIComponent(opCode)}`, undefined, { roomId: rid });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      if (chk.found) {
+        r.pendingOp = null;
+        r.draft = "";
+        r.replyTo = null;
+        if (rid === st.selectedRoom) {
+          $("#entry").value = "";
+          $("#reply-preview").hidden = true;
+        }
+        saveRoomBackup(rid);
+        showNotice("已核实回执：上次提交已到达电脑并生效，无需重发。");
+        await syncRoom(rid);
+        return;
+      }
+      r.pendingOp.checkedMissing = true;
+      r.pendingOp.busy = false;
+      saveRoomBackup(rid);
+      if (!autoOnly) showNotice("已核实电脑尚未收到上次提交，可点击「按原单号重试」或放弃。");
+      if (rid === st.selectedRoom) renderRoom(rid);
+    } catch (err) {
+      if (r.pendingOp) r.pendingOp.busy = false;
+      if (err.status === 403) {
+        purgeSpaceData(rid, "该空间的手机权限已变更或撤回。");
+        await loadOverview();
+        return;
+      }
+      if (!autoOnly) showNotice(err.message);
+      handleError(err);
+      if (rid === st.selectedRoom) renderRoom(rid);
+    }
+  }
+
+  async function syncRoom(rid = st.selectedRoom, older = false) {
+    if (!rid || !st.device) return;
+    const myEpoch = st.authEpoch;
+    const r = ensureRoomState(rid);
+    const q = new URLSearchParams();
+    if (r.epoch) {
+      q.set("epoch", r.epoch);
+      q.set("history", String(r.history));
+      q.set(older ? "before" : "after", String(older ? (r.messages[0]?.seq || 0) : (r.messages.at(-1)?.seq || 0)));
+    }
+    try {
+      const info = await api(`/spaces/${rid}/sync?` + q.toString(), undefined, { roomId: rid });
+      // 审计 §三.2：权限已变更时立即丢弃迟到响应，绝不重新污染画面！
+      if (st.authEpoch !== myEpoch || !st.device) return;
+      r.info = info;
+      r.epoch = info.epoch;
+      r.history = info.history;
+      r.stateVersion = info.stateVersion;
+      if (info.desktopFocus !== undefined) st.desktopFocus = info.desktopFocus;
+      if (info.page === "reset") {
+        r.messages = info.messages;
+        r.older = info.more;
+      } else {
+        const merged = new Map(r.messages.map((m) => [m.id, m]));
+        for (const m of info.messages) merged.set(m.id, m);
+        r.messages = [...merged.values()].sort((a, b) => a.seq - b.seq);
+        if (info.page === "before") r.older = info.more;
+      }
+      if (rid === st.selectedRoom) {
+        if ($("#entry").value !== r.draft && !document.activeElement?.matches?.("#entry")) {
+          $("#entry").value = r.draft;
+        }
+        renderRoom(rid, info.page);
+      }
+      setOnline(true);
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      if (err.status === 403) {
+        purgeSpaceData(rid, "该空间的手机权限已变更或撤回，已清除画面与草稿。");
+        await loadOverview();
+        return;
+      }
+      handleError(err);
+    }
+  }
+
+  async function enterRoom(rid, manual = true, targetNav = "chat") {
+    if (!rid) return;
+    if (manual && st.followDesktop) {
+      st.followDesktop = false;
+      $("#follow-btn").setAttribute("aria-pressed", "false");
+    }
+    st.selectedRoom = rid;
+    const r = ensureRoomState(rid);
+    $("#entry").value = r.draft || "";
+    try { if (st.device?.id) sessionStorage.setItem("ac_mob_last_room_" + st.device.id, rid); } catch (_) {}
+    renderSpaces();
+    setNav(targetNav);
+    await syncRoom(rid);
+    if (r.pendingOp && !r.pendingOp.checkedMissing) {
+      reconcilePendingOp(rid, { autoOnly: true });
+    }
+  }
+
+  async function loadOverview() {
+    if (!st.device) return;
+    const myEpoch = st.authEpoch;
+    const [sp, ib] = await Promise.all([api("/spaces"), api("/inbox")]);
+    if (!st.device) return;
+    const newSpaces = sp.spaces || [];
+    const allowedSet = new Set(newSpaces.map((s) => s.id));
+    // 审计 §三.2：若任何已打开/已缓存的空间被撤权或设为私密，立刻彻底清空其画面与弹窗！
+    const evicted = [];
+    for (const oldRid of [...st.rooms.keys()]) {
+      if (!allowedSet.has(oldRid)) evicted.push(oldRid);
+    }
+    if (st.selectedRoom && !allowedSet.has(st.selectedRoom) && !evicted.includes(st.selectedRoom)) {
+      evicted.push(st.selectedRoom);
+    }
+    if (st.sheetRoomId && !allowedSet.has(st.sheetRoomId) && !evicted.includes(st.sheetRoomId)) {
+      evicted.push(st.sheetRoomId);
+    }
+    st.spaces = newSpaces;
+    st.inbox = ib.items || [];
+    st.epoch = sp.epoch || st.epoch;
+    st.catalogVersion = sp.catalogVersion ?? st.catalogVersion;
+    st.desktopFocus = sp.desktopFocus || null;
+    if (st.device) st.device.hostName = sp.hostName || st.device.hostName;
+    for (const rid of evicted) {
+      purgeSpaceData(rid, "该空间的手机权限已变更或设为仅限本机，已立即清空内容。");
+    }
+    renderSpaces();
+    renderInbox();
+    setOnline(true);
+    if (st.authEpoch === myEpoch && st.followDesktop && st.desktopFocus?.roomId
+        && allowedSet.has(st.desktopFocus.roomId) && st.desktopFocus.roomId !== st.selectedRoom) {
+      await enterRoom(st.desktopFocus.roomId, false, st.desktopFocus.view === "artifacts" ? "artifacts" : "chat");
+    }
+  }
+
+  async function refresh() {
+    if (document.hidden || st.polling) return;
+    // 离线或本地会话到期立即锁屏并清空已展示内容
+    if (st.device && st.expiresAt && Date.now() >= st.expiresAt) {
+      signedOut("手机会话已到期，请在电脑端重新配对。", true);
+      return;
+    }
+    st.polling = true;
+    try {
+      if (st.pendingPair) {
+        await finishPair();
+      } else if (st.device) {
+        await loadOverview();
+        if (st.selectedRoom && hasSpace(st.selectedRoom)) await syncRoom(st.selectedRoom);
+      }
+    } catch (err) {
+      handleError(err);
+    } finally {
+      st.polling = false;
+    }
+  }
+
+  async function finishPair() {
+    try {
+      const res = await api("/pair/finish", {});
+      st.pendingPair = Boolean(res.pending);
+      if (res.pending) {
+        $("#pair-pending").hidden = false;
+        $("#pair-form").hidden = true;
+        $("#confirmation").textContent = res.confirmation;
+        setOnline(false, "等待电脑确认");
+      } else {
+        if (res.token && NATIVE?.saveToken) await NATIVE.saveToken(res.token);
+        pairCode = null;
+        await bootSignedIn();
+      }
+    } catch (err) {
+      if (err.status === 401 && st.pendingPair && !pairCode) signedOut(err.message, true);
+      st.pendingPair = false;
+    }
+  }
+
+  async function bootSignedIn() {
+    const dev = await api("/device");
+    st.device = dev;
+    st.expiresAt = dev.expiresAt || (Date.now() + (dev.expiresIn || 3600) * 1000);
+    st.keepAlive = dev.keepAlive || null;
+    st.desktopFocus = dev.desktopFocus || null;
+    $("#pair-screen").hidden = true;
+    $("#app-shell").hidden = false;
+    syncLayout();
+    await loadOverview();
+    // 审计 §三.3：页面重载后自动恢复上次停留的空间与待核记录，并立刻向电脑查回执！
+    let lastRid = "";
+    try { lastRid = sessionStorage.getItem("ac_mob_last_room_" + dev.id) || ""; } catch (_) {}
+    if (!lastRid) {
+      // 若任一空间留有待核操作，自动优先进入该空间对账
+      for (const sp of st.spaces) {
+        const bk = loadRoomBackup(sp.id);
+        if (bk?.pendingOp) { lastRid = sp.id; break; }
+      }
+    }
+    if (lastRid && hasSpace(lastRid)) {
+      await enterRoom(lastRid, false, "chat");
+    }
+    connectSSE();
+  }
+
+  // 安全发送（审计 §三.3）：发前先持久化 pendingOp，断网/重载后查回执再决定按原单号重试
+  async function retryPendingMessage(rid) {
+    const r = st.rooms.get(rid);
+    if (!r || !r.pendingOp || r.pendingOp.busy) return;
+    if (r.info?.room && r.pendingOp.body?.round && r.pendingOp.body.round !== r.info.room.round) {
+      showNotice("空间已进入新一轮，禁止按旧单号重试，请重新核对草稿。");
+      return;
+    }
+    r.pendingOp.busy = true;
+    renderRoom(rid);
+    try {
+      const res = await api(`/spaces/${rid}/messages`, r.pendingOp.body, { roomId: rid });
+      r.pendingOp = null;
+      r.draft = "";
+      r.replyTo = null;
+      $("#entry").value = "";
+      $("#reply-preview").hidden = true;
+      saveRoomBackup(rid);
+      showNotice(res.jobIds?.length ? `已按原单号送达并派单 ${res.jobIds.length} 项` : "消息已按原单号送达");
+      await syncRoom(rid);
+    } catch (err) {
+      if (err.status && err.status < 500) {
+        r.pendingOp = null;
+        saveRoomBackup(rid);
+      }
+      showNotice(err.message);
+      handleError(err);
+    } finally {
+      if (r.pendingOp) r.pendingOp.busy = false;
+      if (st.rooms.has(rid)) renderRoom(rid);
+    }
+  }
+
+  async function sendComposerMessage() {
+    const rid = st.selectedRoom;
+    const r = st.rooms.get(rid);
+    if (!r || !r.info) return;
+    if (r.pendingOp?.busy) return;
+    if (r.pendingOp) {
+      if (r.pendingOp.checkedMissing) return retryPendingMessage(rid);
+      return reconcilePendingOp(rid);
+    }
+
+    const text = $("#entry").value.trim();
+    if (!text) return;
+    const prefs = {};
+    if ($("#pref-model").value.trim()) prefs.model = $("#pref-model").value.trim();
+    if ($("#pref-effort").value) prefs.effort = $("#pref-effort").value;
+    if ($("#pref-context").value) prefs.context = Number($("#pref-context").value);
+    if ($("#pref-history").value) prefs.historyMode = $("#pref-history").value;
+    if ($("#pref-output").value) prefs.output = $("#pref-output").value;
+    if ($("#pref-seqs").value.trim()) prefs.selectedSeqs = $("#pref-seqs").value.trim();
+
+    const body = {
+      operationId: opId(),
+      round: r.info.room.round,
+      text,
+      ...(r.replyTo ? { replyTo: r.replyTo.id } : {}),
+      ...(Object.keys(prefs).length ? { preferences: prefs } : {}),
+    };
+    r.draft = text;
+    r.pendingOp = { body, busy: true, checkedMissing: false, createdAt: Date.now() };
+    saveRoomBackup(rid);
+    renderRoom(rid);
+    try {
+      const res = await api(`/spaces/${rid}/messages`, body, { roomId: rid });
+      r.pendingOp = null;
+      r.draft = "";
+      r.replyTo = null;
+      $("#entry").value = "";
+      $("#reply-preview").hidden = true;
+      saveRoomBackup(rid);
+      showNotice(res.jobIds?.length ? `已派单 ${res.jobIds.length} 项` : "消息已发送");
+      await syncRoom(rid);
+    } catch (err) {
+      if (!err.status || err.status >= 500) {
+        showNotice("未收到电脑回执（已留存单号与草稿）。联网或重载后点「查上次提交结果」核实，绝不盲目重发。");
+      } else {
+        r.pendingOp = null;
+        saveRoomBackup(rid);
+        showNotice(err.message);
+      }
+      handleError(err);
+    } finally {
+      if (r.pendingOp) r.pendingOp.busy = false;
+      if (st.rooms.has(rid)) renderRoom(rid);
+    }
+  }
+
+  // 安全分片上传（审计 §五.2：仅落盘隔离区并返回相对路径，不自动派单）
+  async function handleFileUpload(file) {
+    const rid = st.selectedRoom;
+    if (!rid || !file) return;
+    showNotice(`正在安全上传「${file.name}」…`);
+    try {
+      const buf = await file.arrayBuffer();
+      let hexSha = "";
+      if (crypto?.subtle) {
+        const dig = await crypto.subtle.digest("SHA-256", buf);
+        hexSha = Array.from(new Uint8Array(dig), (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      const init = await api(`/spaces/${rid}/uploads/init`, {
+        filename: file.name, size: buf.byteLength, expectedSha256: hexSha,
+      }, { roomId: rid });
+      const chunkSize = init.chunkSize || 524288;
+      let offset = 0;
+      while (offset < buf.byteLength) {
+        const slice = buf.slice(offset, offset + chunkSize);
+        await api(`/spaces/${rid}/uploads/${encodeURIComponent(init.uploadId)}/chunk`, undefined, {
+          roomId: rid,
+          rawBody: slice,
+          extraHeaders: { "Content-Type": "application/octet-stream", "X-Upload-Offset": String(offset) },
+          timeoutMs: 20000,
+        });
+        offset += slice.byteLength;
+      }
+      const done = await api(`/spaces/${rid}/uploads/${encodeURIComponent(init.uploadId)}/commit`, {}, { roomId: rid });
+      const inp = $("#entry");
+      const tag = `[已上传文件：${done.relPath}（${fmtSize(done.size)}）]`;
+      inp.value = inp.value ? `${inp.value}\n${tag}` : tag;
+      const r = st.rooms.get(rid);
+      if (r) { r.draft = inp.value; saveRoomBackup(rid); }
+      showNotice(`上传完成：${done.relPath}（未自动派单，请确认后发送）`);
+    } catch (err) {
+      showNotice(err.message || "上传失败");
+      handleError(err);
+    }
+  }
+
+  async function openJobSheet(rid, jobId) {
+    const myEpoch = st.authEpoch;
+    openSheet("派单详情与回执", '<p class="meta">正在读取…</p>', rid);
+    try {
+      const { job } = await api(`/spaces/${rid}/jobs/${encodeURIComponent(jobId)}`, undefined, { roomId: rid });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      const r = st.rooms.get(rid);
+      const caps = new Set((r?.info?.capabilities) || (st.spaces.find((s) => s.id === rid)?.capabilities) || []);
+      const rep = job.report || {};
+      const pref = job.preferences || {};
+      const decHtml = (job.decisions || []).map((d) =>
+        `<div class="card"><strong>${d.answer ? "已拍板" : "【待拍板】"} ${esc(d.question)}</strong>` +
+        (d.answer
+          ? `<div class="meta">结果：${esc(d.answer)}</div>`
+          : (caps.has("decide")
+            ? `<div class="row-gap">${(d.options || []).map((o) =>
+                `<button type="button" class="sm-btn primary" data-decide="${esc(rid)}|${esc(job.jobId)}|${esc(d.id)}|${esc(o)}">${esc(o)}</button>`
+              ).join("")}</div><div class="meta">提示：拍板将记录决定并放行已批准的后继任务。</div>`
+            : '<div class="meta">当前设备无「拍板」权限，请在电脑端授权。</div>')) + `</div>`
+      ).join("");
+
+      const bodyForm = job.subState === "awaiting_human_body"
+        ? (caps.has("decide")
+          ? `<div class="card"><strong>补交外部正文</strong><textarea id="mob-body-txt" rows="4" placeholder="粘贴外部答复正文…"></textarea>` +
+            `<button type="button" class="primary sm-btn" id="mob-body-submit">提交正文</button></div>`
+          : '<div class="warn-box">需要「拍板」权限才可补交外部正文。</div>')
+        : "";
+
+      const unknownBox = (job.status === "sent_unknown" && job.subState !== "awaiting_human_body")
+        ? `<div class="warn-box"><strong>结果未知，请先核实（严禁自动重发）</strong>` +
+          (caps.has("decide")
+            ? `<div class="row-gap" style="margin-top:6px"><button type="button" class="sm-btn primary" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|human_confirmed">核实已完成</button>` +
+              (caps.has("dispatch") ? `<button type="button" class="sm-btn" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|redispatch">确认未送达，重派</button>` : "") +
+              `<button type="button" class="sm-btn danger" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|cancel">取消</button></div>`
+            : '<div class="meta">当前设备无「拍板」权限，请回电脑端核实。</div>') + `</div>`
+        : "";
+
+      const deskNote = job.needsDesktop
+        ? '<div class="warn-box">⏳ <strong>待电脑操作</strong>：该任务属于模式 B 外部桌面窗口粘贴，请在电脑端完成复制发送或粘贴回传。</div>' : "";
+
+      const html = `
+        <div class="card">
+          <strong>${esc(job.roomName)} · ${esc(job.agentName)}</strong>
+          <div class="meta">${esc(MODE_LBL[job.mode] || job.mode)} · ${esc(job.label)} · 派单 ${esc(job.jobId)}</div>
+          <div class="meta">历史范围：${esc(rep.historyRange || pref.historyMode || "按预算自动扩展")}</div>
+          <div class="meta">输入预算：${esc(rep.inputBudget || (pref.context || 32000) + " 字")}${rep.inputChars ? " · 实送 " + esc(rep.inputChars) + " 字" : ""}</div>
+          <div class="meta">模型窗口：${esc(rep.modelWindow || pref.contextWindow || "客户端默认")}${rep.windowStatus ? "（" + esc(rep.windowStatus) + "）" : ""}</div>
+          <div class="meta">实传参数：${esc(rep.sent || "未核实")}</div>
+          <div class="meta">实际模型：${esc(job.modelSource === "runtime" ? job.model : "未核实")}</div>
+        </div>
+        ${deskNote}${unknownBox}${decHtml}${bodyForm}
+        ${job.trigger ? `<div class="card"><strong>触发原文 #${job.trigger.seq}</strong><div class="preview-pre">${esc(job.trigger.text)}</div></div>` : ""}
+        ${job.result ? `<div class="card"><strong>结果原文 #${job.result.seq}</strong><div class="preview-pre">${esc(job.result.text)}</div></div>` : ""}
+      `;
+      openSheet(`派单详情 · ${job.agentName}`, html, rid);
+      if ($("#mob-body-submit")) {
+        $("#mob-body-submit").onclick = async () => {
+          const txt = $("#mob-body-txt").value.trim();
+          if (!txt) return showNotice("请填写正文");
+          try {
+            await api(`/spaces/${rid}/jobs/${encodeURIComponent(job.jobId)}/submit-body`, {
+              operationId: opId(), attemptId: job.attemptId, memberConfigVer: job.memberConfigVer, text: txt,
+            }, { roomId: rid });
+            showNotice("已补交外部正文");
+            closeSheet(true);
+            await refresh();
+          } catch (e) { showNotice(e.message); }
+        };
+      }
+    } catch (err) {
+      if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
+      if (err.status === 403) { purgeSpaceData(rid, err.message); return; }
+      openSheet("派单详情", `<p class="meta">${esc(err.message)}</p>`, rid);
+    }
+  }
+
+  // 审计 §二：精确坐标对齐表格 + Word/Text/Excel 连续翻页 + 未看全禁止整份批准（保留留意见/退回）
+  async function openArtifactPreviewSheet(rid, vid, artId, offset = 0, sheet = 0) {
+    const myEpoch = st.authEpoch;
+    const pageLimit = 100;
+    openSheet("成果只读看稿与核审", '<p class="meta">正在由电脑生成精确只读预览…</p>', rid);
+    try {
+      const q = new URLSearchParams({ offset: String(offset), limit: String(pageLimit), sheet: String(sheet) });
+      const p = await api(`/spaces/${rid}/artifacts/${encodeURIComponent(vid)}/preview?${q}`, undefined, { roomId: rid });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      const caps = new Set((st.rooms.get(rid)?.info?.capabilities) || []);
+
+      let bodyHtml = "";
+      let pagerHtml = "";
+      if (p.kind === "text") {
+        bodyHtml = `<div class="preview-pre">${esc(p.text)}</div>`;
+      } else if (p.kind === "docx") {
+        bodyHtml = `<div class="preview-pre">${(p.items || []).map((it) => `[${esc(it.loc || "")}] ${esc(it.text || "")}`).join("\n")}</div>`;
+      } else if (p.kind === "xlsx") {
+        const sh = p.sheet;
+        const sheetTabs = (p.sheetNames || []).length > 1
+          ? `<div class="row-gap">${p.sheetNames.map((sn, idx) =>
+              `<button type="button" class="sm-btn ${idx === p.sheetIndex ? "primary" : ""}" data-pv-sheet="${idx}">${esc(sn)}</button>`
+            ).join("")}</div>` : "";
+        if (sh) {
+          const headCols = (sh.columns || []).map((c) => `<th>${esc(c)}</th>`).join("");
+          const bodyRows = (sh.rows || []).map((row, rIdx) =>
+            `<tr><th>${sh.rowNumbers?.[rIdx] ?? (rIdx + 1)}</th>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`
+          ).join("");
+          bodyHtml = `${sheetTabs}<div class="meta">工作表：<strong>${esc(sh.name)}</strong>（共 ${sh.totalRows} 行 × ${sh.totalCols} 列）</div>` +
+            `<div style="overflow:auto;max-height:52vh"><table class="preview-table"><thead><tr><th>#</th>${headCols}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+        } else {
+          bodyHtml = `${sheetTabs}<p class="meta">工作表为空或不可读。</p>`;
+        }
+      } else if (p.kind === "media") {
+        if (p.canDownload) {
+          let mediaSrc = p.inlineUrl;
+          if (NATIVE?.getHeaders) {
+            mediaSrc = await fetchAuthedBlobUrl(`/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}?disposition=inline`, rid);
+            if (st.authEpoch !== myEpoch || !hasSpace(rid)) { revokeBlobUrls(); return; }
+          }
+          bodyHtml = p.mediaType === "pdf"
+            ? `<iframe class="preview-frame" title="PDF 预览" src="${esc(mediaSrc)}"></iframe>`
+            : `<img class="preview-img" alt="成果图片" src="${esc(mediaSrc)}">`;
+        } else {
+          bodyHtml = '<div class="warn-box">查看图片/PDF 原件流需要「下载预览」权限，请在电脑端授权。</div>';
+        }
+      } else {
+        bodyHtml = `<div class="warn-box">${esc(p.coverageNote)}</div>`;
+      }
+
+      // 分页条（Word / Text / Excel 均支持翻页与直达末尾）
+      if (["text", "docx", "xlsx"].includes(p.kind) && p.totalItems > 0) {
+        const rem = Math.max(0, p.totalItems - p.shownEnd);
+        const prevOff = Math.max(0, p.offset - p.limit);
+        const nextOff = p.offset + p.limit;
+        const endOff = Math.max(0, Math.floor((p.totalItems - 1) / p.limit) * p.limit);
+        pagerHtml = `<div class="pager-bar">` +
+          `<span style="flex:1">当前展示第 <strong>${p.shownStart}–${p.shownEnd}</strong> / 共 <strong>${p.totalItems}</strong>${rem > 0 ? `（尚有 ${rem} 处未展示）` : "（已到末尾）"}</span>` +
+          (p.offset > 0 ? `<button type="button" class="sm-btn" id="pv-prev">上一页</button>` : "") +
+          (p.hasMore ? `<button type="button" class="sm-btn primary" id="pv-next">下一页</button><button type="button" class="sm-btn" id="pv-end">跳到末尾</button>` : "") +
+          `</div>`;
+      }
+
+      const warnBoxes = [];
+      if (!p.isLatest) {
+        warnBoxes.push(`<div class="warn-box">⚠ <strong>已有新版本（${esc(p.currentVersionId)}）</strong>：当前查看的是历史版本，提交仅绑定本版本（${esc(p.versionId)}）与摘要。</div>`);
+      }
+      if (p.approvalBlocked) {
+        warnBoxes.push(`<div class="warn-box">⛔ <strong>已限制整份批准</strong>：表格列对齐无法完全保证或存在未覆盖列，请下载原件核对；当前仍可提交「留意见」或「退回修改」。</div>`);
+      } else if (!p.viewedComplete) {
+        warnBoxes.push(`<div class="warn-box">⚠ <strong>内容尚未核对完整</strong>：为防遗漏末尾条款，翻阅完所选版本的全部页/工作表前已禁用「正式批准」；可随时「留意见」或「退回修改」。</div>`);
+      }
+      if ((p.warnings || []).length) {
+        warnBoxes.push(`<div class="warn-box">${p.warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}</div>`);
+      }
+
+      const canApprove = caps.has("decide") && p.viewedComplete && !p.approvalBlocked;
+      const decideHtml = (caps.has("decide") || caps.has("write"))
+        ? `<div class="card"><strong>绑定本版本核审（SHA-256 ${esc(p.sha256.slice(0, 12))}）</strong>` +
+          `<textarea id="art-dec-note" rows="2" placeholder="输入核稿意见或退回修改要求…"></textarea>` +
+          `<div class="row-gap">` +
+          (caps.has("decide") ? `<button type="button" class="primary sm-btn" id="art-approve-btn" ${canApprove ? "" : "disabled"}>正式批准此版本</button>` : "") +
+          (caps.has("decide") ? `<button type="button" class="danger sm-btn" id="art-return-btn">退回修改</button>` : "") +
+          (caps.has("write") ? `<button type="button" class="sm-btn" id="art-comment-btn">留意见</button>` : "") +
+          `</div></div>`
+        : '<div class="meta">当前设备仅可只读查看。</div>';
+
+      openSheet(`看稿 · ${p.path}`, `
+        ${warnBoxes.join("")}
+        <div class="meta">相对路径：<strong>${esc(p.path)}</strong> · ${esc(fmtSize(p.size))} · SHA-256 <code>${esc(p.sha256.slice(0, 16))}…</code></div>
+        <div class="meta">${esc(p.coverageNote || "")} ${esc(p.recallNotice || "")}</div>
+        ${pagerHtml}
+        ${bodyHtml}
+        <div class="row-gap">${p.canDownload
+          ? (NATIVE
+            ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(vid)}:${esc(p.path)}">下载留存原件 (${esc(fmtSize(p.size))})</button>`
+            : `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}" target="_blank" rel="noopener">下载留存原件 (${esc(fmtSize(p.size))})</a>`)
+          : ""}</div>
+        ${decideHtml}
+      `, rid);
+
+      if ($("#pv-prev")) $("#pv-prev").onclick = () => openArtifactPreviewSheet(rid, vid, artId, Math.max(0, p.offset - p.limit), sheet);
+      if ($("#pv-next")) $("#pv-next").onclick = () => openArtifactPreviewSheet(rid, vid, artId, p.offset + p.limit, sheet);
+      if ($("#pv-end")) $("#pv-end").onclick = () => openArtifactPreviewSheet(rid, vid, artId, Math.max(0, Math.floor((p.totalItems - 1) / p.limit) * p.limit), sheet);
+      document.querySelectorAll("#sheet-body [data-pv-sheet]").forEach((b) => {
+        b.onclick = () => openArtifactPreviewSheet(rid, vid, artId, 0, Number(b.dataset.pvSheet));
+      });
+
+      const runArtDecide = async (kind) => {
+        const submit = async (acknowledgment = null) => {
+          const payload = {
+            operationId: opId(), versionId: vid, decisionKind: kind,
+            expectedSha256: p.sha256, text: $("#art-dec-note").value.trim(),
+          };
+          if (acknowledgment) payload.acknowledgment = acknowledgment;
+          await api(`/spaces/${rid}/artifacts/decide`, payload, { roomId: rid });
+          showNotice(kind === "approve" ? "已绑定当前所看版本与摘要正式批准" : kind === "return" ? "已提交退回修改意见" : "已记录核稿意见");
+          closeSheet(true);
+          await refresh();
+        };
+        try {
+          await submit(null);
+        } catch (e) {
+          if (e.status === 409 && e.data?.working && confirm(`${e.message}\n\n确认仍仅对当前留存版（${vid.slice(0, 10)}）提交？`)) {
+            try { await submit(e.data.working); } catch (e2) { showNotice(e2.message); }
+          } else {
+            showNotice(e.message);
+          }
+        }
+      };
+      if ($("#art-approve-btn")) $("#art-approve-btn").onclick = () => runArtDecide("approve");
+      if ($("#art-return-btn")) $("#art-return-btn").onclick = () => runArtDecide("return");
+      if ($("#art-comment-btn")) $("#art-comment-btn").onclick = () => runArtDecide("comment");
+    } catch (err) {
+      if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
+      if (err.status === 403) { purgeSpaceData(rid, err.message); return; }
+      openSheet("成果预览", `<p class="meta">${esc(err.message)}</p>`, rid);
+    }
+  }
+
+  async function openCompareSheet(rid, firstVid, secondVid) {
+    const myEpoch = st.authEpoch;
+    openSheet("版本差异对比", '<p class="meta">正在对比版本…</p>', rid);
+    try {
+      const diff = await api(`/spaces/${rid}/artifacts/compare?first=${encodeURIComponent(firstVid)}&second=${encodeURIComponent(secondVid)}`, undefined, { roomId: rid });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      const changes = (diff.changes || []).slice(0, 150).map((c) =>
+        `<div class="card"><div class="meta">${esc(c.location || c.kind || "")}${c.numbers ? " · " + esc(c.numbers) : ""}</div>` +
+        (c.before !== null && c.before !== undefined ? `<div class="meta">- ${esc(c.before)}</div>` : "") +
+        (c.after !== null && c.after !== undefined ? `<div>+ ${esc(c.after)}</div>` : "") + `</div>`
+      ).join("") || '<p class="meta">两个版本提取范围内无差异。</p>';
+      openSheet("版本差异对比", `<div class="meta">${esc(diff.coverage || "")}</div><div class="meta">对照 ${esc(firstVid)} → ${esc(secondVid)}</div>${changes}`, rid);
+    } catch (err) {
+      if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
+      openSheet("版本差异对比", `<p class="meta">${esc(err.message)}</p>`, rid);
+    }
+  }
+
+  async function openFinalConfirmSheet(rid, msgId) {
+    const myEpoch = st.authEpoch;
+    openSheet("终稿确认（绑定任务快照）", '<p class="meta">正在拉取最新受影响任务清单…</p>', rid);
+    try {
+      const p = await api(`/spaces/${rid}/final-delivery/preview?msgId=${encodeURIComponent(msgId)}`, undefined, { roomId: rid });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      const caps = new Set((st.rooms.get(rid)?.info?.capabilities) || []);
+      const aff = p.affectedTasks || [];
+      const listHtml = aff.length
+        ? `<div class="warn-box">当前有 ${aff.length} 条未完成任务（快照版本 <code>${esc(p.previewVersion)}</code>）：<ul>` +
+          aff.map((t) => `<li>#${t.triggerSeq} ${esc(t.agentName)}（${esc(t.status)}）· ${esc(t.triggerText)}</li>`).join("") + `</ul></div>`
+        : '<p class="meta">当前无其他未完成任务。</p>';
+      const btns = aff.length
+        ? `<button type="button" class="primary sm-btn" id="mob-fd-keep">保留未完任务继续执行（推荐默认）</button>` +
+          (caps.has("control")
+            ? `<button type="button" class="danger sm-btn" id="mob-fd-cancel">确认收尾并取消上述未开始任务</button>`
+            : '<span class="meta">取消他人任务需额外授予「控场」权限</span>')
+        : `<button type="button" class="primary sm-btn" id="mob-fd-lock">确认终稿并锁群</button>`;
+      openSheet("终稿结构化确认", `
+        <div class="card"><strong>#${p.message?.seq || ""} ${esc(p.message?.authorName || "")}</strong><div class="meta">${esc(p.message?.text || "")}</div></div>
+        ${listHtml}<div class="row-gap">${btns}</div>
+      `, rid);
+      const sendPolicy = async (policy) => {
+        try {
+          const res = await api(`/spaces/${rid}/final-delivery/confirm`, {
+            operationId: opId(), msgId, remainingPolicy: policy, expectedPreviewVersion: p.previewVersion,
+          }, { roomId: rid });
+          showNotice(res.roomLocked ? "已确认终稿并锁群" : "已记录终稿里程碑，保留未完任务继续执行");
+          closeSheet(true);
+          await refresh();
+        } catch (err) {
+          showNotice(err.message);
+          if (err.code === "stale_final_preview") openFinalConfirmSheet(rid, msgId);
+        }
+      };
+      if ($("#mob-fd-keep")) $("#mob-fd-keep").onclick = () => sendPolicy("keep_running");
+      if ($("#mob-fd-cancel")) $("#mob-fd-cancel").onclick = () => sendPolicy("cancel_pending");
+      if ($("#mob-fd-lock")) $("#mob-fd-lock").onclick = () => sendPolicy("keep_running");
+    } catch (err) {
+      if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
+      openSheet("终稿确认", `<p class="meta">${esc(err.message)}</p>`, rid);
+    }
+  }
+
+  async function openOperationsSheet(rid) {
+    const myEpoch = st.authEpoch;
+    openSheet("本设备近期操作回执", '<p class="meta">正在向电脑查询权威回执…</p>', rid);
+    try {
+      const { operations } = await api(`/spaces/${rid}/operations?limit=20`, undefined, { roomId: rid });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      const html = (operations || []).length ? operations.map((op) =>
+        `<div class="card"><strong>${esc(op.action)}</strong><div class="meta">${esc(fmtDate(op.at))} · ${esc(op.operationId)}</div>` +
+        `<div class="meta">${esc(JSON.stringify(op.receipt).slice(0, 180))}</div></div>`
+      ).join("") : '<p class="meta">本空间暂无此设备的历史操作回执。</p>';
+      openSheet("本设备近期操作回执", html, rid);
+    } catch (err) {
+      if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
+      openSheet("操作回执", `<p class="meta">${esc(err.message)}</p>`, rid);
+    }
+  }
+
+  // 事件绑定
+  $("#pair-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!pairCode) return;
+    try {
+      const res = await api("/pair", { code: pairCode, label: $("#device-label").value.trim() });
+      if (res.pairSecret && NATIVE?.savePairSecret) await NATIVE.savePairSecret(res.pairSecret);
+      st.pendingPair = Boolean(res.pending);
+      await finishPair();
+      if (st.pendingPair) pairCode = null;
+    } catch (err) {
+      showNotice(err.message);
+      handleError(err);
+    }
+  };
+
+  $("#home-btn").onclick = () => { if (st.device) setNav("spaces"); };
+  $("#rail-toggle").onclick = () => {
+    document.body.dataset.railCollapsed = String(document.body.dataset.railCollapsed !== "true");
+  };
+  $("#follow-btn").onclick = async () => {
+    st.followDesktop = !st.followDesktop;
+    $("#follow-btn").setAttribute("aria-pressed", String(st.followDesktop));
+    if (st.followDesktop && st.desktopFocus?.roomId && hasSpace(st.desktopFocus.roomId)) {
+      await enterRoom(st.desktopFocus.roomId, false, st.desktopFocus.view === "artifacts" ? "artifacts" : "chat");
+      showNotice("已开启跟随电脑定位（手动切换即解除）");
+    }
+  };
+  $("#continue-btn").onclick = () => {
+    if (st.desktopFocus?.roomId && hasSpace(st.desktopFocus.roomId)) {
+      enterRoom(st.desktopFocus.roomId, true, st.desktopFocus.view === "artifacts" ? "artifacts" : "chat");
+    }
+  };
+  $("#refresh-all").onclick = () => refresh();
+  $("#logout-btn").onclick = async () => {
+    if (!confirm("退出登录并吊销当前手机授权？")) return;
+    try { await api("/logout", {}); } catch (_) {}
+    signedOut("已退出登录，下次使用请重新扫码配对。", true);
+  };
+  $("#sheet-close").onclick = () => closeSheet(true);
+  $("#btn-older").onclick = () => syncRoom(st.selectedRoom, true);
+  $("#btn-ops").onclick = () => st.selectedRoom && openOperationsSheet(st.selectedRoom);
+  $("#prefs-toggle").onclick = () => { $("#prefs-panel").hidden = !$("#prefs-panel").hidden; };
+  $("#btn-upload").onclick = () => $("#upload-input").click();
+  $("#upload-input").onchange = (ev) => {
+    const f = ev.target.files?.[0];
+    ev.target.value = "";
+    if (f) handleFileUpload(f);
+  };
+  $("#pending-op-check").onclick = () => st.selectedRoom && reconcilePendingOp(st.selectedRoom);
+  $("#pending-op-retry").onclick = () => st.selectedRoom && retryPendingMessage(st.selectedRoom);
+  $("#pending-op-drop").onclick = () => {
+    const r = st.rooms.get(st.selectedRoom);
+    if (!r) return;
+    r.pendingOp = null;
+    saveRoomBackup(st.selectedRoom);
+    renderRoom(st.selectedRoom);
+    showNotice("已清除待核记录（草稿文字仍保留在输入框中）");
+  };
+  $("#reply-clear").onclick = () => {
+    const r = st.rooms.get(st.selectedRoom);
+    if (r) r.replyTo = null;
+    $("#reply-preview").hidden = true;
+  };
+  $("#entry").oninput = () => {
+    const r = st.rooms.get(st.selectedRoom);
+    if (r) { r.draft = $("#entry").value; saveRoomBackup(st.selectedRoom); }
+    touchActivity();
+  };
+  $("#mention-select").onchange = (ev) => {
+    if (!ev.target.value) return;
+    const inp = $("#entry");
+    inp.value += (inp.value && !inp.value.endsWith(" ") ? " " : "") + "@" + ev.target.value + " ";
+    const r = st.rooms.get(st.selectedRoom);
+    if (r) { r.draft = inp.value; saveRoomBackup(st.selectedRoom); }
+    ev.target.value = "";
+    inp.focus();
+  };
+  $("#composer").onsubmit = (ev) => { ev.preventDefault(); sendComposerMessage(); };
+
+  const submitNewTask = async (dispatchFlag) => {
+    const rid = st.selectedRoom;
+    const txt = $("#task-new-text").value.trim();
+    if (!rid || !txt) return;
+    try {
+      await api(`/spaces/${rid}/task`, { operationId: opId(), taskAction: "add", text: txt, dispatch: dispatchFlag }, { roomId: rid });
+      $("#task-new-text").value = "";
+      showNotice(dispatchFlag ? "已发布并派发动态任务" : "已添加动态任务");
+      await syncRoom(rid);
+    } catch (err) { showNotice(err.message); }
+  };
+  $("#task-add-btn").onclick = () => submitNewTask(false);
+  $("#task-dispatch-btn").onclick = () => submitNewTask(true);
+
+  $("#btn-control").onclick = async () => {
+    const rid = st.selectedRoom;
+    const room = st.rooms.get(rid)?.info?.room;
+    if (!room) return;
+    const act = room.paused ? "resume" : "pause";
+    if (!confirm(`${room.paused ? "恢复" : "暂停"}「${room.name}」的派单？`)) return;
+    try {
+      await api(`/spaces/${rid}/${act}`, { operationId: opId(), controlVersion: room.controlVersion }, { roomId: rid });
+      showNotice(act === "pause" ? "空间已暂停" : "空间已恢复");
+      await refresh();
+    } catch (err) { showNotice(err.message); handleError(err); }
+  };
+
+  $("#btn-discussion").onclick = async () => {
+    const rid = st.selectedRoom;
+    const room = st.rooms.get(rid)?.info?.room;
+    if (!room) return;
+    const mode = room.discussing ? "exit_and_start" : "reenter";
+    try {
+      await api(`/spaces/${rid}/discussion`, { operationId: opId(), controlVersion: room.controlVersion, mode }, { roomId: rid });
+      showNotice(mode === "exit_and_start" ? "已解除讨论锁定并通知牵头开干" : "已切回讨论阶段");
+      await refresh();
+    } catch (err) { showNotice(err.message); handleError(err); }
+  };
+
+  $("#btn-reopen").onclick = async () => {
+    const rid = st.selectedRoom;
+    const room = st.rooms.get(rid)?.info?.room;
+    if (!room) return;
+    try {
+      await api(`/spaces/${rid}/reopen`, { operationId: opId(), controlVersion: room.controlVersion }, { roomId: rid });
+      showNotice("已开启新一轮协作");
+      await refresh();
+    } catch (err) { showNotice(err.message); handleError(err); }
+  };
+
+  document.querySelectorAll("#bottom-nav [data-nav]").forEach((b) => {
+    b.onclick = () => setNav(b.dataset.nav);
+  });
+  document.querySelectorAll(".insp-tabs [data-insp]").forEach((b) => {
+    b.onclick = () => setInspectorTab(b.dataset.insp);
+  });
+
+  document.addEventListener("change", async (ev) => {
+    const chk = ev.target.closest("[data-toggle-task]");
+    if (!chk) return;
+    const [rid, tid] = chk.dataset.toggleTask.split(":");
+    try {
+      await api(`/spaces/${rid}/task`, { operationId: opId(), taskAction: "toggle", taskId: Number(tid), done: chk.checked }, { roomId: rid });
+      await syncRoom(rid);
+    } catch (err) {
+      chk.checked = !chk.checked;
+      showNotice(err.message);
+    }
+  });
+
+  // 委托点击
+  document.addEventListener("click", async (ev) => {
+    if (ev.isTrusted) touchActivity();
+    const el = ev.target.closest("[data-space],[data-open-job],[data-preview-art],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
+    if (!el) return;
+    if (el.dataset.space) return enterRoom(el.dataset.space, true, "chat");
+    if (el.dataset.downloadArt) {
+      const [rid, vid, fname] = el.dataset.downloadArt.split(":");
+      try {
+        showNotice("正在安全下载原件…");
+        const blobUrl = await fetchAuthedBlobUrl(`/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}`, rid);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = (fname || "artifact").replace(/.*\//, "");
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.openJob) {
+      const [rid, jid] = el.dataset.openJob.split(":");
+      if (rid !== st.selectedRoom) await enterRoom(rid, true, st.layout === "triple" ? "chat" : "todo");
+      return openJobSheet(rid, jid);
+    }
+    if (el.dataset.previewArt) {
+      const [rid, vid, aid] = el.dataset.previewArt.split(":");
+      return openArtifactPreviewSheet(rid, vid, aid, 0, 0);
+    }
+    if (el.dataset.comparePick) {
+      const [rid, aid] = el.dataset.comparePick.split(":");
+      const card = el.closest(".card");
+      const v1 = card?.querySelector(".cmp-sel-a")?.value;
+      const v2 = card?.querySelector(".cmp-sel-b")?.value;
+      if (!v1 || !v2 || v1 === v2) return showNotice("请选择两个不同的版本进行对比");
+      return openCompareSheet(rid, v1, v2);
+    }
+    if (el.dataset.reply) {
+      const [mid, seq] = el.dataset.reply.split(":");
+      const r = st.rooms.get(st.selectedRoom);
+      if (r) {
+        r.replyTo = { id: mid, seq };
+        $("#reply-preview-text").textContent = `↩ 回复 #${seq}`;
+        $("#reply-preview").hidden = false;
+        $("#entry").focus();
+      }
+      return;
+    }
+    if (el.dataset.supplement) {
+      const [mid, aid] = el.dataset.supplement.split(":");
+      try {
+        const res = await api(`/spaces/${st.selectedRoom}/supplement`, {
+          operationId: opId(), msgId: mid, agentIds: [aid],
+        }, { roomId: st.selectedRoom });
+        showNotice(res.created?.length ? "已补派缺项" : "该成员已有有效任务，未重复派单");
+        await refresh();
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.finalPreview) {
+      return openFinalConfirmSheet(st.selectedRoom, el.dataset.finalPreview);
+    }
+    if (el.dataset.decide) {
+      const [rid, jid, did, choice] = el.dataset.decide.split("|");
+      try {
+        await api(`/spaces/${rid}/decisions/${encodeURIComponent(did)}`, {
+          operationId: opId(), jobId: jid, choice,
+        }, { roomId: rid });
+        showNotice("已记录拍板决定");
+        closeSheet(true);
+        await refresh();
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.resolve) {
+      const [rid, jid, aid, mver, act] = el.dataset.resolve.split("|");
+      if (act === "redispatch" && !confirm("请确认原任务确实未送达，重新派发可能造成重复执行，继续？")) return;
+      try {
+        await api(`/spaces/${rid}/jobs/${encodeURIComponent(jid)}/resolve`, {
+          operationId: opId(), attemptId: aid, memberConfigVer: Number(mver), action: act,
+        }, { roomId: rid });
+        showNotice("已更新任务核实结果");
+        closeSheet(true);
+        await refresh();
+      } catch (err) { showNotice(err.message); }
+    }
+  });
+
+  // Android 返回手势栈 + 软键盘 visualViewport + 前后台恢复
+  window.addEventListener("popstate", () => {
+    if ($("#sheet").open) { closeSheet(true); return; }
+    if (st.layout === "single" && st.nav !== "spaces") setNav("spaces", false);
+  });
+  window.addEventListener("resize", syncLayout);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncLayout);
+    window.visualViewport.addEventListener("scroll", syncLayout);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && st.device) { refresh(); connectSSE(); }
+  });
+  window.addEventListener("pageshow", () => { if (st.device) { refresh(); connectSSE(); } });
+  window.addEventListener("online", () => { if (st.device) { refresh(); connectSSE(); } });
+
+  // 启动（审计 §三.3：严禁在核实会话前提前清 sessionStorage/localStorage！）
+  syncLayout();
+  if (pairCode || (NATIVE?.hasOrigin && !NATIVE.hasOrigin())) {
+    signedOut(pairCode ? "" : "请先在下方粘贴电脑端生成的私网配对链接（https://.../#pair=...）。", false);
+  } else {
+    $("#pair-screen").hidden = true;
+    $("#app-shell").hidden = true;
+    bootSignedIn().catch((err) => {
+      if (err.status === 401) {
+        finishPair().catch(() => signedOut(err.message, true));
+      } else {
+        setOnline(false);
+        $("#pair-screen").hidden = false;
+        $("#pair-help").textContent = "暂时无法连接电脑端，请确认网络和远程服务已开启后刷新。";
+      }
+    });
+  }
+  setInterval(() => {
+    if (st.device && st.expiresAt && Date.now() >= st.expiresAt) {
+      signedOut("手机会话已到期，请在电脑端重新配对。", true);
+      return;
+    }
+    if (st.device && (!st.sse || st.sse.readyState !== 1) && !st.sseAbort) refresh();
+  }, 5000);
+})();

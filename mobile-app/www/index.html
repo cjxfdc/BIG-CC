@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0f1716" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f7f6" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AgentChat">
+  <title>AgentChat 手机工作台</title>
+  <link rel="manifest" href="./mobile-manifest.json">
+  <link rel="stylesheet" href="./mobile.css">
+  <script src="./native-bridge.js"></script>
+  <script src="./mobile.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-left">
+      <button id="rail-toggle" class="icon-btn" type="button" aria-label="展开或收起空间栏" hidden>☰</button>
+      <button id="home-btn" class="wordmark" type="button" aria-label="返回空间列表">
+        <span class="mark" aria-hidden="true">A</span>
+        <span id="brand-title">AgentChat</span>
+      </button>
+    </div>
+    <div class="top-right">
+      <button id="follow-btn" class="chip-btn" type="button" hidden title="开启后跟随电脑当前打开的空间与项目，手动切走即自动解除">跟随电脑</button>
+      <div id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>正在连接</span></div>
+    </div>
+  </header>
+
+  <section id="pair-screen" class="pair-wrap" hidden>
+    <div class="pair-card">
+      <h1>连接电脑端 AgentChat</h1>
+      <p id="pair-help">在电脑打开「远程手机控制」，通过 Tailscale Serve 私网 HTTPS 生成二维码并扫码配对。</p>
+      <form id="pair-form" hidden>
+        <label for="device-label">设备名称</label>
+        <input id="device-label" required maxlength="48" autocomplete="off" value="我的手机">
+        <button class="primary" type="submit">申请配对</button>
+      </form>
+      <div id="pair-pending" class="pair-code" hidden>
+        <span>请在电脑核对 8 位确认码并授予空间权限</span>
+        <strong id="confirmation"></strong>
+      </div>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell" hidden>
+    <!-- 左侧栏：空间列表 + 继续电脑当前项目 + 设备信息 -->
+    <aside id="rail-pane" class="rail-pane" aria-label="空间与续办">
+      <div class="rail-head">
+        <div>
+          <strong id="host-name">本机电脑</strong>
+          <div id="sync-meta" class="meta">等待同步</div>
+        </div>
+        <div class="row-gap">
+          <button id="refresh-all" class="sm-btn" type="button">刷新</button>
+          <button id="logout-btn" class="sm-btn" type="button" title="退出并吊销本机设备授权">退出</button>
+        </div>
+      </div>
+      <div id="continue-card" class="continue-card" hidden>
+        <div class="meta">电脑当前项目</div>
+        <strong id="continue-title"></strong>
+        <button id="continue-btn" class="primary sm-btn" type="button">继续电脑当前项目</button>
+      </div>
+      <div class="rail-section-title">已授权空间</div>
+      <ul id="spaces-list" class="card-list"></ul>
+    </aside>
+
+    <!-- 中央主区：对话流 / 单栏时的待办与成果 -->
+    <main id="stage-pane" class="stage-pane">
+      <div id="empty-stage" class="empty-stage">
+        <h2>选择一个空间继续工作</h2>
+        <p class="meta">电脑负责运行和保存；手机负责查看、下达指令、审阅和确认。两端独立阅读与输入。</p>
+      </div>
+
+      <section id="room-stage" class="room-stage" hidden>
+        <div class="room-head">
+          <div class="room-title-box">
+            <h2 id="room-name"></h2>
+            <div id="room-status" class="meta"></div>
+          </div>
+          <div class="room-actions">
+            <button id="btn-discussion" class="sm-btn" type="button" hidden></button>
+            <button id="btn-reopen" class="sm-btn" type="button" hidden>开启新一轮</button>
+            <button id="btn-control" class="sm-btn" type="button" hidden></button>
+            <button id="btn-ops" class="sm-btn" type="button">查回执</button>
+          </div>
+        </div>
+
+        <!-- 对话区 -->
+        <div id="chat-view" class="view-pane">
+          <button id="btn-older" class="sm-btn center-btn" type="button" hidden>加载更早消息</button>
+          <ol id="messages-list" class="messages"></ol>
+          <div id="live-progress" class="live-progress"></div>
+        </div>
+
+        <!-- 输入区（仅对话页显示） -->
+        <form id="composer" class="composer" hidden>
+          <div id="pending-op-bar" class="warn-box" hidden>
+            <div id="pending-op-msg"></div>
+            <div class="row-gap" style="margin-top:6px">
+              <button id="pending-op-check" class="sm-btn primary" type="button">查上次提交结果</button>
+              <button id="pending-op-retry" class="sm-btn" type="button" hidden>按原单号重试</button>
+              <button id="pending-op-drop" class="sm-btn" type="button">放弃待核记录</button>
+            </div>
+          </div>
+          <div id="reply-preview" class="reply-preview" hidden>
+            <span id="reply-preview-text"></span>
+            <button id="reply-clear" class="sm-btn" type="button">✕</button>
+          </div>
+          <div id="prefs-panel" class="prefs-panel" hidden>
+            <label>模型<input id="pref-model" maxlength="80" placeholder="沿用默认"></label>
+            <label>强度<select id="pref-effort">
+              <option value="">默认</option><option value="low">低</option><option value="medium">中</option>
+              <option value="high">高</option><option value="xhigh">极高</option><option value="max">最高</option>
+            </select></label>
+            <label>预算<select id="pref-context">
+              <option value="">默认</option><option value="8000">8k</option><option value="32000">32k</option>
+              <option value="96000">96k</option><option value="200000">200k</option><option value="400000">400k</option>
+            </select></label>
+            <label>历史<select id="pref-history">
+              <option value="">按预算自动</option><option value="stage">本阶段</option>
+              <option value="recent">最近窗口</option><option value="all">全部历史</option><option value="selected">指定消息</option>
+            </select></label>
+            <label>输出<select id="pref-output">
+              <option value="">完整交付</option><option value="short">群内简答</option><option value="summary">摘要附全文</option>
+            </select></label>
+            <label>指定#<input id="pref-seqs" placeholder="如 1,5"></label>
+          </div>
+          <textarea id="entry" rows="2" maxlength="20000" placeholder="输入要求或 @成员 继续工作…"></textarea>
+          <div class="composer-row">
+            <select id="mention-select" aria-label="选择要提及的成员"><option value="">@ 成员</option></select>
+            <input id="upload-input" type="file" hidden>
+            <button id="btn-upload" class="sm-btn" type="button" hidden title="上传文件到空间隔离区（不自动派单）">📎 上传</button>
+            <button id="prefs-toggle" class="sm-btn" type="button">参数</button>
+            <button id="btn-send" class="primary" type="submit">发送</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- 右侧检查器（宽屏三栏常驻；单栏/双栏切入待办或成果时显示） -->
+    <aside id="inspector-pane" class="inspector-pane" aria-label="待办与成果检查器">
+      <div class="insp-tabs">
+        <button type="button" data-insp="todo" aria-pressed="true">待办 <span id="todo-badge"></span></button>
+        <button type="button" data-insp="artifacts" aria-pressed="false">成果 <span id="art-badge"></span></button>
+      </div>
+      <div id="todo-view" class="view-pane">
+        <div class="sub-head">待我处理（跨授权空间）</div>
+        <ul id="inbox-list" class="card-list"></ul>
+        <div class="sub-head">当前空间动态任务</div>
+        <div id="task-add-row" class="row-gap" style="margin-bottom:8px" hidden>
+          <input id="task-new-text" type="text" placeholder="添加空间动态任务…" style="flex:1;min-width:120px">
+          <button id="task-add-btn" class="sm-btn" type="button">记待办</button>
+          <button id="task-dispatch-btn" class="sm-btn primary" type="button" hidden>发布派发</button>
+        </div>
+        <ul id="tasks-list" class="card-list"></ul>
+        <div class="sub-head">当前空间任务与回执</div>
+        <ul id="jobs-list" class="card-list"></ul>
+      </div>
+      <div id="artifacts-view" class="view-pane" hidden>
+        <div class="sub-head">按对话轮次 · 最新成果</div>
+        <div id="rounds-list"></div>
+        <div class="sub-head">已留存版本与拍板</div>
+        <ul id="artifacts-list" class="card-list"></ul>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 移动端底部 4 入口导航（单栏/紧凑态显示） -->
+  <nav id="bottom-nav" class="bottom-nav" aria-label="主导航" hidden>
+    <button type="button" data-nav="spaces" aria-pressed="true">空间</button>
+    <button type="button" data-nav="chat" aria-pressed="false">对话</button>
+    <button type="button" data-nav="todo" aria-pressed="false">待办<span id="nav-todo-dot"></span></button>
+    <button type="button" data-nav="artifacts" aria-pressed="false">成果</button>
+  </nav>
+
+  <!-- 通用详情抽屉/弹窗（任务详情、看稿预览、版本对比、终稿确认、回执列表） -->
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <h3 id="sheet-title"></h3>
+      <button type="button" id="sheet-close" class="sm-btn">关闭</button>
+    </div>
+    <div id="sheet-body" class="sheet-body"></div>
+  </dialog>
+
+  <div id="notice" class="notice" role="status" hidden></div>
+</body>
+</html>

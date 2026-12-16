@@ -137,7 +137,10 @@
   .dirlist{margin:0 0 12px}
   .diritem{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;background:var(--panel)}
   .diritem .dlabel{font-size:12px;color:var(--accent);border:1px solid var(--accent-line);border-radius:4px;padding:0 5px;white-space:nowrap}
-  .diritem .dpath{flex:1;font-family:var(--mono);font-size:12px;color:var(--ink2);word-break:break-all;user-select:text}
+  .diritem .dpath{flex:1;font-family:var(--mono);font-size:12px;color:var(--ink2);word-break:break-all;user-select:text;cursor:pointer;transition:color .12s}
+  .diritem .dpath:hover{color:var(--accent);text-decoration:underline}
+  .diritem .dopen{border:1px solid var(--accent-line);background:var(--accent-soft);color:var(--accent);border-radius:6px;cursor:pointer;font-size:11.5px;padding:3px 8px;white-space:nowrap;flex-shrink:0}
+  .diritem .dopen:hover{filter:brightness(1.06)}
   .diritem .ddel{border:none;background:none;color:var(--ink3);cursor:pointer;font-size:14px;padding:2px 6px}
   .diritem .ddel:hover{color:#e5484d}
   .dirmeta{font-size:11px;color:var(--ink3);margin-bottom:10px}
@@ -1212,7 +1215,8 @@
     <button type="button" class="ghost newquick" aria-label="新建空白空间" onclick="openNewRoom()" data-tip="快速新建空白空间（Ctrl+N）"><svg class="ic sm"><use href="#i-compose"/></svg></button>
   </div>
   <button type="button" class="ghost" id="matrixBtn" onclick="openMatrix()" style="margin:0 12px 6px;justify-content:flex-start"><svg class="ic sm"><use href="#i-tasks"/></svg>协作中心 · Matrix</button>
-  <button type="button" class="ghost" id="inboxBtn" onclick="openInbox()" style="margin:0 12px 8px;justify-content:flex-start"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount"></b></button>
+  <button type="button" class="ghost" id="inboxBtn" onclick="openInbox()" style="margin:0 12px 6px;justify-content:flex-start"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount"></b></button>
+  <button type="button" class="ghost" id="mobileBtn" onclick="openMobileAdmin()" style="margin:0 12px 8px;justify-content:flex-start" data-tip="配置私网 HTTPS 远程手机控制、扫码配对与分空间权限管理"><svg class="ic sm"><use href="#i-link"/></svg>远程手机控制</button>
   <div class="sidefilter">
     <svg class="ic sm"><use href="#i-search"/></svg>
     <input type="text" id="roomFilter" placeholder="搜索空间或分组…" oninput="renderRooms()">
@@ -1908,6 +1912,11 @@
       <label><input type="checkbox" id="newModeSave"> 保存为个人预设</label>
     </div>
     <datalist id="groupList"></datalist>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="newMobilePrivate"> 🔒 仅限本机（从创建起即排除在所有手机远程同步之外，零推送）
+      </label>
+    </div>
     <div class="field">
       <label>映射本机目录（可选）</label>
       <div class="dirrow">
@@ -2809,7 +2818,7 @@ async function openLocalFile(rawPath, reveal = false) {
     });
     if (r && r.ok) {
       const name = String(r.path || rawPath).split(/[\\/]/).pop();
-      toast(reveal ? `📂 已定位：${name}` : `📄 已打开：${name}`);
+      toast(r.isDir ? `📂 已打开文件夹：${name}` : (reveal ? `📂 已定位：${name}` : `📄 已打开：${name}`));
     } else {
       toast((r && r.error) || '打开文件失败');
     }
@@ -2843,15 +2852,15 @@ function extractDeliverables(rawText) {
     found.push({ label: (label || _shortFileName(cleanP)).slice(0, 64), path: cleanP });
   };
   // 1) Markdown 本地文件链接：[标题](file:///...) 或 [标题](H:\...)
-  for (const m of txt.matchAll(/\[([^\]\n]{1,80})\]\(((?:file:\/\/\/?|[A-Za-z]:[\\/])[^)\s\n]+)\)/g)) {
+  for (const m of txt.matchAll(/\[([^\]\n]{1,120})\]\(((?:file:\/\/\/?|[A-Za-z]:[\\/])[^)\s\n]+)\)/g)) {
     add(m[1], m[2]);
   }
-  // 2) 裸露的 Windows 绝对路径（排除已在链接中出现的）
-  for (const m of txt.matchAll(/(?:^|[\s（(「《：:])([A-Za-z]:[\\/][^\s<>"'`|*?）)\]》\n]{3,220}\.[A-Za-z0-9]{1,8})/g)) {
+  // 2) 裸露的 Windows 绝对路径（排除已在链接中出现的；保留路径内中文括号如 第一组（平台公司））
+  for (const m of txt.matchAll(/(?:^|[\s（(「《：:])([A-Za-z]:[\\/][^\s<>'`|*?\)\]》\n]{3,260}\.[A-Za-z0-9]{1,8})/g)) {
     add('', m[1]);
   }
   // 3) 书名号或反引号里带明确后缀的成果文件名（如 《02_终稿.docx》 / `report.md`，由后端在空间映射目录内自动定位）
-  const extRe = /(?:《([^》\n]{2,90}\.(?:docx?|xlsx?|pptx?|pdf|md|txt|csv|html?|json|py|zip))》|`([^`\n]{2,90}\.(?:docx?|xlsx?|pptx?|pdf|md|txt|csv|html?|json|py|zip))`)/gi;
+  const extRe = /(?:《([^》\n]{2,120}\.(?:docx?|xlsx?|pptx?|pdf|md|txt|csv|html?|json|py|zip))》|`([^`\n]{2,120}\.(?:docx?|xlsx?|pptx?|pdf|md|txt|csv|html?|json|py|zip))`)/gi;
   for (const m of txt.matchAll(extRe)) {
     const fn = (m[1] || m[2] || '').trim();
     if (fn && !/[\\/]/.test(fn)) {
@@ -2862,7 +2871,7 @@ function extractDeliverables(rawText) {
       }
     }
   }
-  return found.slice(0, 6);
+  return found;
 }
 
 function renderDeliverableBar(m) {
@@ -2878,7 +2887,9 @@ function renderDeliverableBar(m) {
         `<button type="button" class="db-btn" onclick="openLocalFile(${jsPath}, true)" data-tip="在 Windows 资源管理器中定位并选中该文件">定位文件夹</button>` +
       `</div></div>`;
   }).join('');
-  const title = m.authorType === 'human' ? '📎 附带文件/图片（点击即可打开）' : '📎 成果文件直达（点击即可打开，无需手动翻找）';
+  const title = m.authorType === 'human'
+    ? `📎 附带文件/图片（共 ${items.length} 项，点击即可打开）`
+    : `📎 成果文件直达（共 ${items.length} 项，点击即可打开，无需手动翻找）`;
   return `<div class="deliverable-bar"><div class="db-title">${title}</div>${rows}</div>`;
 }
 
@@ -3784,6 +3795,7 @@ function switchRoom(id) {
   oldestSeq = null; lastSpokenSeq = 0;
   lastFeedKey = ''; humanAlertInitialized = false;
   dismissMeAlert();
+  window.publishDesktopFocus?.({ roomId: id, view: 'chat' });
   return refresh().then(() => { loadPushList(); connectSSE(); });
 }
 
@@ -3947,6 +3959,7 @@ function openNewRoom() {
   $('#newTopic').value = '';
   $('#newDir').value = '';
   $('#newGroup').value = '';
+  if ($('#newMobilePrivate')) $('#newMobilePrivate').checked = false;
   fillModeSelect('newMode', '');
   setCustomMode('new', { name: '', instructions: '' });
   $('#newModeSave').checked = false;
@@ -3972,6 +3985,7 @@ async function createRoom() {
       body: JSON.stringify({
         name, topic: $('#newTopic').value.trim(), dir: $('#newDir').value.trim(),
         ...customModePayload('new'), groupName: $('#newGroup').value.trim(),
+        mobilePrivate: Boolean($('#newMobilePrivate')?.checked),
       }),
     });
     closeAll();
@@ -3988,14 +4002,17 @@ function openDirModal() {
 function renderDirModal() {
   const room = roomOf();
   const dirs = (room && room.dirs) || [];
-  $('#dirList').innerHTML = dirs.length ? dirs.map((d, i) =>
-    `<div class="diritem">
+  $('#dirList').innerHTML = dirs.length ? dirs.map((d, i) => {
+    const jsPath = esc(JSON.stringify(d.path));
+    return `<div class="diritem">
        <span class="dlabel">${i === 0 ? '主目录' : esc(d.label || '目录 ' + (i + 1))}</span>
-       <span class="dpath">${esc(d.path)}</span>
+       <span class="dpath" onclick="openLocalFile(${jsPath}, false)" title="点击直接在资源管理器中打开该文件夹">${esc(d.path)}</span>
+       <button type="button" class="dopen" onclick="openLocalFile(${jsPath}, false)" title="在资源管理器中打开该文件夹">📂 打开</button>
        <button class="ddel" onclick="removeDir('${d.id}')" title="删除该目录">✕</button>
-     </div>`).join('')
+     </div>`;
+  }).join('')
     : '<div class="dirmeta">还没有映射目录，在下方添加。</div>';
-  $('#dirMeta').textContent = `共 ${dirs.length} 个目录${dirs.length ? '，主目录（bridge 工作目录）：' + dirs[0].path : ''}`;
+  $('#dirMeta').textContent = `共 ${dirs.length} 个目录${dirs.length ? ' · 点击目录路径或「📂 打开」可直接打开文件夹' : ''}`;
 }
 async function addDir() {
   const path = $('#newDirPath').value.trim();
@@ -6809,7 +6826,9 @@ window.addEventListener('DOMContentLoaded',async function init() {
 });
 </script>
 <link rel="stylesheet" href="/ui/workbench.css">
+<link rel="stylesheet" href="/ui/mobile-admin.css">
 <script src="/ui/workbench.js"></script>
+<script src="/ui/mobile-admin.js"></script>
 <script src="/ui/matrix.js"></script>
 <script src="/ui/verification.js"></script>
 <script src="/ui/updates.js"></script>

@@ -153,6 +153,7 @@ async function loadWorkboard(more = false) {
 
 async function openWorkJob(rid, id) {
   wbShow('detail', '派单详情', '正在读取…');
+  window.publishDesktopFocus?.({ roomId: rid, view: 'job', jobId: id });
   wbState.job = null;
   const generation = wbState.revision;
   try {
@@ -278,10 +279,11 @@ function wbSaveTemplate() {
 async function openArtifacts(rid = currentRoom) {
   if (!rid) return;
   wbState.artifactRoom = rid;
+  window.publishDesktopFocus?.({ roomId: rid, view: 'artifacts' });
   wbShow('artifacts', '空间成果与拍板', '正在读取…');
   const generation = wbState.revision;
   try {
-    const [{ artifacts, prior=[], candidates=[] }, { messages, collaboration }] = await Promise.all([wbGet('artifacts', { room: rid }),
+    const [{ artifacts, prior=[], candidates=[], rounds=[] }, { messages, collaboration }] = await Promise.all([wbGet('artifacts', { room: rid }),
       wbGet('state', { room: rid })]);
     if (!wb.open || wbState.revision !== generation) return;
     wbState.artifacts = artifacts;
@@ -307,14 +309,46 @@ async function openArtifacts(rid = currentRoom) {
         `${x.size ? ' · ' + esc(fmtSize(x.size)) : ''}${x.mtimeMs ? ' · ' + esc(wbWhen(x.mtimeMs)) : ''}${x.sha256 ? ' · SHA-256 ' + esc(x.sha256.slice(0, 10)) : ''}` +
         ` <button type="button" data-file="${i}">核对并登记</button></p>`;
     };
+    const renderRoundFile = (rf, ri, fi) => {
+      if (rf.status === 'matched') {
+        const jsFull = esc(JSON.stringify(rf.fullPath || rf.path));
+        return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 0;border-top:1px dashed var(--line)">` +
+          `<span style="flex:1;min-width:180px;word-break:break-all">📄 <strong>${esc(rf.path)}</strong>` +
+          `<span class="wb-meta">${rf.size ? ' · ' + esc(fmtSize(rf.size)) : ''}${rf.sha256 ? ' · ' + esc(rf.sha256.slice(0, 8)) : ''}${rf.registered ? ' · ✓已登记' : ''}</span></span>` +
+          `<button type="button" onclick="openLocalFile(${jsFull}, false)">打开</button>` +
+          `<button type="button" onclick="openLocalFile(${jsFull}, true)">定位文件夹</button>` +
+          (!rf.registered ? `<button type="button" data-rfile="${ri}:${fi}">核对并登记</button>` : '') +
+          `</div>`;
+      }
+      if (rf.status === 'ambiguous') {
+        return `<div style="padding:5px 0;border-top:1px dashed var(--line)" class="wb-meta">⚠ 多路径同名文件 · ${esc(rf.path)}（请在下方待确认清单选择具体目录）</div>`;
+      }
+      return `<div style="padding:5px 0;border-top:1px dashed var(--line)" class="wb-meta">⚠ 文件缺失 · ${esc(rf.path)}</div>`;
+    };
+    const roundsWithFiles = rounds.filter((r) => (r.files || []).length > 0);
+    const renderRoundsSection = () => {
+      if (!rounds.length) return '';
+      const displayRounds = roundsWithFiles.length ? roundsWithFiles : rounds.slice(0, 8);
+      return `<section id="artRounds" style="margin:8px 0 12px">` +
+        `<h3 style="margin:4px 0 8px">按对话轮次 · 最新成果直达（共 ${displayRounds.length} 轮，最新在前）</h3>` +
+        displayRounds.map((rd, ri) =>
+          `<details class="wb-round" ${ri < 2 ? 'open' : ''} style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px">` +
+          `<summary><strong>#${rd.seq} ${esc(rd.agentName)}</strong> · ${esc(wbWhen(rd.ts))}${rd.files?.length ? ' · ' + rd.files.length + ' 份文件' : ' · 文本交付'}</summary>` +
+          `<p class="wb-meta" style="margin:6px 0">${esc(rd.summary || '')} ${wbBtn('定位消息 #' + rd.seq, 'jump-source', rd.messageId)}</p>` +
+          (rd.files || []).map((rf, fi) => renderRoundFile(rf, ri, fi)).join('') +
+          `</details>`
+        ).join('') + `</section>`;
+    };
+    const displayRoundsList = roundsWithFiles.length ? roundsWithFiles : rounds.slice(0, 8);
     $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('跨空间总览', 'board')}
       ${fromDetail ? wbBtn('返回派单详情', 'detail', fromDetail.jobId, rid) : ''}${wbBtn('终稿与取消复核', 'final-audit', rid)}${wbBtn('刷新成果', 'artifacts', rid)}
       ${artifacts.length ? wbBtn('导出成果及拍板清单', 'export-artifacts') : ''}</div>
       <p class="wb-meta">${esc(room?.name || rid)}${source ? ' · 已选来源 #' + source.seq : ''}</p>
-      <div class="wb-actions" id="artFilter">${['全部','正文','文件','拍板'].map((x,i)=>'<button data-filter="'+i+'">'+x+'</button>').join('')}</div>
-      <section id="artList">${artifacts.map(wbArtifact).join('') || '<p>尚无交付或登记的成果。</p>'}</section>
+      <div class="wb-actions" id="artFilter">${['全部','正文','文件','拍板','按轮次'].map((x,i)=>'<button data-filter="'+i+'">'+x+'</button>').join('')}</div>
+      ${renderRoundsSection()}
       <section id="artPending">${candidates.map(renderCandidate).join('')}
       ${prior.map((x,i)=>'<p class="wb-meta">历史正文 · #'+x.seq+' '+esc(x.summary)+' <button data-prior="'+i+'">补录历史正文</button></p>').join('')}</section>
+      <section id="artList">${artifacts.map(wbArtifact).join('') || '<p>尚无交付或登记的成果。</p>'}</section>
       <details id="manualRegister" ${fromDetail||source||!artifacts.length?'open':''}><summary>登记文件 · 登记前核对相对路径与摘要</summary>
       ${dirs.length ? `<form class="wb-form" id="wb-register">
         <label>映射目录<select id="wb-dir">${dirs.map((d) => `<option value="${esc(d.id)}">${esc(d.label || d.path)}</option>`).join('')}</select></label>
@@ -329,8 +363,11 @@ async function openArtifacts(rid = currentRoom) {
     $('#artFilter').onclick=e=>{
       if(!e.target.dataset.filter)return;
       const i=Number(e.target.dataset.filter);
-      $('#artList').innerHTML=artifacts.filter(a=>!i||(i===1?a.dirId==='@delivery':i===2?a.dirId!=='@delivery':a.versions.some(v=>v.decisions.length))).map(wbArtifact).join('')||'<p>暂无此类成果。</p>';
-      $('#artPending').hidden=i===3;
+      const roundsBox = $('#artRounds');
+      if (roundsBox) roundsBox.hidden = (i === 1 || i === 3);
+      $('#artList').hidden = (i === 4);
+      $('#artList').innerHTML=artifacts.filter(a=>!i||i===4||(i===1?a.dirId==='@delivery':i===2?a.dirId!=='@delivery':a.versions.some(v=>v.decisions.length))).map(wbArtifact).join('')||'<p>暂无此类成果。</p>';
+      $('#artPending').hidden=(i===3||i===4);
       $('#artPending').querySelectorAll('[data-file]').forEach(el=>{const box=el.closest('.wb-cand-ambig')||el.parentElement;if(box)box.hidden=i===1;});
       $('#artPending').querySelectorAll('[data-prior]').forEach(el=>el.parentElement.hidden=i===2);
     };
@@ -369,6 +406,23 @@ async function openArtifacts(rid = currentRoom) {
       $('#wb-dir').onchange = () => { verifiedInspect = null; renderPreview(null); };
       $('#wb-file').oninput = () => { verifiedInspect = null; renderPreview(null); };
       $('#wb-inspect-btn').onclick = () => inspectCurrent(candidate);
+    }
+    if ($('#artRounds')) {
+      $('#artRounds').onclick = async (e) => {
+        const btn = e.target.closest('button[data-rfile]');
+        if (!btn) return;
+        if (!form) return toast('请先授权映射目录');
+        const [ri, fi] = btn.dataset.rfile.split(':').map(Number);
+        const rf = (displayRoundsList[ri]?.files || [])[fi];
+        if (!rf || !rf.dirId) return toast('请先选择具体的映射目录与文件路径');
+        candidate = { ...rf };
+        $('#manualRegister').open = true;
+        $('#wb-dir').value = rf.dirId;
+        $('#wb-file').value = rf.path;
+        await inspectCurrent(candidate);
+        $('#manualRegister').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        toast('已加载原件路径与摘要，请核对后点击登记');
+      };
     }
     $('#artPending').onclick=async e=>{
       const btn = e.target.closest('button[data-file],button[data-prior]');
@@ -428,7 +482,8 @@ function wbArtifact(art) {
   const current = art.currentVersionId || art.versions[0].id;
   const isReviewed = (v) => v.decisions.some((d) => !d.superseded && !d.requiresConfirmation);
   const hasReview = art.versions.some(isReviewed);
-  return `<details class="wb-artifact" open><summary>${esc(art.path)} · ${art.versions.length} 个版本</summary>
+  const heading = art.displayTitle || art.path;
+  return `<details class="wb-artifact" ${art.dirId !== '@delivery' ? 'open' : ''}><summary>${esc(heading)} · ${art.versions.length} 个版本</summary>
     ${art.versions.map((v) => `<article>
       <div><strong>${v.id === current ? '最近登记版本' : '历史版本'}</strong> · ${isReviewed(v) ? '已拍板' : v.id === current && hasReview ? '当前版本待复审' : '待拍板'}</div>
       <p class="wb-meta">${esc(wbWhen(v.id === current ? art.registeredAt : v.at))} · SHA-256 ${esc(v.sha256.slice(0, 12))}…</p>
@@ -791,8 +846,9 @@ async function openFinalDeliveryConfirm(rid, msgId) {
           `<li class="wb-meta">#${t.triggerSeq} · <strong>${esc(t.agentName)}</strong>（${esc(t.status)}${t.latestAttemptStatus ? '/' + esc(t.latestAttemptStatus) : ''}）· ${esc(t.triggerText || '')}</li>`
         ).join('') + `</ul><p class="wb-meta">系统不会静默取消他人任务，请明确选择处理方式：</p>`
       : `<p class="wb-meta">当前无其他未完成任务，确认后将锁定本轮终稿，其余角色保持静默直至您开启新一轮。</p>`;
+    const previewVersion = info.previewVersion || '';
     const actionsHtml = affected.length
-      ? `<button type="button" id="fdKeepBtn">标记终稿并保留上述任务继续执行</button><button type="button" id="fdCancelBtn" class="primary">确认收尾锁群并取消未开始任务</button>`
+      ? `<button type="button" id="fdKeepBtn" class="primary">保留上述任务继续执行（推荐默认）</button><button type="button" id="fdCancelBtn">确认收尾锁群并取消未开始任务</button>`
       : `<button type="button" id="fdLockBtn" class="primary">确认终稿并锁群</button>`;
     $('#wb-content').innerHTML =
       `<h3>待确认终稿消息 · #${m.seq || ''} ${esc(m.authorName || '')}</h3>` +
@@ -800,11 +856,16 @@ async function openFinalDeliveryConfirm(rid, msgId) {
       `<div class="wb-actions">${actionsHtml}${wbBtn('查看终稿与取消复核', 'final-audit', rid)}</div>`;
     const submitPolicy = async (policy) => {
       try {
-        const res = await wbPost('final-delivery/confirm', { roomId: rid, msgId, remainingPolicy: policy });
+        const res = await wbPost('final-delivery/confirm', {
+          roomId: rid, msgId, remainingPolicy: policy, expectedPreviewVersion: previewVersion,
+        });
         toast(res.roomLocked ? '已确认终稿并锁群' : '已记录终稿里程碑，保留其余任务继续执行');
         wb.close();
         await refresh();
-      } catch (err) { toast(err.message); }
+      } catch (err) {
+        toast(err.message);
+        if (String(err.message || '').includes('发生变化')) openFinalDeliveryConfirm(rid, msgId);
+      }
     };
     if ($('#fdKeepBtn')) $('#fdKeepBtn').onclick = () => submitPolicy('keep_running');
     if ($('#fdCancelBtn')) $('#fdCancelBtn').onclick = () => submitPolicy('cancel_pending');
