@@ -11,8 +11,10 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
+  const FALLBACK_APP_VERSION = "2.6.29.4";
 
   const CapPrefs = window.Capacitor?.Plugins?.Preferences || null;
+  const CapUpdater = window.Capacitor?.Plugins?.AgentChatUpdater || null;
   const IS_CAP_NATIVE = Boolean(window.Capacitor?.isNativePlatform?.());
 
   // 审计 §五.3：原生容器下清除旧版明文 localStorage 凭据，禁止无安全存储时静默回退到明文 localStorage
@@ -251,6 +253,188 @@
     })();
   }
 
+  async function getCurrentAppVersion() {
+    if (CapUpdater?.getAppVersion) {
+      try {
+        const res = await CapUpdater.getAppVersion();
+        if (res?.versionName) return String(res.versionName).trim();
+      } catch (_) {}
+    }
+    return FALLBACK_APP_VERSION;
+  }
+
+  async function fetchUpdateInfo(force = false) {
+    const base = (cachedOrigin || localStorage.getItem(ORIGIN_KEY) || "");
+    if (!base) throw new Error("尚未连接电脑端，请先扫码配对后再在应用内检查更新");
+    const curVer = await getCurrentAppVersion();
+    const headers = await window.AgentChatNative.getHeaders();
+    const q = `currentVersion=${encodeURIComponent(curVer)}${force ? "&force=1" : ""}`;
+    const res = await fetch(`${base}/api/mobile/v1/app-update/check?${q}`, { cache: "no-store", headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 404) {
+        throw new Error("电脑端 AgentChat 尚未升级到支持手机在线更新的版本（需 v2.6.29.4+），请先替换电脑端新版");
+      }
+      throw new Error(data.error || `检查更新失败（HTTP ${res.status}）`);
+    }
+    return data;
+  }
+
+  function fmtBytesMb(n) {
+    const v = Number(n || 0);
+    if (v >= 1048576) return (v / 1048576).toFixed(2) + " MB";
+    if (v >= 1024) return (v / 1024).toFixed(1) + " KB";
+    return v + " B";
+  }
+
+  function openAppUpdateDialog() {
+    if (document.querySelector("#app-update-overlay")) return;
+    let progressHandle = null;
+    let latestInfo = null;
+    let downloading = false;
+
+    const overlay = document.createElement("div");
+    overlay.id = "app-update-overlay";
+    overlay.style.cssText = [
+      "position:fixed;inset:0;z-index:9998;background:rgba(6,12,11,.76);backdrop-filter:blur(4px);",
+      "display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;"
+    ].join("");
+    overlay.innerHTML = `
+      <div style="width:100%;max-width:440px;max-height:86vh;overflow:auto;background:var(--panel,#141f1d);color:var(--ink,#eef6f3);border:1px solid var(--line,rgba(255,255,255,.12));border-radius:16px;padding:16px;display:grid;gap:12px;box-shadow:0 16px 40px rgba(0,0,0,.45)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <strong style="font-size:16px">🔄 检查与更新 AgentChat</strong>
+          <button id="upd-close" type="button" class="sm-btn">关闭</button>
+        </div>
+        <div id="upd-status" style="font-size:13px;color:var(--muted,#9ab3ab)">正在通过电脑端安全查询 GitHub 最新版本…</div>
+        <div id="upd-meta" hidden style="display:grid;gap:8px;padding:10px 12px;border-radius:12px;background:var(--bg,#0d1514);border:1px solid var(--line,rgba(255,255,255,.1))">
+          <div id="upd-ver-line" style="font-size:14px;font-weight:600"></div>
+          <div id="upd-file-line" style="font-size:12px;color:var(--muted,#9ab3ab)"></div>
+          <pre id="upd-notes" style="margin:0;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:12px;line-height:1.5;color:var(--ink,#eef6f3);padding-top:6px;border-top:1px dashed var(--line,rgba(255,255,255,.12))"></pre>
+        </div>
+        <div id="upd-prog-wrap" hidden style="display:grid;gap:6px">
+          <div style="height:8px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden">
+            <div id="upd-prog-bar" style="height:100%;width:0%;background:#2ab37a;transition:width .15s linear"></div>
+          </div>
+          <div id="upd-prog-text" style="font-size:12px;color:var(--muted,#9ab3ab)">准备下载…</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="upd-install-btn" type="button" class="primary" style="flex:1;min-width:160px" hidden>⬇️ 立即下载并安装</button>
+          <button id="upd-recheck-btn" type="button" class="sm-btn">重新检查</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const statusEl = overlay.querySelector("#upd-status");
+    const metaEl = overlay.querySelector("#upd-meta");
+    const verLine = overlay.querySelector("#upd-ver-line");
+    const fileLine = overlay.querySelector("#upd-file-line");
+    const notesEl = overlay.querySelector("#upd-notes");
+    const progWrap = overlay.querySelector("#upd-prog-wrap");
+    const progBar = overlay.querySelector("#upd-prog-bar");
+    const progText = overlay.querySelector("#upd-prog-text");
+    const installBtn = overlay.querySelector("#upd-install-btn");
+    const recheckBtn = overlay.querySelector("#upd-recheck-btn");
+
+    const closeModal = () => {
+      if (progressHandle?.remove) {
+        try { progressHandle.remove(); } catch (_) {}
+        progressHandle = null;
+      }
+      overlay.remove();
+    };
+    overlay.querySelector("#upd-close").onclick = closeModal;
+
+    const runCheck = async (force) => {
+      if (downloading) return;
+      statusEl.textContent = "正在通过电脑端查询 GitHub 最新版本…";
+      installBtn.hidden = true;
+      recheckBtn.disabled = true;
+      try {
+        const info = await fetchUpdateInfo(force);
+        latestInfo = info;
+        metaEl.hidden = false;
+        verLine.textContent = info.hasUpdate
+          ? `发现新版本：v${info.currentVersion} → v${info.latestVersion}`
+          : `当前已是最新版本：v${info.currentVersion}`;
+        fileLine.textContent = `${info.assetName} · ${fmtBytesMb(info.size)} · SHA-256 ${String(info.sha256 || "").slice(0, 12)}…`;
+        notesEl.textContent = info.releaseNotes || "暂无更新说明";
+        statusEl.textContent = info.hasUpdate
+          ? "电脑端将自动拉取并校验 SHA-256 后经私网加密传输到手机安装（手机无需翻墙）。"
+          : "无需更新；如需重装当前版本也可点击下方按钮。";
+        installBtn.hidden = false;
+        installBtn.disabled = false;
+        installBtn.textContent = info.hasUpdate
+          ? `⬇️ 立即下载并安装 v${info.latestVersion}`
+          : `重新下载并安装 v${info.latestVersion}`;
+        const railBtn = document.querySelector("#native-rail-update");
+        if (railBtn) {
+          railBtn.textContent = info.hasUpdate ? "🔄 有新版" : "🔄 更新";
+          railBtn.style.borderColor = info.hasUpdate ? "#2ab37a" : "";
+        }
+      } catch (err) {
+        statusEl.textContent = err.message || "检查更新失败";
+      } finally {
+        recheckBtn.disabled = false;
+      }
+    };
+
+    installBtn.onclick = async () => {
+      if (!latestInfo || downloading) return;
+      if (!CapUpdater?.downloadAndInstall) {
+        statusEl.textContent = "当前运行在浏览器模式，请通过链接下载 APK：";
+        if (latestInfo.releaseUrl) window.open(latestInfo.releaseUrl, "_blank", "noopener");
+        return;
+      }
+      downloading = true;
+      installBtn.disabled = true;
+      recheckBtn.disabled = true;
+      progWrap.hidden = false;
+      progBar.style.width = "4%";
+      progText.textContent = "电脑端正在拉取并校验 GitHub 安装包，请稍候…";
+      try {
+        if (CapUpdater.addListener && !progressHandle) {
+          progressHandle = await CapUpdater.addListener("updateProgress", (ev) => {
+            const pct = Number(ev?.percent ?? -1);
+            if (pct >= 0) {
+              progBar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+              progText.textContent = `正在下载更新包：${pct}%（${fmtBytesMb(ev.downloaded)} / ${fmtBytesMb(ev.total)}）`;
+            } else {
+              progText.textContent = `正在下载更新包：${fmtBytesMb(ev?.downloaded || 0)}…`;
+            }
+          });
+        }
+        const headers = await window.AgentChatNative.getHeaders();
+        const url = window.AgentChatNative.getApiBase() + (latestInfo.downloadPath || "/app-update/apk");
+        const res = await CapUpdater.downloadAndInstall({
+          url,
+          headers,
+          expectedSha256: latestInfo.sha256,
+          fileName: latestInfo.assetName,
+        });
+        progBar.style.width = "100%";
+        if (res?.needsInstallPermission) {
+          progText.textContent = "已下载并校验完成！请在系统设置开启「允许来自此来源的应用」后返回再点一次按钮，无需重新下载。";
+          installBtn.textContent = "✅ 已授权，立即启动安装";
+          installBtn.disabled = false;
+        } else {
+          progText.textContent = "SHA-256 校验通过，已拉起系统安装界面！";
+          installBtn.textContent = "重新拉起安装界面";
+          installBtn.disabled = false;
+        }
+      } catch (err) {
+        progText.textContent = err?.message || "下载或校验更新包失败，请重试";
+        installBtn.disabled = false;
+      } finally {
+        downloading = false;
+        recheckBtn.disabled = false;
+      }
+    };
+
+    recheckBtn.onclick = () => runCheck(true);
+    runCheck(true);
+  }
+
   function mountNativeEndpointBox() {
     const pairCard = document.querySelector("#pair-screen .pair-card");
     if (!pairCard) return;
@@ -292,8 +476,18 @@
     const inp = box.querySelector("#native-pair-url");
     if (inp && !inp.value && cachedOrigin) inp.value = cachedOrigin;
 
-    // 在已登录侧栏顶部补充「📷 扫码」快捷入口（方便切换电脑或重新配对）
+    // 在已登录侧栏顶部补充「📷 扫码」与「🔄 更新」快捷入口
     const railActions = document.querySelector(".rail-head .row-gap");
+    if (railActions && !document.querySelector("#native-rail-update")) {
+      const updBtn = document.createElement("button");
+      updBtn.id = "native-rail-update";
+      updBtn.type = "button";
+      updBtn.className = "sm-btn";
+      updBtn.textContent = "🔄 更新";
+      updBtn.title = "检查并下载安装 GitHub 最新版本";
+      updBtn.onclick = openAppUpdateDialog;
+      railActions.insertBefore(updBtn, railActions.firstChild);
+    }
     if (railActions && !document.querySelector("#native-rail-scan")) {
       const btn = document.createElement("button");
       btn.id = "native-rail-scan";
@@ -347,6 +541,20 @@
     if (document.readyState !== "loading") {
       mountNativeEndpointBox();
     }
+
+    // 静默检查一次新版（不弹窗打扰，有新版时高亮侧栏「🔄 有新版」按钮）
+    if (cachedOrigin && cachedToken) {
+      setTimeout(async () => {
+        try {
+          const info = await fetchUpdateInfo(false);
+          const railBtn = document.querySelector("#native-rail-update");
+          if (railBtn && info?.hasUpdate) {
+            railBtn.textContent = "🔄 有新版";
+            railBtn.style.borderColor = "#2ab37a";
+          }
+        } catch (_) {}
+      }, 4000);
+    }
   }
 
   const readyPromise = initNativeBridge();
@@ -355,6 +563,8 @@
     isNative: true,
     ready: readyPromise,
     openQrScanner,
+    openAppUpdateDialog,
+    getCurrentAppVersion,
     hasOrigin() {
       return Boolean(cachedOrigin || localStorage.getItem(ORIGIN_KEY));
     },

@@ -39,15 +39,42 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Harden Android manifest (HTTPS-only) & set version
+      - name: Harden Android manifest, install native updater plugin & set version
         working-directory: mobile-app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           node -e '
             const fs = require("fs");
+            const path = require("path");
+
+            // 1. Copy native AgentChatUpdaterPlugin & MainActivity
+            const pkgDir = "android/app/src/main/java/com/cc/agentchat/mobile";
+            fs.mkdirSync(pkgDir, { recursive: true });
+            fs.copyFileSync("android-extras/AgentChatUpdaterPlugin.java", path.join(pkgDir, "AgentChatUpdaterPlugin.java"));
+            fs.copyFileSync("android-extras/MainActivity.java", path.join(pkgDir, "MainActivity.java"));
+
+            // 2. Ensure FileProvider exposes cacheDir/updates/ for in-app APK installation
+            const fpXml = "android/app/src/main/res/xml/file_paths.xml";
+            if (fs.existsSync(fpXml)) {
+              let fp = fs.readFileSync(fpXml, "utf8");
+              if (!fp.includes("updates_cache")) {
+                fp = fp.replace("</paths>", "    <cache-path name=\"updates_cache\" path=\"updates/\" />\n</paths>");
+                fs.writeFileSync(fpXml, fp, "utf8");
+              }
+            }
+
+            // 3. Harden AndroidManifest.xml (HTTPS-only, allowBackup=false, CAMERA, REQUEST_INSTALL_PACKAGES)
             const mf = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(mf, "utf8");
             if (!xml.includes("android.permission.CAMERA")) {
               xml = xml.replace("<application", "<uses-permission android:name=\"android.permission.CAMERA\" />\n    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />\n    <application");
+            }
+            if (!xml.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
+              xml = xml.replace("<application", "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" />\n    <application");
             }
             if (!xml.includes("usesCleartextTraffic")) {
               xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"false\"");
@@ -58,10 +85,38 @@ jobs:
               xml = xml.replace("<application", "<application android:allowBackup=\"false\"");
             }
             fs.writeFileSync(mf, xml, "utf8");
+
+            // 4. Set version + optional persistent keystore signing (for seamless in-app overwrite updates)
             const bg = "android/app/build.gradle";
             let gr = fs.readFileSync(bg, "utf8");
-            gr = gr.replace(/versionCode\s+\d+/, "versionCode 2062903");
-            gr = gr.replace(/versionName\s+"[^"]+"/, "versionName \"2.6.29.3\"");
+            gr = gr.replace(/versionCode\s+\d+/, "versionCode 2062904");
+            gr = gr.replace(/versionName\s+"[^"]+"/, "versionName \"2.6.29.4\"");
+
+            const ksB64 = (process.env.ANDROID_KEYSTORE_BASE64 || "").trim();
+            if (ksB64) {
+              const ksPath = path.resolve("android/app/agentchat-signing.jks");
+              fs.writeFileSync(ksPath, Buffer.from(ksB64, "base64"));
+              const ksPass = (process.env.ANDROID_KEYSTORE_PASS || "").replace(/"/g, "\\\"");
+              const keyAlias = (process.env.ANDROID_KEY_ALIAS || "agentchat").replace(/"/g, "\\\"");
+              const keyPass = (process.env.ANDROID_KEY_PASS || ksPass).replace(/"/g, "\\\"");
+              const signingBlock = `
+    signingConfigs {
+        persistent {
+            storeFile file("agentchat-signing.jks")
+            storePassword "${ksPass}"
+            keyAlias "${keyAlias}"
+            keyPassword "${keyPass}"
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.persistent
+        }`;
+              gr = gr.replace(/buildTypes\s*\{/, signingBlock);
+              console.log("Configured persistent Android signing keystore from GitHub Secrets.");
+            } else {
+              console.log("ANDROID_KEYSTORE_BASE64 not set; using ephemeral debug keystore.");
+            }
             fs.writeFileSync(bg, gr, "utf8");
           '
 
@@ -74,14 +129,14 @@ jobs:
       - name: Prepare APK artifact & SHA-256
         run: |
           mkdir -p release-out
-          cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-out/AgentChat-2.6.29.3-android-debug.apk
-          (cd release-out && sha256sum AgentChat-2.6.29.3-android-debug.apk > AgentChat-2.6.29.3-android-debug.apk.sha256)
-          cat release-out/AgentChat-2.6.29.3-android-debug.apk.sha256
+          cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-out/AgentChat-2.6.29.4-android-debug.apk
+          (cd release-out && sha256sum AgentChat-2.6.29.4-android-debug.apk > AgentChat-2.6.29.4-android-debug.apk.sha256)
+          cat release-out/AgentChat-2.6.29.4-android-debug.apk.sha256
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AgentChat-2.6.29.3-android-debug-apk
+          name: AgentChat-2.6.29.4-android-debug-apk
           path: release-out/*
           retention-days: 90
 
@@ -113,5 +168,5 @@ jobs:
           name: AgentChat ${{ github.ref_name }}
           body_path: release-out/RELEASE_NOTES.md
           files: |
-            release-out/AgentChat-2.6.29.3-android-debug.apk
-            release-out/AgentChat-2.6.29.3-android-debug.apk.sha256
+            release-out/AgentChat-2.6.29.4-android-debug.apk
+            release-out/AgentChat-2.6.29.4-android-debug.apk.sha256

@@ -4,6 +4,15 @@
 
 > 说明：本仓库同步发布 Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建 Android APK）。
 
+## 2.6.29.4（2026-12-17 手机 App 内置一键更新 + 桌面代理校验分发 + 微信输入法底层加固）
+
+- **手机 App 内置「🔄 更新」与一键下载安装**：
+  - 手机 App 侧栏顶部新增 **「🔄 更新」** 按钮，并支持登录后静默检查一次 GitHub 最新版本（有新版时自动高亮为 **「🔄 有新版」**）。
+  - 桌面端新增鉴权接口 `/api/mobile/v1/app-update/check` 与 `/api/mobile/v1/app-update/apk`：由电脑端代手机查询 GitHub 最新 Release、拉取 APK 并先完成一轮 SHA-256 指纹校验，再通过 Tailscale 私网加密流式下发到手机（**手机端全程无需翻墙、无需手动传包**）。
+  - Android 原生壳新增 `AgentChatUpdaterPlugin`（内置 `FileProvider` 与 `REQUEST_INSTALL_PACKAGES` 权限）：手机端展示实时下载进度条，落盘后二次复核 SHA-256，首次自动引导开启「允许安装未知应用」（返回后免重下直接安装），随后一键拉起安卓系统安装界面完成覆盖升级。
+  - GitHub Actions 构建工作流支持从仓库 Secrets 读取持久签名密钥（`ANDROID_KEYSTORE_BASE64` 等），配置后未来所有版本均可无卸载直接覆盖更新并保留配对状态。
+- **微信输入法底层兼容性再加固**：关闭 Capacitor 实验性 `captureInput` 按键劫持，让 Android WebView 原生 `InputConnection` 直接对接微信输入法语音听写与长按连续删除。
+
 ## 2.6.29.3（2026-12-17 手机内置扫码配对 + 修复微信输入法语音中断与长按删除）
 
 - **手机独立 App 内置「📷 扫码配对」与相册识码（零 Google Play 依赖）**：
