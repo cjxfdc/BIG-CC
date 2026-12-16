@@ -18,7 +18,7 @@ html = html
   .replace('href="/mobile.css"', 'href="./mobile.css"')
   .replace(
     '<script src="/mobile.js" defer></script>',
-    '<script src="./native-bridge.js"></script>\n  <script src="./mobile.js" defer></script>'
+    '<script src="./jsqr.js" defer></script>\n  <script src="./native-bridge.js"></script>\n  <script src="./mobile.js" defer></script>'
   );
 fs.writeFileSync(path.join(wwwDir, "index.html"), html, "utf-8");
 console.log("Synced desktop/ui/mobile.* -> mobile-app/www/ successfully.");

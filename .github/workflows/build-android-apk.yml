@@ -46,6 +46,9 @@ jobs:
             const fs = require("fs");
             const mf = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(mf, "utf8");
+            if (!xml.includes("android.permission.CAMERA")) {
+              xml = xml.replace("<application", "<uses-permission android:name=\"android.permission.CAMERA\" />\n    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />\n    <application");
+            }
             if (!xml.includes("usesCleartextTraffic")) {
               xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"false\"");
             }
@@ -57,8 +60,8 @@ jobs:
             fs.writeFileSync(mf, xml, "utf8");
             const bg = "android/app/build.gradle";
             let gr = fs.readFileSync(bg, "utf8");
-            gr = gr.replace(/versionCode\s+\d+/, "versionCode 2062902");
-            gr = gr.replace(/versionName\s+"[^"]+"/, "versionName \"2.6.29.2\"");
+            gr = gr.replace(/versionCode\s+\d+/, "versionCode 2062903");
+            gr = gr.replace(/versionName\s+"[^"]+"/, "versionName \"2.6.29.3\"");
             fs.writeFileSync(bg, gr, "utf8");
           '
 
@@ -71,14 +74,14 @@ jobs:
       - name: Prepare APK artifact & SHA-256
         run: |
           mkdir -p release-out
-          cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-out/AgentChat-2.6.29.2-android-debug.apk
-          (cd release-out && sha256sum AgentChat-2.6.29.2-android-debug.apk > AgentChat-2.6.29.2-android-debug.apk.sha256)
-          cat release-out/AgentChat-2.6.29.2-android-debug.apk.sha256
+          cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-out/AgentChat-2.6.29.3-android-debug.apk
+          (cd release-out && sha256sum AgentChat-2.6.29.3-android-debug.apk > AgentChat-2.6.29.3-android-debug.apk.sha256)
+          cat release-out/AgentChat-2.6.29.3-android-debug.apk.sha256
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AgentChat-2.6.29.2-android-debug-apk
+          name: AgentChat-2.6.29.3-android-debug-apk
           path: release-out/*
           retention-days: 90
 
@@ -110,5 +113,5 @@ jobs:
           name: AgentChat ${{ github.ref_name }}
           body_path: release-out/RELEASE_NOTES.md
           files: |
-            release-out/AgentChat-2.6.29.2-android-debug.apk
-            release-out/AgentChat-2.6.29.2-android-debug.apk.sha256
+            release-out/AgentChat-2.6.29.3-android-debug.apk
+            release-out/AgentChat-2.6.29.3-android-debug.apk.sha256

@@ -4,6 +4,17 @@
 
 > 说明：本仓库同步发布 Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建 Android APK）。
 
+## 2.6.29.3（2026-12-17 手机内置扫码配对 + 修复微信输入法语音中断与长按删除）
+
+- **手机独立 App 内置「📷 扫码配对」与相册识码（零 Google Play 依赖）**：
+  - 在配对界面与已登录侧栏顶部新增 **「📷 扫码配对 / 📷 扫码」** 按钮，内置后置摄像头实时取景扫码（优先调用硬件 `BarcodeDetector` 并内置离线 `jsQR` 兜底，无 GMS 的国产安卓手机亦可离线秒扫），同时支持 **「🖼️ 从相册/截图识别」** 兜底；扫码识别后自动载入电脑入口并直接进入确认配对页，不再需要手动复制粘贴长链接。
+  - Android 打包清单新增相机权限声明（`android.permission.CAMERA`）。
+- **彻底修复微信输入法（WeType）语音输入中断与长按删除不能连续删除**：
+  - 改为严格差异化更新 DOM（仅当消息列表、成员列表、进度或权限状态真正变化时才更新），取消轮询/SSE 刷新期间对 `#entry.readOnly`、`#composer` 与 `#mention-select` 的无条件覆写，杜绝安卓 WebView 反复触发 `InputMethodManager.restartInput()` 导致语音听写断线；
+  - 语音/拼音组合输入期间（`compositionstart` ~ `compositionend`）冻结非紧急输入栏 DOM 改动，并将草稿持久化改为 `650ms` 防抖异步落盘（避免在每次删除/听写回调里同步阻塞 `localStorage` 导致长按退格无法连续删除）；
+  - 稳定 `visualViewport` 布局更新（忽略 `<6px` 的输入法语音栏微幅抖动并移除 `visualViewport.scroll` 高频重排）。
+- **弱网/5G 超时体验优化**：将手机端默认请求超时由 `10s` 放宽至 `25s`，并将超时错误替换为清晰中文提示。
+
 ## 2.6.29.2（2026-12-17 Android 真机配对输入框时序修复）
 
 - **修复 Android 独立 App 配对界面缺少输入框与按钮**：修复 `mobile-app/www/native-bridge.js` 等待原生安全存储异步回调后再监听 `DOMContentLoaded` 导致的真机竞态漏挂载问题，现在无论 `Capacitor Preferences` 耗时多久均立即显示「粘贴电脑端配对链接（HTTPS）」输入框与「载入电脑入口并开始配对」按钮，并支持从整段粘贴文本中自动提取 `https://...` 链接。
