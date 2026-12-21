@@ -60,9 +60,8 @@ xml = xml.replace(/<application\b[^>]*>/, tag => {
 });
 fs.writeFileSync(mf, xml, "utf8");
 
-// Android 12+ OEM device transfers may ignore allowBackup. Exclude both storage areas.
-const excludes = ["root", "file", "database", "sharedpref", "external",
-  "device_root", "device_file", "device_database", "device_sharedpref"]
+// Android 12+ OEM device transfers may ignore allowBackup. Exclude all valid backup domains.
+const excludes = ["root", "file", "database", "sharedpref", "external"]
   .map(domain => '    <exclude domain="' + domain + '" path="."/>').join("\n");
 fs.mkdirSync(path.dirname(fpXml), { recursive: true });
 fs.writeFileSync(path.join(path.dirname(fpXml), "agentchat_backup_rules.xml"), [
