@@ -20,12 +20,14 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
-import java.util.Iterator;
+import java.net.InetAddress;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Locale;
 
 @CapacitorPlugin(name = "AgentChatUpdater")
 public class AgentChatUpdaterPlugin extends Plugin {
 
+    private static final AtomicBoolean DOWNLOADING = new AtomicBoolean(false);
     private static final long MAX_APK_BYTES = 80L * 1024L * 1024L;
 
     @PluginMethod
@@ -49,25 +51,24 @@ public class AgentChatUpdaterPlugin extends Plugin {
     public void downloadAndInstall(PluginCall call) {
         final String urlStr = call.getString("url", "").trim();
         final String expectedSha = call.getString("expectedSha256", "").trim().toLowerCase(Locale.ROOT);
-        final String rawName = call.getString("fileName", "AgentChat-update.apk").trim();
-        final JSObject headersObj = call.getObject("headers", new JSObject());
-
-        if (!urlStr.startsWith("https://")) {
-            call.reject("仅允许通过 HTTPS 下载更新包");
-            return;
-        }
         if (!expectedSha.matches("^[0-9a-f]{64}$")) {
             call.reject("缺少有效的 SHA-256 校验指纹，已拒绝安装");
             return;
         }
 
-        final String safeName = rawName.replaceAll("[^A-Za-z0-9._-]", "_");
-        final String finalName = safeName.endsWith(".apk") ? safeName : (safeName + ".apk");
+        final String finalName = expectedSha + ".apk";
+        if (!DOWNLOADING.compareAndSet(false, true)) {
+            call.reject("更新任务已在进行中");
+            return;
+        }
 
         new Thread(() -> {
             HttpURLConnection conn = null;
             File tmpFile = null;
             try {
+                AgentChatPairing device = AgentChatVaultPlugin.read(getContext());
+                URL url = device.apkUrl(urlStr);
+                AgentChatPairing.requirePrivate(InetAddress.getAllByName(url.getHost()));
                 File dir = new File(getContext().getCacheDir(), "updates");
                 if (!dir.exists() && !dir.mkdirs()) {
                     call.reject("无法创建应用内更新缓存目录");
@@ -81,20 +82,8 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     tmpFile = new File(dir, finalName + ".tmp");
                     if (tmpFile.exists()) tmpFile.delete();
 
-                    URL url = new URL(urlStr);
                     conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(25000);
-                    conn.setReadTimeout(90000);
-                    conn.setInstanceFollowRedirects(true);
-                    Iterator<String> keys = headersObj.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        String v = headersObj.getString(k);
-                        if (v != null && !v.isEmpty()) {
-                            conn.setRequestProperty(k, v);
-                        }
-                    }
+                    device.prepareDownload(conn);
 
                     int status = conn.getResponseCode();
                     if (status != 200) {
@@ -102,7 +91,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
                         return;
                     }
 
-                    long total = conn.getContentLengthLong();
+                    long total = conn.getContentLength();
                     if (total > MAX_APK_BYTES) {
                         call.reject("更新包体积超出安全上限");
                         return;
@@ -161,6 +150,12 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     emitProgress(targetFile.length(), targetFile.length());
                 }
 
+                AgentChatPairing current = AgentChatVaultPlugin.read(getContext());
+                if (!current.origin.equals(device.origin) || !current.token.equals(device.token)) {
+                    call.reject("配对已变化，已终止安装");
+                    return;
+                }
+
                 // Android 8+ 需检查「允许安装未知应用」权限
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                         && !getContext().getPackageManager().canRequestPackageInstalls()) {
@@ -194,10 +189,14 @@ public class AgentChatUpdaterPlugin extends Plugin {
                 ret.put("launched", true);
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("更新失败: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                call.reject("请核对私网连接、配对状态与更新地址后重试");
             } finally {
-                if (conn != null) conn.disconnect();
-                if (tmpFile != null && tmpFile.exists()) tmpFile.delete();
+                try {
+                    if (conn != null) conn.disconnect();
+                    if (tmpFile != null && tmpFile.exists()) tmpFile.delete();
+                } finally {
+                    DOWNLOADING.set(false);
+                }
             }
         }).start();
     }

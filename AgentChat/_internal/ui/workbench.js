@@ -31,6 +31,9 @@ const wbBtn = (name, action, data = '', extra = '') =>
   `<button type="button" data-action="${esc(action)}" data-key="${esc(data)}" data-extra="${esc(extra)}">${esc(name)}</button>`;
 
 $('#wb-close').onclick = () => wb.close();
+let wbBackDown = false;
+wb.addEventListener('pointerdown', (e) => { wbBackDown = (e.target === wb); });
+wb.addEventListener('click', (e) => { if (wbBackDown && e.target === wb) wb.close(); wbBackDown = false; });
 wb.addEventListener('close', () => {
   // A queued close can arrive after showModal() opened a new detail request.
   if (wb.open) return;
@@ -76,7 +79,11 @@ function openInbox() {
 }
 window.updateInbox = () => {
   const items = state.inbox || [];
-  $('#inboxCount').textContent = items.length;
+  const el = $('#inboxCount');
+  if (el) {
+    el.textContent = items.length;
+    el.dataset.nonzero = items.length > 0 ? '1' : '0';
+  }
   if (wb.open && wbState.view === 'inbox' && wbState.inboxSignature !== JSON.stringify(items)) openInbox();
 };
 
@@ -315,8 +322,8 @@ async function openArtifacts(rid = currentRoom) {
         return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 0;border-top:1px dashed var(--line)">` +
           `<span style="flex:1;min-width:180px;word-break:break-all">📄 <strong>${esc(rf.path)}</strong>` +
           `<span class="wb-meta">${rf.size ? ' · ' + esc(fmtSize(rf.size)) : ''}${rf.sha256 ? ' · ' + esc(rf.sha256.slice(0, 8)) : ''}${rf.registered ? ' · ✓已登记' : ''}</span></span>` +
-          `<button type="button" onclick="openLocalFile(${jsFull}, false)">打开</button>` +
-          `<button type="button" onclick="openLocalFile(${jsFull}, true)">定位文件夹</button>` +
+          `<button type="button" data-ac-click="openLocalFile" data-ac-click-0="${jsFull}">打开</button>` +
+          `<button type="button" data-ac-click="revealLocalFile" data-ac-click-0="${jsFull}">定位文件夹</button>` +
           (!rf.registered ? `<button type="button" data-rfile="${ri}:${fi}">核对并登记</button>` : '') +
           `</div>`;
       }
@@ -696,18 +703,34 @@ function updateFollow(){
   wbHistoryButton.hidden=!(history || follow.held);
   wbHistoryButton.textContent='↓ 滚动到最新'+(count?' · '+count+' 条新消息':'');
   const badge=$('#roomResults');
-  badge.textContent='成果 '+(roomOf()?.statusInfo?.artifacts||0);
+  const artN = roomOf()?.statusInfo?.artifacts||0;
+  const artSig = String(artN);
+  if (badge && badge.dataset.sig !== artSig) {
+    badge.dataset.sig = artSig;
+    badge.innerHTML = `${typeof ico==='function'?ico('award'):''}<span class="lbl">成果</span><span class="hbadge${artN?' on':''}">${artN}</span>`;
+    badge.setAttribute('aria-label', '本空间成果 ' + artN);
+  }
   const opt=taskOptions.get(currentRoom);
   const effLbl={minimal:'极简',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最高',default:'默认'};
-  if(opt && Object.keys(opt).length){
-    const parts=[];
-    if(opt.effort)parts.push(effLbl[opt.effort]||opt.effort);
-    if(opt.contextWindow)parts.push('窗口'+opt.contextWindow);
-    else if(opt.context)parts.push(Math.round(opt.context/1000)+'k');
-    if(opt.model && !parts.length)parts.push(opt.model);
-    $('#onceOptions').textContent='🎛 '+(parts.length?parts.join(' · '):'已设置');
-  }else{
-    $('#onceOptions').textContent='🎛 强度与上下文';
+  const onceEl = $('#onceOptions');
+  if (onceEl) {
+    if(opt && Object.keys(opt).length){
+      const parts=[];
+      if(opt.effort)parts.push(effLbl[opt.effort]||opt.effort);
+      if(opt.contextWindow)parts.push('窗口'+opt.contextWindow);
+      else if(opt.context)parts.push(Math.round(opt.context/1000)+'k');
+      if(opt.model && !parts.length)parts.push(opt.model);
+      const lbl = parts.length?parts.join(' · '):'已设置';
+      if (onceEl.dataset.sig !== 'on:' + lbl) {
+        onceEl.dataset.sig = 'on:' + lbl;
+        onceEl.innerHTML = `${typeof ico==='function'?ico('sliders'):''}<span>${esc(lbl)}</span>`;
+        onceEl.classList.add('toggled');
+      }
+    }else if (onceEl.dataset.sig !== 'off') {
+      onceEl.dataset.sig = 'off';
+      onceEl.innerHTML = `${typeof ico==='function'?ico('sliders'):''}<span>强度与上下文</span>`;
+      onceEl.classList.remove('toggled');
+    }
   }
 }
 feedNode.addEventListener('scroll',watchScroll,{passive:true});
@@ -843,7 +866,7 @@ function runInfo(job){
   const budgetTxt = r.inputBudget || ((p.context || 32000) + ' 字');
   const winTxt = (r.modelWindow || p.contextWindow || '客户端默认') + (r.windowStatus ? '（' + r.windowStatus + '）' : '');
   return '<section class="runSummary"><strong>'+esc(job.routing||r.failure||'任务记录')+'</strong>'+
-   (job.status==='pending'?' <button id="editRun" onclick="selectSettings(wbState.job.jobId,wbState.job)">本单设置</button>':'')+
+   (job.status==='pending'?' <button id="editRun" data-ac-click="selectWorkbenchJobSettings">本单设置</button>':'')+
    '<details open><summary>历史范围、输入预算、模型窗口与实传参数</summary>'+
    '<p>用户偏好　'+esc(setting)+'</p>'+
    '<p>历史范围　'+esc(histRange)+'</p>'+

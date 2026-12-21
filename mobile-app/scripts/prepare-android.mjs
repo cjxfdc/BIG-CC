@@ -1,14 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const VERSION_CODE = 2062904;
-const VERSION_NAME = "2.6.29.4";
+const VERSION_CODE = 2063001;
+const VERSION_NAME = "2.6.30.1";
 
-// 1. Copy native AgentChatUpdaterPlugin & MainActivity
+if (process.argv.includes("--if-present") && !fs.existsSync("android")) process.exit(0);
+
+// AndroidKeyStore AES keys require Android 6 or newer. Preserve a higher project minimum.
+const vars = path.resolve("android/variables.gradle");
+const settings = fs.readFileSync(vars, "utf8");
+const minSdk = /minSdkVersion\s*=\s*(\d+)/;
+if (!minSdk.test(settings)) throw new Error("Cannot determine minSdkVersion");
+fs.writeFileSync(vars, settings.replace(minSdk, (_, n) => "minSdkVersion = " + Math.max(23, Number(n))), "utf8");
+
 const pkgDir = path.resolve("android/app/src/main/java/com/cc/agentchat/mobile");
 fs.mkdirSync(pkgDir, { recursive: true });
-fs.copyFileSync(path.resolve("android-extras/AgentChatUpdaterPlugin.java"), path.join(pkgDir, "AgentChatUpdaterPlugin.java"));
-fs.copyFileSync(path.resolve("android-extras/MainActivity.java"), path.join(pkgDir, "MainActivity.java"));
+for (const name of ["AgentChatPairing", "AgentChatVaultPlugin", "AgentChatUpdaterPlugin", "MainActivity"]) {
+  fs.copyFileSync(path.resolve("android-extras", name + ".java"), path.join(pkgDir, name + ".java"));
+}
 
 // 2. Ensure FileProvider exposes cacheDir/updates/ for in-app APK installation
 const fpXml = path.resolve("android/app/src/main/res/xml/file_paths.xml");
@@ -35,15 +44,34 @@ if (!xml.includes("android.permission.REQUEST_INSTALL_PACKAGES")) {
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application'
   );
 }
-if (!xml.includes("usesCleartextTraffic")) {
-  xml = xml.replace("<application", '<application android:usesCleartextTraffic="false"');
-}
-if (xml.includes("android:allowBackup=")) {
-  xml = xml.replace(/android:allowBackup="[^"]*"/, 'android:allowBackup="false"');
-} else {
-  xml = xml.replace("<application", '<application android:allowBackup="false"');
-}
+if (!/<application\b/.test(xml)) throw new Error("Missing Android application manifest");
+xml = xml.replace(/<application\b[^>]*>/, tag => {
+  for (const [key, value] of Object.entries({
+    usesCleartextTraffic: "false",
+    allowBackup: "false",
+    fullBackupContent: "false",
+    dataExtractionRules: "@xml/agentchat_backup_rules",
+  })) {
+    const attr = new RegExp('android:' + key + '\\s*=\\s*(?:"[^"]*"|\\x27[^\\x27]*\\x27)');
+    const setting = 'android:' + key + '="' + value + '"';
+    tag = attr.test(tag) ? tag.replace(attr, setting) : tag.replace("<application", "<application " + setting);
+  }
+  return tag;
+});
 fs.writeFileSync(mf, xml, "utf8");
+
+// Android 12+ OEM device transfers may ignore allowBackup. Exclude both storage areas.
+const excludes = ["root", "file", "database", "sharedpref", "external",
+  "device_root", "device_file", "device_database", "device_sharedpref"]
+  .map(domain => '    <exclude domain="' + domain + '" path="."/>').join("\n");
+fs.mkdirSync(path.dirname(fpXml), { recursive: true });
+fs.writeFileSync(path.join(path.dirname(fpXml), "agentchat_backup_rules.xml"), [
+  '<?xml version="1.0" encoding="utf-8"?>',
+  "<data-extraction-rules>",
+  "  <cloud-backup>", excludes, "  </cloud-backup>",
+  "  <device-transfer>", excludes, "  </device-transfer>",
+  "</data-extraction-rules>", "",
+].join("\n"), "utf8");
 
 // 4. Set version + optional persistent keystore signing (for seamless in-app overwrite updates)
 const bg = path.resolve("android/app/build.gradle");
@@ -52,13 +80,13 @@ gr = gr.replace(/versionCode\s+\d+/, `versionCode ${VERSION_CODE}`);
 gr = gr.replace(/versionName\s+"[^"]+"/, `versionName "${VERSION_NAME}"`);
 
 const ksB64 = (process.env.ANDROID_KEYSTORE_BASE64 || "").trim();
-if (ksB64) {
+if (ksB64 && !gr.includes("signingConfigs {")) {
   const ksPath = path.resolve("android/app/agentchat-signing.jks");
   fs.writeFileSync(ksPath, Buffer.from(ksB64, "base64"));
   const ksPass = (process.env.ANDROID_KEYSTORE_PASS || "").replace(/"/g, '\\"');
   const keyAlias = (process.env.ANDROID_KEY_ALIAS || "agentchat").replace(/"/g, '\\"');
   const keyPass = (process.env.ANDROID_KEY_PASS || ksPass).replace(/"/g, '\\"');
-  const signingBlock = [
+  const signingConfigs = [
     "signingConfigs {",
     "        persistent {",
     '            storeFile file("agentchat-signing.jks")',
@@ -67,13 +95,24 @@ if (ksB64) {
     `            keyPassword "${keyPass}"`,
     "        }",
     "    }",
-    "    buildTypes {",
-    "        debug {",
-    "            signingConfig signingConfigs.persistent",
-    "        }",
   ].join("\n");
-  gr = gr.replace(/buildTypes\s*\{/, signingBlock);
-  console.log("Configured persistent Android signing keystore from GitHub Secrets.");
+  if (/release\s*\{/.test(gr)) {
+    gr = gr.replace(/buildTypes\s*\{/, `${signingConfigs}\n    buildTypes {\n        debug {\n            signingConfig signingConfigs.persistent\n        }`);
+    gr = gr.replace(/release\s*\{/, "release {\n            signingConfig signingConfigs.persistent");
+  } else {
+    gr = gr.replace(/buildTypes\s*\{/, [
+      signingConfigs,
+      "    buildTypes {",
+      "        debug {",
+      "            signingConfig signingConfigs.persistent",
+      "        }",
+      "        release {",
+      "            minifyEnabled false",
+      "            signingConfig signingConfigs.persistent",
+      "        }",
+    ].join("\n"));
+  }
+  console.log("Configured persistent Android signing keystore (release + debug) from GitHub Secrets.");
 } else {
   console.log("ANDROID_KEYSTORE_BASE64 not set; using ephemeral debug keystore.");
 }

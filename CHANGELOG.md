@@ -4,6 +4,20 @@
 
 > 说明：本仓库同步发布 Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建 Android APK）。
 
+## 2.6.30.1（2026-12-21 全栈安全加固、外观交互重构、增量性能优化与 Android Release 签名）
+
+- **外观与交互全面升级（v15 统一设计体系）**：
+  - 统一主界面、跨空间工作台（Workbench）、协作栏、远程手机控制弹窗与手机端视觉令牌；成员栏改为单行紧凑胶囊并保护任务抽屉展开时的空间主标题；全界面单色 SVG 图标；新增 `Ctrl+P` Spotlight 快捷命令面板、`Alt+↑/↓` 极速切群、Markdown 表格排版与代码块一键复制。
+  - 修复前端首屏 CSS 加载顺序、补齐内联 SVG favicon 实现零 404/零控制台错误，新增无会话直接打开浏览器时的中文引导空态卡片，并升级 SSE 解析器兼容多行标准帧。
+- **桌面端与移动端深度安全加固**：
+  - **严格文件边界与防 RCE**：附件与 `open-file` 强制空间授权根目录校验，封禁 UNC/网络盘/跨空间访问；禁止 `.svg`/`.html` 内联渲染并强制 `CSP: sandbox` + `nosniff`；可执行脚本仅允许资源管理器定位。
+  - **全接口会话强制鉴权与严格 CSP**：移除本机非浏览器绕过豁免，`/api/human/*` 与 `/api/stream` 全面要求 `X-AgentChat-Token`；采用一次性 `#launch=` 兑换会话；全 UI 零内联 `onclick`，开启 `script-src 'self'; script-src-attr 'none'` 严格 CSP，语义化重构 `actions.js`。
+  - **凭据加密与更新根公钥**：空间凭据改用 SHA-256 存库 + Windows DPAPI 保险箱，新创建/禁用旧全局令牌不再留明文；注入离线生成的 Ed25519 生产更新根公钥（`PRODUCTION_ROOT`）。
+  - **Android 原生安全保险箱与 Release 签名 APK**：新增 `AgentChatVaultPlugin`（AndroidKeyStore AES-256-GCM + AAD，禁止 Android 降级明文 `Preferences`）与 `AgentChatPairing`；APK 更新器严格钉死已配对私网域名并禁用重定向；关闭 Android 12+ 云备份与换机迁移；GitHub Actions 切换至持久密钥签名的 **Release APK**（支持无卸载覆盖升级）。
+- **稳定性与性能跃升**：
+  - SQLite 升级为每线程独立连接 + `WAL` + `busy_timeout=5000` + `foreign_keys=ON` + `BEGIN IMMEDIATE` 显式写事务；全量清除 74 处静默吞异常改为脱敏轮转结构化日志；修复 `delete_room()` 外键删除顺序并彻底清理 30+ 关联子表，杜绝孤儿记录。
+  - 桌面端拆分 `bootstrap` + `delta` 增量快照，新增基于 `write_rev` 与运行态签名的**零 SQL 空闲快路径**；SSE 直接推送消息并跳过普通消息的多余 80ms 轮询；手机端大文件下载改为按变更版本/1 MiB 复核授权，大幅降低全局锁争抢。
+
 ## 2.6.29.4（2026-12-17 手机 App 内置一键更新 + 桌面代理校验分发 + 微信输入法底层加固）
 
 - **手机 App 内置「🔄 更新」与一键下载安装**：

@@ -10,6 +10,7 @@
   "android": {
     "allowMixedContent": false,
     "captureInput": false,
+    "loggingBehavior": "none",
     "webContentsDebuggingEnabled": false
   },
   "ios": {

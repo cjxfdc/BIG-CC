@@ -259,13 +259,13 @@ function renderCollaboration() {
   if (discussing) {
     container.innerHTML = '<strong>讨论中</strong><span>（' + (lead ? '默认由牵头 ' + esc(lead.name) + ' 回应，@成员 可邀对方加入讨论；仅提意见不改文件' : '请先选择一名牵头') + '）</span>' +
       (underway ? '<span class="collaboration-attention">群聊 #' + collab.delivery.sourceSeq + ' · 等待牵头处理</span>' : '') +
-      '<button type="button" class="primary" onclick="exitDiscussionAndStart(true)" title="立即解除讨论锁定并让牵头按已定口径 @同事 开干出成果">🚀 结束讨论 · 直接开干</button>' +
-      '<button type="button" onclick="requestCollaborationPlan()" ' + (lead ? '' : 'disabled') + '>📋 请牵头拟分工</button>' +
-      '<button type="button" onclick="openCollaborationEditor()">' + (collab.draft?.tasks ? '查看派单草稿' : '手动编辑草稿') + '</button>' +
-      '<button type="button" onclick="openWizardForCurrent(3)">更换牵头／配置成员</button>' +
+      '<button type="button" class="primary" data-ac-click="exitDiscussionAndStart" title="立即解除讨论锁定并让牵头按已定口径 @同事 开干出成果">🚀 结束讨论 · 直接开干</button>' +
+      '<button type="button" data-ac-click="requestCollaborationPlan" ' + (lead ? '' : 'disabled') + '>📋 请牵头拟分工</button>' +
+      '<button type="button" data-ac-click="openCollaborationEditor">' + (collab.draft?.tasks ? '查看派单草稿' : '手动编辑草稿') + '</button>' +
+      '<button type="button" data-ac-click="openWizardForCurrentMembers">更换牵头／配置成员</button>' +
       (lead && lead.listenMode !== 'window_push' && statuses.find(([m]) => m.id === lead.id)?.[1] !== 'ready'
-        ? '<button type="button" onclick="connectDiscussionLead()">接入牵头</button>' : '') +
-      (launchIssue ? '<button type="button" onclick="retryCollaborationWake()">重试失败成员</button>' : '') +
+        ? '<button type="button" data-ac-click="connectDiscussionLead">接入牵头</button>' : '') +
+      (launchIssue ? '<button type="button" data-ac-click="retryCollaborationWake">重试失败成员</button>' : '') +
       '<div class="collaboration-members">' + statuses.map(([m, status]) =>
         '<span class="collaboration-member">' + esc(m.name) + ' · ' + stages[status] + '</span>').join('') + '</div>' +
       (collab.planError || collab.rosterChanged ? '<span class="collaboration-note">' +
@@ -273,13 +273,13 @@ function renderCollaboration() {
   } else if (isFree) {
     container.innerHTML = '<strong>自由执行中</strong><span>' +
       (lead ? '牵头 · ' + esc(lead.name) + ' · 各成员可正常 @ 接单协同' : '各成员可正常 @ 接单协同') +
-      '</span><button type="button" onclick="reenterDiscussion()" title="切回讨论锁定阶段，由牵头收口新一轮目标、口径或分工">💬 重新进入讨论</button>' +
-      (assignments.length ? '<button type="button" onclick="showCollaborationAssignments()">查看分工与讨论来源</button>' : '');
+      '</span><button type="button" data-ac-click="reenterDiscussion" title="切回讨论锁定阶段，由牵头收口新一轮目标、口径或分工">💬 重新进入讨论</button>' +
+      (assignments.length ? '<button type="button" data-ac-click="showCollaborationAssignments">查看分工与讨论来源</button>' : '');
   } else {
     container.innerHTML = '<strong>已确认分工</strong><span>' + assignments.length + ' 项' +
       (waiting.length ? ' · ' + waiting.length + (waiting.some(x => x.pendingQuestions?.length) ? ' 项等待正文或拍板' : ' 项等待前置正文') : '') +
-      '</span><button type="button" onclick="showCollaborationAssignments()">查看分工与讨论来源</button>' +
-      '<button type="button" onclick="reenterDiscussion()" title="切回讨论锁定阶段，由牵头收口新一轮目标、口径或分工">💬 重新进入讨论</button>';
+      '</span><button type="button" data-ac-click="showCollaborationAssignments">查看分工与讨论来源</button>' +
+      '<button type="button" data-ac-click="reenterDiscussion" title="切回讨论锁定阶段，由牵头收口新一轮目标、口径或分工">💬 重新进入讨论</button>';
     const next = waiting.find(item => item.pendingQuestions?.length || item.pendingInputs?.length);
     if (next) {
       const summary = document.createElement('div');

@@ -6,7 +6,7 @@
   dlg.setAttribute("aria-label", "远程手机控制与独立 App 接入");
   dlg.innerHTML = `
     <div class="acm-head">
-      <h2>📱 远程手机控制（独立监听 · 进程内逻辑隔离）</h2>
+      <h2>远程手机控制（独立监听 · 进程内逻辑隔离）</h2>
       <button type="button" class="ghost" id="mobile-close">关闭</button>
     </div>
     <p class="acm-meta" id="mobile-admin-state">正在读取手机网关状态…</p>
@@ -68,6 +68,9 @@
     <div id="mobile-admin-feedback" class="acm-feedback" role="status"></div>
   `;
   document.body.append(dlg);
+  let mBackDown = false;
+  dlg.addEventListener("pointerdown", (e) => { mBackDown = (e.target === dlg); });
+  dlg.addEventListener("click", (e) => { if (mBackDown && e.target === dlg) dlg.close(); mBackDown = false; });
 
   const $m = (id) => dlg.querySelector("#" + id);
   const PERMS = [

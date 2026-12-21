@@ -11,69 +11,93 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.29.4";
+  const FALLBACK_APP_VERSION = "2.6.30.0";
+  const cap = window.Capacitor;
+  const CapUpdater = cap?.Plugins?.AgentChatUpdater;
+  const vault = cap?.Plugins?.AgentChatVault;
+  const iosPrefs = cap?.getPlatform?.() === "ios" && cap?.Plugins?.Preferences;
+  const IS_CAP_NATIVE = Boolean(cap?.isNativePlatform?.());
 
-  const CapPrefs = window.Capacitor?.Plugins?.Preferences || null;
-  const CapUpdater = window.Capacitor?.Plugins?.AgentChatUpdater || null;
-  const IS_CAP_NATIVE = Boolean(window.Capacitor?.isNativePlatform?.());
-
-  // 审计 §五.3：原生容器下清除旧版明文 localStorage 凭据，禁止无安全存储时静默回退到明文 localStorage
+  // Web storage must never override a failed vault read or supply a different destination.
   if (IS_CAP_NATIVE) {
-    try {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(PAIR_KEY);
-    } catch (_) {}
+    for (const key of [TOKEN_KEY, PAIR_KEY, ORIGIN_KEY]) {
+      try { localStorage.removeItem(key); } catch (_) {}
+    }
   }
 
-  async function storeGet(key) {
-    if (CapPrefs) {
-      const r = await CapPrefs.get({ key });
-      return r?.value || "";
-    }
-    if (IS_CAP_NATIVE && (key === TOKEN_KEY || key === PAIR_KEY)) {
-      throw new Error("原生安全存储插件未就绪，已拒绝明文回退");
-    }
-    return localStorage.getItem(key) || "";
-  }
-
-  async function storeSet(key, value) {
-    if (CapPrefs) {
-      if (value) await CapPrefs.set({ key, value: String(value) });
-      else await CapPrefs.remove({ key });
-      return;
-    }
-    if (IS_CAP_NATIVE && (key === TOKEN_KEY || key === PAIR_KEY)) {
-      throw new Error("原生安全存储插件未就绪，已拒绝明文保存凭据");
-    }
-    if (value) localStorage.setItem(key, String(value));
-    else localStorage.removeItem(key);
-  }
-
-  let cachedOrigin = localStorage.getItem(ORIGIN_KEY) || "";
+  let cachedOrigin = "";
   let cachedToken = "";
   let cachedPairSecret = "";
+  let switching = false;
 
   function normalizeOrigin(raw) {
     const u = new URL(String(raw || "").trim());
-    if (u.protocol !== "https:") throw new Error("仅允许连接 HTTPS 私网入口");
+    if (u.protocol !== "https:" || u.username || u.password) throw new Error("仅允许连接 HTTPS 私网入口");
     return u.origin;
+  }
+
+  function requireVault() {
+    if (!vault || !IS_CAP_NATIVE) throw new Error("设备安全存储未就绪，已停止配对。请检查应用版本。");
+    return vault;
+  }
+
+  async function loadPairing() {
+    // Keep the existing iOS bridge isolated. Android has no Preferences fallback.
+    if (iosPrefs) {
+      const get = async key => (await iosPrefs.get({ key })).value || "";
+      return { origin: await get(ORIGIN_KEY), token: await get(TOKEN_KEY), pairSecret: await get(PAIR_KEY) };
+    }
+    return requireVault().loadPairing();
+  }
+
+  async function savePairing(token, pairSecret) {
+    await readyPromise;
+    if (switching || !cachedOrigin) throw new Error("请重新扫码配对。");
+    if (iosPrefs) {
+      await iosPrefs.remove({ key: TOKEN_KEY });
+      await iosPrefs.remove({ key: PAIR_KEY });
+      if (token) await iosPrefs.set({ key: TOKEN_KEY, value: token });
+      if (pairSecret) await iosPrefs.set({ key: PAIR_KEY, value: pairSecret });
+    } else {
+      await requireVault().savePairing({ origin: cachedOrigin, token, pairSecret });
+    }
+    if (switching) throw new Error("电脑入口已切换，请重新配对。");
+    cachedToken = token;
+    cachedPairSecret = pairSecret;
+  }
+
+  async function beginPairing(link, reload) {
+    if (switching) throw new Error("正在切换电脑入口，请稍候。");
+    const u = new URL(link);
+    const origin = normalizeOrigin(link);
+    const pair = new URLSearchParams(u.hash.slice(1)).get("pair");
+    switching = true;
+    cachedToken = cachedPairSecret = cachedOrigin = "";
+    try {
+      if (iosPrefs) {
+        await iosPrefs.remove({ key: TOKEN_KEY });
+        await iosPrefs.remove({ key: PAIR_KEY });
+        await iosPrefs.set({ key: ORIGIN_KEY, value: origin });
+      } else {
+        await requireVault().beginPairing({ origin });
+      }
+      history.replaceState(null, "", location.pathname + (pair ? "#pair=" + encodeURIComponent(pair) : ""));
+      if (reload) {
+        location.reload();
+      } else {
+        cachedOrigin = origin;
+        switching = false;
+      }
+    } catch (err) {
+      switching = false;
+      throw err;
+    }
   }
 
   async function applyPairUrl(rawInput) {
     const raw = String(rawInput || "").trim();
     const matched = raw.match(/https:\/\/[^\s]+/i);
-    const val = matched ? matched[0] : raw;
-    const u = new URL(val);
-    const orig = normalizeOrigin(u.origin);
-    cachedOrigin = orig;
-    await storeSet(ORIGIN_KEY, orig);
-    localStorage.setItem(ORIGIN_KEY, orig);
-    if (u.hash) {
-      location.hash = u.hash;
-    } else {
-      history.replaceState(null, "", location.pathname);
-    }
-    location.reload();
+    await beginPairing(matched ? matched[0] : raw, true);
   }
 
   async function decodeImageDataQr(imgData) {
@@ -264,12 +288,12 @@
   }
 
   async function fetchUpdateInfo(force = false) {
-    const base = (cachedOrigin || localStorage.getItem(ORIGIN_KEY) || "");
-    if (!base) throw new Error("尚未连接电脑端，请先扫码配对后再在应用内检查更新");
+    const base = cachedOrigin;
+    if (!base || !cachedToken) throw new Error("尚未连接电脑端，请先扫码配对后再在应用内检查更新");
     const curVer = await getCurrentAppVersion();
     const headers = await window.AgentChatNative.getHeaders();
     const q = `currentVersion=${encodeURIComponent(curVer)}${force ? "&force=1" : ""}`;
-    const res = await fetch(`${base}/api/mobile/v1/app-update/check?${q}`, { cache: "no-store", headers });
+    const res = await fetch(`${base}/api/mobile/v1/app-update/check?${q}`, { cache: "no-store", redirect: "error", headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 404) {
@@ -382,8 +406,7 @@
     installBtn.onclick = async () => {
       if (!latestInfo || downloading) return;
       if (!CapUpdater?.downloadAndInstall) {
-        statusEl.textContent = "当前运行在浏览器模式，请通过链接下载 APK：";
-        if (latestInfo.releaseUrl) window.open(latestInfo.releaseUrl, "_blank", "noopener");
+        statusEl.textContent = "当前设备无法使用 Android 原生更新器，已停止下载。";
         return;
       }
       downloading = true;
@@ -404,13 +427,12 @@
             }
           });
         }
-        const headers = await window.AgentChatNative.getHeaders();
-        const url = window.AgentChatNative.getApiBase() + (latestInfo.downloadPath || "/app-update/apk");
+        if (latestInfo.downloadPath && latestInfo.downloadPath !== "/app-update/apk") {
+          throw new Error("电脑端返回的安装包路径无效。");
+        }
         const res = await CapUpdater.downloadAndInstall({
-          url,
-          headers,
+          url: window.AgentChatNative.getApiBase() + "/app-update/apk",
           expectedSha256: latestInfo.sha256,
-          fileName: latestInfo.assetName,
         });
         progBar.style.width = "100%";
         if (res?.needsInstallPermission) {
@@ -515,27 +537,17 @@
   }
 
   async function initNativeBridge() {
-    try {
-      cachedOrigin = (await storeGet(ORIGIN_KEY)) || cachedOrigin;
-      cachedToken = await storeGet(TOKEN_KEY);
-      cachedPairSecret = await storeGet(PAIR_KEY);
-    } catch (_) {}
-
-    // 若从深度链接/二维码带入完整配对链接，自动解析私网 Origin 与配对码
-    const params = new URLSearchParams(location.search);
-    const pairLink = params.get("pairUrl");
+    const pairLink = new URLSearchParams(location.search).get("pairUrl");
     if (pairLink) {
-      try {
-        const u = new URL(pairLink);
-        if (u.protocol === "https:") {
-          cachedOrigin = u.origin;
-          await storeSet(ORIGIN_KEY, cachedOrigin);
-          localStorage.setItem(ORIGIN_KEY, cachedOrigin);
-          if (u.hash && u.hash.includes("pair=")) {
-            history.replaceState(null, "", location.pathname + u.hash);
-          }
-        }
-      } catch (_) {}
+      history.replaceState(null, "", location.pathname);
+      await beginPairing(pairLink, false);
+    } else {
+      const record = await loadPairing();
+      if (record.origin && !switching) {
+        cachedOrigin = normalizeOrigin(record.origin);
+        cachedPairSecret = record.pairSecret || "";
+        cachedToken = cachedPairSecret ? "" : record.token || "";
+      }
     }
 
     if (document.readyState !== "loading") {
@@ -566,35 +578,28 @@
     openAppUpdateDialog,
     getCurrentAppVersion,
     hasOrigin() {
-      return Boolean(cachedOrigin || localStorage.getItem(ORIGIN_KEY));
+      return Boolean(cachedOrigin);
     },
     getApiBase() {
-      return (cachedOrigin || localStorage.getItem(ORIGIN_KEY) || "") + "/api/mobile/v1";
+      return cachedOrigin + "/api/mobile/v1";
     },
     async getHeaders() {
       await readyPromise;
-      if (!cachedToken) cachedToken = await storeGet(TOKEN_KEY);
-      if (!cachedPairSecret) cachedPairSecret = await storeGet(PAIR_KEY);
+      if (switching || !cachedOrigin) throw new Error("请重新扫码配对。");
       const h = { "X-AgentChat-Native": "1", "X-AgentChat-Mobile": "1" };
-      if (cachedToken) h["Authorization"] = "Bearer " + cachedToken;
+      if (cachedToken) h.Authorization = "Bearer " + cachedToken;
       if (cachedPairSecret) h["X-AgentChat-Pair"] = cachedPairSecret;
       return h;
     },
     async savePairSecret(secret) {
-      cachedPairSecret = String(secret || "");
-      await storeSet(PAIR_KEY, cachedPairSecret);
+      await savePairing("", String(secret || ""));
     },
     async saveToken(token) {
-      cachedToken = String(token || "");
-      cachedPairSecret = "";
-      await storeSet(TOKEN_KEY, cachedToken);
-      await storeSet(PAIR_KEY, "");
+      await savePairing(String(token || ""), "");
     },
     async clearToken() {
-      cachedToken = "";
-      cachedPairSecret = "";
-      await storeSet(TOKEN_KEY, "");
-      await storeSet(PAIR_KEY, "");
+      cachedToken = cachedPairSecret = "";
+      await savePairing("", "");
     },
   };
 })();

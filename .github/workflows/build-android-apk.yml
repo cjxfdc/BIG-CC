@@ -48,23 +48,23 @@ jobs:
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: node scripts/prepare-android.mjs
 
-      - name: Build Android Debug APK (installable on Xiaomi / Android)
+      - name: Build Android Release APK (signed with persistent keystore)
         working-directory: mobile-app/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
       - name: Prepare APK artifact & SHA-256
         run: |
           mkdir -p release-out
-          cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-out/AgentChat-2.6.29.4-android-debug.apk
-          (cd release-out && sha256sum AgentChat-2.6.29.4-android-debug.apk > AgentChat-2.6.29.4-android-debug.apk.sha256)
-          cat release-out/AgentChat-2.6.29.4-android-debug.apk.sha256
+          cp mobile-app/android/app/build/outputs/apk/release/app-release.apk release-out/AgentChat-2.6.30.1-android-release.apk
+          (cd release-out && sha256sum AgentChat-2.6.30.1-android-release.apk > AgentChat-2.6.30.1-android-release.apk.sha256)
+          cat release-out/AgentChat-2.6.30.1-android-release.apk.sha256
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AgentChat-2.6.29.4-android-debug-apk
+          name: AgentChat-2.6.30.1-android-release-apk
           path: release-out/*
           retention-days: 90
 
@@ -96,5 +96,5 @@ jobs:
           name: AgentChat ${{ github.ref_name }}
           body_path: release-out/RELEASE_NOTES.md
           files: |
-            release-out/AgentChat-2.6.29.4-android-debug.apk
-            release-out/AgentChat-2.6.29.4-android-debug.apk.sha256
+            release-out/AgentChat-2.6.30.1-android-release.apk
+            release-out/AgentChat-2.6.30.1-android-release.apk.sha256

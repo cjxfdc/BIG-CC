@@ -1,13 +1,14 @@
 {
   "name": "agentchat-mobile-app",
-  "version": "2.6.29",
+  "version": "2.6.30.1",
   "private": true,
   "description": "AgentChat 手机独立 App（Capacitor 原生壳，支持 Android 直板/折叠屏与 iOS TestFlight）",
   "scripts": {
     "sync:web": "node scripts/sync-web.mjs",
-    "cap:sync": "npm run sync:web && npx cap sync",
-    "android:add": "npx cap add android",
-    "ios:add": "npx cap add ios",
+    "check:web": "node scripts/sync-web.mjs --check",
+    "cap:sync": "npm run sync:web && npx cap sync && node scripts/prepare-android.mjs --if-present",
+    "android:add": "npm run sync:web && npx cap add android && node scripts/prepare-android.mjs",
+    "ios:add": "npm run sync:web && npx cap add ios",
     "android:open": "npx cap open android",
     "ios:open": "npx cap open ios"
   },

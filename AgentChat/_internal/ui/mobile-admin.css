@@ -1,32 +1,92 @@
+/* 远程手机控制弹窗 — 统一 macOS HIG 视觉规范 */
 dialog#mobile-admin {
-  width: min(680px, 94vw); max-height: 88vh; overflow: auto;
-  border: 1px solid var(--line2, #d1d5db); border-radius: 14px;
-  background: var(--panel2, #fff); color: var(--ink, #111);
-  padding: 18px 20px; box-shadow: 0 20px 56px rgba(0,0,0,.35);
+  width: min(700px, 94vw);
+  max-height: 88vh;
+  overflow: auto;
+  border: none;
+  border-radius: 16px;
+  background: var(--panel2, #1c2027);
+  color: var(--ink, #f2f4f8);
+  padding: 20px 24px;
+  box-shadow: var(--shadow-lg, 0 24px 64px rgba(0, 0, 0, .55));
+  overscroll-behavior: contain;
 }
-dialog#mobile-admin::backdrop { background: rgba(15, 23, 42, .45); }
-#mobile-admin .acm-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-#mobile-admin h2 { margin: 0; font-size: 17px; }
-#mobile-admin h3 { margin: 14px 0 8px; font-size: 13.5px; color: var(--ink2); }
+dialog#mobile-admin[open] {
+  animation: macSheet .18s cubic-bezier(.2, .9, .25, 1);
+}
+dialog#mobile-admin::backdrop {
+  background: rgba(6, 9, 14, .54);
+  backdrop-filter: blur(4px);
+}
+html[data-kind=light] dialog#mobile-admin::backdrop,
+html[data-kind=warm] dialog#mobile-admin::backdrop {
+  background: rgba(15, 23, 42, .28);
+}
+#mobile-admin .acm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--hairline, var(--line));
+}
+#mobile-admin h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
+#mobile-admin h3 { margin: 16px 0 8px; font-size: 12.5px; font-weight: 650; color: var(--ink2); }
 #mobile-admin .acm-meta { font-size: 12px; color: var(--ink3); line-height: 1.55; margin: 4px 0 10px; }
-#mobile-admin .acm-box { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; background: var(--panel); }
+#mobile-admin .acm-box {
+  border: none;
+  border-radius: 12px;
+  padding: 13px 15px;
+  margin: 10px 0;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 .5px var(--hairline, var(--line));
+}
 #mobile-admin .acm-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
-#mobile-admin input[type=text], #mobile-admin input[type=number], #mobile-admin input[type=url] {
-  flex: 1; min-width: 180px; padding: 7px 10px; border-radius: 8px;
-  border: 1px solid var(--line2); background: var(--panel2); color: var(--ink); font: inherit; font-size: 13px;
+#mobile-admin input[type=text],
+#mobile-admin input[type=number],
+#mobile-admin input[type=url] {
+  flex: 1;
+  min-width: 180px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: none;
+  background: var(--panel2);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong, var(--line2));
+  font: inherit;
+  font-size: 13px;
+  outline: none;
 }
-#mobile-admin .acm-qr { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
-#mobile-admin .acm-qr img { width: 172px; height: 172px; background: #fff; padding: 8px; border-radius: 10px; border: 1px solid var(--line); }
-#mobile-admin .acm-request {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); margin-bottom: 6px;
+#mobile-admin input:focus {
+  box-shadow: 0 0 0 3px var(--accent-soft), inset 0 0 0 1px var(--accent);
 }
+#mobile-admin .acm-qr { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+#mobile-admin .acm-qr img {
+  width: 172px;
+  height: 172px;
+  background: #fff;
+  padding: 10px;
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .2);
+}
+#mobile-admin .acm-request,
 #mobile-admin .acm-room {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; background: var(--panel2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 10px;
+  margin-bottom: 6px;
+  background: var(--panel2);
+  box-shadow: inset 0 0 0 .5px var(--hairline, var(--line));
 }
+#mobile-admin .acm-request { justify-content: space-between; }
 #mobile-admin .acm-room strong { min-width: 140px; flex: 1 1 160px; font-size: 13px; }
-#mobile-admin .acm-room label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
+#mobile-admin .acm-room label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
 #mobile-admin .acm-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 #mobile-admin .acm-feedback { font-size: 12.5px; color: var(--accent); margin-top: 8px; min-height: 18px; }
-#mobile-admin .acm-audit { font-size: 11.5px; color: var(--ink3); max-height: 160px; overflow: auto; margin: 6px 0 0; padding-left: 16px; }
+#mobile-admin .acm-audit { font-size: 11.5px; color: var(--ink3); max-height: 160px; overflow: auto; margin: 6px 0 0; padding-left: 16px; line-height: 1.6; }

@@ -193,7 +193,7 @@
     try {
       const headers = { ...(extraHeaders || {}) };
       if (NATIVE?.getHeaders) Object.assign(headers, await NATIVE.getHeaders());
-      const opts = { signal: ctrl.signal, cache: "no-store", headers };
+      const opts = { signal: ctrl.signal, cache: "no-store", redirect: "error", headers };
       if (rawBody !== null) {
         opts.method = "POST";
         headers["X-AgentChat-Mobile"] = "1";
@@ -341,7 +341,7 @@
 
   async function fetchAuthedBlobUrl(path, rid = "") {
     const hdrs = NATIVE?.getHeaders ? await NATIVE.getHeaders() : {};
-    const res = await fetch(apiBase() + path, { headers: hdrs, cache: "no-store" });
+    const res = await fetch(apiBase() + path, { headers: hdrs, redirect: "error", cache: "no-store" });
     if (!res.ok) throw new Error("获取文件失败（HTTP " + res.status + "）");
     const blob = await res.blob();
     const u = URL.createObjectURL(blob);
@@ -396,7 +396,7 @@
         try {
           const hdrs = await NATIVE.getHeaders();
           if (st.sseLastId) hdrs["Last-Event-ID"] = String(st.sseLastId);
-          const res = await fetch(url, { headers: hdrs, signal: ctrl.signal, cache: "no-store" });
+          const res = await fetch(url, { headers: hdrs, redirect: "error", signal: ctrl.signal, cache: "no-store" });
           if (res.status === 401) { signedOut("手机授权已失效，请重新配对。", true); return; }
           if (!res.ok || !res.body) throw new Error("SSE stream failed");
           const reader = res.body.getReader();
@@ -466,7 +466,7 @@
     st.keepAlive = null;
     if (wipeStorage) {
       clearAllBackups();
-      if (NATIVE?.clearToken) NATIVE.clearToken();
+      if (NATIVE?.clearToken) NATIVE.clearToken().catch(err => { $("#pair-help").textContent = err.message; });
     }
     $("#messages-list").innerHTML = "";
     $("#artifacts-list").innerHTML = "";
@@ -1792,7 +1792,12 @@
   syncLayout();
   (async () => {
     if (NATIVE?.ready) {
-      try { await NATIVE.ready; } catch (_) {}
+      try {
+        await NATIVE.ready;
+      } catch (err) {
+        signedOut(err.message || "设备无法读取配对记录，请重新扫码。", false);
+        return;
+      }
       // 若 native-bridge 从 pairUrl 深度链接写入了 #pair=...，在此补读
       if (!pairCode) {
         pairCode = new URLSearchParams(location.hash.slice(1)).get("pair");
