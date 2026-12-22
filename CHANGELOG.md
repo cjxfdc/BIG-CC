@@ -1,3 +1,9 @@
+## v2.6.30.5 (2026-12-22)
+
+### Native Mobile External File Opener (WPS / System Apps)
+- **Open artifacts & workspace files in WPS Office / native Android apps**: Added openExternalFile in AgentChatUpdaterPlugin.java + mobileFileUrl / prepareFileDownload in AgentChatPairing.java (using FileProvider cacheDir/shared_docs/ + Intent.ACTION_VIEW chooser with accurate MIME types for .docx, .xlsx, .pptx, .pdf, .md, .txt, images, etc.).
+- **Secure workspace binary download API**: Added GET /api/mobile/v1/spaces/<rid>/workspace-file/download gated by download capability and strict _workspace_file path validation with audit logging.
+- **1-click PC permission toggle**: Added "允许手机用 WPS/外部应用打开原件（全空间下载）" checkbox in desktop mobile-admin.js so users can enable WPS opening across all spaces in one click.
 ## v2.6.30.4 (2026-12-22)
 
 ### Mobile Workspace File Preview & Performance

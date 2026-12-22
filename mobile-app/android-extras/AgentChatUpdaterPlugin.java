@@ -1,11 +1,13 @@
 package com.cc.agentchat.mobile;
 
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -28,7 +30,9 @@ import java.util.Locale;
 public class AgentChatUpdaterPlugin extends Plugin {
 
     private static final AtomicBoolean DOWNLOADING = new AtomicBoolean(false);
+    private static final AtomicBoolean OPENING_FILE = new AtomicBoolean(false);
     private static final long MAX_APK_BYTES = 80L * 1024L * 1024L;
+    private static final long MAX_DOC_BYTES = 100L * 1024L * 1024L;
 
     @PluginMethod
     public void getAppVersion(PluginCall call) {
@@ -199,6 +203,181 @@ public class AgentChatUpdaterPlugin extends Plugin {
                 }
             }
         }).start();
+    }
+
+    @PluginMethod
+    public void openExternalFile(PluginCall call) {
+        final String urlStr = call.getString("url", "").trim();
+        final String rawName = call.getString("filename", "document").trim();
+        if (urlStr.isEmpty()) {
+            call.reject("缺少文件下载地址");
+            return;
+        }
+        if (!OPENING_FILE.compareAndSet(false, true)) {
+            call.reject("正在下载上一个文件，请稍候");
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            File tmpFile = null;
+            try {
+                AgentChatPairing device = AgentChatVaultPlugin.read(getContext());
+                URL url = device.mobileFileUrl(urlStr);
+                AgentChatPairing.requirePrivate(InetAddress.getAllByName(url.getHost()));
+
+                File dir = new File(getContext().getCacheDir(), "shared_docs");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    call.reject("无法创建文档缓存目录");
+                    return;
+                }
+                String safeName = sanitizeFilename(rawName);
+                File targetFile = new File(dir, safeName);
+                tmpFile = new File(dir, safeName + ".tmp");
+                if (tmpFile.exists()) tmpFile.delete();
+
+                conn = (HttpURLConnection) url.openConnection();
+                device.prepareFileDownload(conn);
+
+                int status = conn.getResponseCode();
+                if (status == 403) {
+                    call.reject("电脑端尚未授予此空间的「下载预览」权限，请在电脑「远程手机控制 → 修改权限」中勾选允许下载后重试");
+                    return;
+                }
+                if (status == 401) {
+                    call.reject("手机授权已失效，请重新配对");
+                    return;
+                }
+                if (status != 200) {
+                    call.reject("下载文件失败（HTTP " + status + "）");
+                    return;
+                }
+
+                long total = conn.getContentLengthLong();
+                if (total > MAX_DOC_BYTES) {
+                    call.reject("文件超过 100 MB 安全上限，请在电脑端直接查看");
+                    return;
+                }
+
+                long downloaded = 0;
+                try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                     FileOutputStream out = new FileOutputStream(tmpFile)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        downloaded += n;
+                        if (downloaded > MAX_DOC_BYTES) {
+                            call.reject("文件超过 100 MB 安全上限");
+                            return;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+
+                if (targetFile.exists()) targetFile.delete();
+                if (!tmpFile.renameTo(targetFile)) {
+                    call.reject("保存临时文档失败");
+                    return;
+                }
+                tmpFile = null;
+
+                // 清理较早的缓存文档，最多保留最近 10 份
+                File[] cached = dir.listFiles();
+                if (cached != null && cached.length > 10) {
+                    java.util.Arrays.sort(cached, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                    for (int i = 10; i < cached.length; i++) {
+                        if (cached[i].isFile()) cached[i].delete();
+                    }
+                }
+
+                String mime = guessMimeType(safeName);
+                Uri docUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    targetFile
+                );
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                viewIntent.setDataAndType(docUri, mime);
+                viewIntent.setClipData(ClipData.newRawUri("document", docUri));
+                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+                Intent chooser = Intent.createChooser(viewIntent, "选择应用打开（如 WPS）");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("filename", safeName);
+                ret.put("size", downloaded);
+                ret.put("mimeType", mime);
+                call.resolve(ret);
+            } catch (android.content.ActivityNotFoundException e) {
+                call.reject("手机上未找到可打开此类文件的应用（建议安装 WPS Office）");
+            } catch (SecurityException e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "安全校验未通过");
+            } catch (Exception e) {
+                call.reject("下载或打开文件失败：" + (e.getMessage() != null ? e.getMessage() : "请检查私网连接"));
+            } finally {
+                try {
+                    if (conn != null) conn.disconnect();
+                    if (tmpFile != null && tmpFile.exists()) tmpFile.delete();
+                } finally {
+                    OPENING_FILE.set(false);
+                }
+            }
+        }).start();
+    }
+
+    private static String sanitizeFilename(String raw) {
+        String base = raw.replace("\\", "/");
+        int slash = base.lastIndexOf('/');
+        if (slash >= 0) base = base.substring(slash + 1);
+        base = base.replaceAll("[\\r\\n\\t:*?\"<>|]", "_").trim();
+        while (base.startsWith(".")) base = base.substring(1);
+        if (base.isEmpty()) base = "document";
+        if (base.length() > 120) {
+            int dot = base.lastIndexOf('.');
+            if (dot > 0 && base.length() - dot <= 12) {
+                base = base.substring(0, 108) + base.substring(dot);
+            } else {
+                base = base.substring(0, 120);
+            }
+        }
+        return base;
+    }
+
+    private static String guessMimeType(String filename) {
+        int dot = filename.lastIndexOf('.');
+        String ext = dot >= 0 ? filename.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        switch (ext) {
+            case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "doc": return "application/msword";
+            case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "xls": return "application/vnd.ms-excel";
+            case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case "ppt": return "application/vnd.ms-powerpoint";
+            case "pdf": return "application/pdf";
+            case "md":
+            case "txt":
+            case "log":
+            case "py":
+            case "js":
+            case "json":
+            case "yaml":
+            case "yml":
+            case "sql": return "text/plain";
+            case "csv": return "text/csv";
+            case "html":
+            case "htm": return "text/html";
+            case "png": return "image/png";
+            case "jpg":
+            case "jpeg": return "image/jpeg";
+            case "webp": return "image/webp";
+            case "zip": return "application/zip";
+            default:
+                String guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                return guessed != null ? guessed : "application/octet-stream";
+        }
     }
 
     private void emitProgress(long downloaded, long total) {

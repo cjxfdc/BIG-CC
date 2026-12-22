@@ -66,8 +66,38 @@ final class AgentChatPairing {
         return new URL(origin + APK_PATH);
     }
 
+    URL mobileFileUrl(String requested) throws IOException {
+        if (token.isEmpty() || requested == null || !requested.startsWith(origin + "/api/mobile/v1/spaces/")) {
+            throw new SecurityException("文件地址与已配对的电脑不一致");
+        }
+        URI uri = URI.create(requested);
+        String reqOrigin = canonicalOrigin(uri.getScheme() + "://" + uri.getRawAuthority());
+        if (!reqOrigin.equals(origin) || uri.getRawUserInfo() != null) {
+            throw new SecurityException("文件地址来源不受信任");
+        }
+        String rawPath = uri.getRawPath();
+        if (rawPath == null || rawPath.contains("..")
+                || !(rawPath.matches("^/api/mobile/v1/spaces/room_[a-f0-9]+/artifacts/av_[a-f0-9]+$")
+                     || rawPath.matches("^/api/mobile/v1/spaces/room_[a-f0-9]+/workspace-file/download$"))) {
+            throw new SecurityException("仅允许从已配对电脑下载空间成果文件");
+        }
+        return new URL(requested);
+    }
+
     void prepareDownload(HttpURLConnection conn) throws IOException {
         apkUrl(conn.getURL().toExternalForm());
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(25000);
+        conn.setReadTimeout(90000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setUseCaches(false);
+        conn.setRequestProperty("Authorization", "Bearer " + token);
+        conn.setRequestProperty("X-AgentChat-Native", "1");
+        conn.setRequestProperty("X-AgentChat-Mobile", "1");
+    }
+
+    void prepareFileDownload(HttpURLConnection conn) throws IOException {
+        mobileFileUrl(conn.getURL().toExternalForm());
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(25000);
         conn.setReadTimeout(90000);

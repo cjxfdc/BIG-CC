@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.30.4";
+  const FALLBACK_APP_VERSION = "2.6.30.5";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;
@@ -637,6 +637,19 @@
     openQrScanner,
     openAppUpdateDialog,
     getCurrentAppVersion,
+    async openExternalFile(apiRelPath, filename) {
+      await readyPromise;
+      if (switching || !cachedOrigin || !cachedToken) {
+        throw new Error("尚未连接电脑端，请先配对后再打开文件");
+      }
+      if (!CapUpdater?.openExternalFile) {
+        throw new Error("当前 App 版本暂不支持直接调用手机外部应用打开，请先升级到最新 APK");
+      }
+      return await CapUpdater.openExternalFile({
+        url: cachedOrigin + "/api/mobile/v1" + apiRelPath,
+        filename: String(filename || "document").replace(/.*\//, ""),
+      });
+    },
     hasOrigin() {
       return Boolean(cachedOrigin);
     },

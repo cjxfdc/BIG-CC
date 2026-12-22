@@ -185,6 +185,7 @@
     scopeRow.className = "acm-row";
     scopeRow.style.marginBottom = "8px";
     const curScope = item.scopeMode || (isApproval ? "all_spaces" : "allowlist");
+    const curDefaultDl = (item.defaultCaps || []).includes("download");
     scopeRow.innerHTML = `
       <label style="font-size:12.5px">同步范围：
         <select id="ed-scope-mode">
@@ -199,6 +200,9 @@
           <option value="24">24 小时</option>
           <option value="168" selected>7 天（主力手机）</option>
         </select>
+      </label>
+      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px" title="开启后手机端可直接用 WPS 等外部应用打开空间文档原件（下载后无法远程收回）">
+        <input type="checkbox" id="ed-default-download" ${curDefaultDl ? "checked" : ""}> 允许手机用 WPS/外部应用打开原件（全空间下载）
       </label>
     `;
 
@@ -227,12 +231,14 @@
         }
         const scopeMode = box.querySelector("#ed-scope-mode").value;
         const ttlHours = Number(box.querySelector("#ed-ttl-hours").value || 168);
+        const allowDefaultDl = Boolean(box.querySelector("#ed-default-download")?.checked);
+        const defaultCaps = allowDefaultDl ? ["view", "download"] : ["view"];
         const groupGrants = {};
         box.querySelectorAll(".ed-grp-chk:checked").forEach((c) => {
-          groupGrants[c.value] = ["view", "write", "dispatch"];
+          groupGrants[c.value] = allowDefaultDl ? ["view", "write", "dispatch", "download"] : ["view", "write", "dispatch"];
         });
         state = await postAdmin(isApproval ? "approve" : "grants", {
-          grants, scopeMode, defaultCaps: ["view"], groupGrants, ttlHours,
+          grants, scopeMode, defaultCaps, groupGrants, ttlHours,
           [isApproval ? "pairId" : "deviceId"]: item.id,
         });
         if (isApproval) clearCode();

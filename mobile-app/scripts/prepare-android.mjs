@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const VERSION_CODE = 2063004;
-const VERSION_NAME = "2.6.30.4";
+const VERSION_CODE = 2063005;
+const VERSION_NAME = "2.6.30.5";
 
 if (process.argv.includes("--if-present") && !fs.existsSync("android")) process.exit(0);
 
@@ -19,14 +19,20 @@ for (const name of ["AgentChatPairing", "AgentChatVaultPlugin", "AgentChatUpdate
   fs.copyFileSync(path.resolve("android-extras", name + ".java"), path.join(pkgDir, name + ".java"));
 }
 
-// 2. Ensure FileProvider exposes cacheDir/updates/ for in-app APK installation
+// 2. Ensure FileProvider exposes cacheDir/updates/ and cacheDir/shared_docs/ for APK install & external WPS open
 const fpXml = path.resolve("android/app/src/main/res/xml/file_paths.xml");
 if (fs.existsSync(fpXml)) {
   let fp = fs.readFileSync(fpXml, "utf8");
+  let changed = false;
   if (!fp.includes("updates_cache")) {
     fp = fp.replace("</paths>", '    <cache-path name="updates_cache" path="updates/" />\n</paths>');
-    fs.writeFileSync(fpXml, fp, "utf8");
+    changed = true;
   }
+  if (!fp.includes("shared_docs")) {
+    fp = fp.replace("</paths>", '    <cache-path name="shared_docs" path="shared_docs/" />\n</paths>');
+    changed = true;
+  }
+  if (changed) fs.writeFileSync(fpXml, fp, "utf8");
 }
 
 // 3. Harden AndroidManifest.xml (HTTPS-only, allowBackup=false, CAMERA, REQUEST_INSTALL_PACKAGES)

@@ -810,16 +810,25 @@
       const delRef = rd.job ? deliveryByJob.get(rd.job) : null;
       const filesHtml = (rd.files || []).map((f) => {
         const regRef = f.dirId ? artByDirPath.get(`${f.dirId}|${String(f.path || "").toLowerCase()}`) : null;
-        let actionBtn = "";
+        let actionBtns = "";
         if (regRef) {
-          actionBtn = `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(regRef.vid)}:${esc(regRef.artId)}">看稿/核审</button>`;
+          actionBtns = `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(regRef.vid)}:${esc(regRef.artId)}">看稿/核审</button>`;
+          if (NATIVE?.openExternalFile) {
+            actionBtns += `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(regRef.vid)}:${esc(f.path)}">用WPS打开</button>`;
+          }
         } else if (f.dirId && f.path && f.status !== "missing") {
-          actionBtn = `<button type="button" class="sm-btn primary" data-preview-ws="${esc(rid)}|${esc(f.dirId)}|${esc(f.path)}">在线预览</button>`;
+          actionBtns = `<button type="button" class="sm-btn" data-preview-ws="${esc(rid)}|${esc(f.dirId)}|${esc(f.path)}">在线预览</button>`;
+          if (NATIVE?.openExternalFile) {
+            actionBtns += `<button type="button" class="sm-btn primary" data-open-ws="${esc(rid)}|${esc(f.dirId)}|${esc(f.path)}">用WPS打开</button>`;
+          } else if (caps.has("download")) {
+            const dlQ = new URLSearchParams({ dirId: f.dirId, path: f.path }).toString();
+            actionBtns += `<a class="btn-link sm-btn primary" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/workspace-file/download?${dlQ}" target="_blank" rel="noopener">下载原件</a>`;
+          }
         }
         const tag = f.registered ? "已留存" : (f.status === "missing" ? "文件未找到" : "工作区原件");
         return `<div class="row-gap" style="padding-top:6px;margin-top:6px;border-top:1px dashed var(--line);justify-content:space-between;align-items:center">` +
           `<div class="meta" style="flex:1;min-width:0;word-break:break-word">📄 <strong>${esc(f.dirLabel ? f.dirLabel + " / " : "")}${esc(f.path)}</strong>${f.size ? " · " + esc(fmtSize(f.size)) : ""} · ${tag}</div>` +
-          actionBtn +
+          `<div class="row-gap" style="flex:0 0 auto">${actionBtns}</div>` +
           `</div>`;
       }).join("");
       const delBtn = delRef
@@ -840,9 +849,11 @@
         `<span class="meta" style="flex:1">${v.id === cur ? "当前版" : `历史版 #${vers.length - idx}`} · ${esc(fmtDate(v.at))} · ${esc(v.sha256.slice(0, 10))}</span>` +
         `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(v.id)}:${esc(a.id)}">看稿/核审</button>` +
         (caps.has("download")
-          ? (NATIVE
-            ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(v.id)}:${esc(a.path)}">下载 (${esc(fmtSize(v.size))})</button>`
-            : `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(v.id)}" target="_blank" rel="noopener">下载 (${esc(fmtSize(v.size))})</a>`)
+          ? (NATIVE?.openExternalFile
+            ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(v.id)}:${esc(a.path)}">用WPS打开 (${esc(fmtSize(v.size))})</button>`
+            : (NATIVE
+              ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(v.id)}:${esc(a.path)}">下载 (${esc(fmtSize(v.size))})</button>`
+              : `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(v.id)}" target="_blank" rel="noopener">下载 (${esc(fmtSize(v.size))})</a>`))
           : "") +
         `</div>`
       ).join("");
@@ -1534,9 +1545,11 @@
         ${pagerHtml}
         ${bodyHtml}
         <div class="row-gap">${p.canDownload
-          ? (NATIVE
-            ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(vid)}:${esc(p.path)}">下载留存原件 (${esc(fmtSize(p.size))})</button>`
-            : `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}" target="_blank" rel="noopener">下载留存原件 (${esc(fmtSize(p.size))})</a>`)
+          ? (NATIVE?.openExternalFile
+            ? `<button type="button" class="sm-btn primary" data-download-art="${esc(rid)}:${esc(vid)}:${esc(p.path)}">📂 用 WPS/手机应用打开 (${esc(fmtSize(p.size))})</button>`
+            : (NATIVE
+              ? `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(vid)}:${esc(p.path)}">下载留存原件 (${esc(fmtSize(p.size))})</button>`
+              : `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}" target="_blank" rel="noopener">下载留存原件 (${esc(fmtSize(p.size))})</a>`))
           : ""}</div>
         ${decideHtml}
       `, rid);
@@ -1623,8 +1636,12 @@
       }
       const warnHtml = (p.warnings || []).length
         ? `<div class="warn-box">${p.warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}</div>` : "";
+      const wsOpenBtn = NATIVE?.openExternalFile
+        ? `<div class="row-gap"><button type="button" class="sm-btn primary" data-open-ws="${esc(rid)}|${esc(dirId)}|${esc(relPath)}">📂 用 WPS/手机应用打开原件 (${esc(fmtSize(p.size))})</button></div>`
+        : "";
       openSheet(`预览 · ${p.path}`, `
-        <div class="warn-box">📄 <strong>工作区实时只读预览</strong>：该文件尚未在电脑端登记为正式留存版本，可随时在线阅读；如需正式拍板批准或下载原件，请在电脑端登记留存。</div>
+        <div class="warn-box">📄 <strong>工作区实时只读预览</strong>：可在线阅读，或点下方按钮直接调起手机 WPS 等应用打开完整排版原件。</div>
+        ${wsOpenBtn}
         ${warnHtml}
         <div class="meta">相对路径：<strong>${esc(p.path)}</strong> · ${esc(fmtSize(p.size))} · SHA-256 <code>${esc(p.sha256.slice(0, 16))}…</code></div>
         <div class="meta">${esc(p.coverageNote || "")}</div>
@@ -1956,12 +1973,40 @@
   // 委托点击
   document.addEventListener("click", async (ev) => {
     if (ev.isTrusted) touchActivity();
-    const el = ev.target.closest("[data-space],[data-open-job],[data-preview-art],[data-preview-ws],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
+    const el = ev.target.closest("[data-space],[data-open-job],[data-preview-art],[data-preview-ws],[data-open-ws],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
     if (!el) return;
     if (el.dataset.space) return enterRoom(el.dataset.space, true, "chat");
+    if (el.dataset.openWs) {
+      const parts = el.dataset.openWs.split("|");
+      const [rid, did] = parts;
+      const rel = parts.slice(2).join("|");
+      const caps = new Set((st.rooms.get(rid)?.info?.capabilities) || []);
+      if (!caps.has("download")) {
+        showNotice("请先在电脑端「远程手机控制 → 修改权限」中勾选「允许手机用 WPS/外部应用打开原件」后再试");
+        return;
+      }
+      try {
+        showNotice("正在经私网下载原件并调起 WPS/外部应用…");
+        const q = new URLSearchParams({ dirId: did, path: rel }).toString();
+        await NATIVE.openExternalFile(`/spaces/${encodeURIComponent(rid)}/workspace-file/download?${q}`, rel);
+      } catch (err) {
+        showNotice(err?.message || "打开文件失败，请重试");
+      }
+      return;
+    }
     if (el.dataset.downloadArt) {
       const [rid, vid, fname] = el.dataset.downloadArt.split(":");
+      const caps = new Set((st.rooms.get(rid)?.info?.capabilities) || []);
+      if (!caps.has("download")) {
+        showNotice("请先在电脑端「远程手机控制 → 修改权限」中勾选「允许手机用 WPS/外部应用打开原件」后再试");
+        return;
+      }
       try {
+        if (NATIVE?.openExternalFile) {
+          showNotice("正在经私网下载原件并调起 WPS/外部应用…");
+          await NATIVE.openExternalFile(`/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}`, fname || "artifact");
+          return;
+        }
         showNotice("正在安全下载原件…");
         const blobUrl = await fetchAuthedBlobUrl(`/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(vid)}`, rid);
         const a = document.createElement("a");
@@ -1970,7 +2015,7 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
-      } catch (err) { showNotice(err.message); }
+      } catch (err) { showNotice(err?.message || "下载或打开文件失败"); }
       return;
     }
     if (el.dataset.openJob) {
