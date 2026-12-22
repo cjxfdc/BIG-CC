@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.30.3";
+  const FALLBACK_APP_VERSION = "2.6.30.4";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;

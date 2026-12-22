@@ -1,3 +1,8 @@
+## v2.6.30.4 (2026-12-22)
+
+### Mobile Workspace File Preview & Performance
+- **Tappable workspace files & delivery bodies in Mobile Artifacts**: Added read-only /api/mobile/v1/spaces/<rid>/workspace-file/preview endpoint (strictly bounded to room-mapped directories, supporting .txt/.md/.csv/.json/.py/.docx/.xlsx pagination) and clickable **「在线预览」/「看稿/核审」/「查看本轮交付正文」** buttons on every round card in the mobile Artifacts tab.
+- **23× faster delivery.catalog() + 10× HTTP gzip**: Cached per-call directory walk & file inspection in gentchat_delivery.py (4029ms -> 171ms on large rooms) and enabled automatic gzip compression (450KB -> 42KB) + 45s socket timeout in gentchat_mobile_http.py.
 ## v2.6.30.3 (2026-12-22)
 
 ### Mobile Pairing & Connection Overhaul

@@ -783,16 +783,53 @@
         `<div class="row-gap"><button type="button" class="sm-btn" data-open-job="${esc(rid)}:${esc(j.jobId)}">查看回执与操作</button></div></li>`;
     }).join("") : '<li class="meta">当前空间暂无派单任务。</li>';
 
-    // 成果区（审计 §二：展示全部历史版本不截断，支持任意两版对比）
+    // 成果区（审计 §二：展示全部历史版本不截断，支持任意两版对比；工作区未登记文件与交付正文均可直接点击只读预览）
     const rounds = info.rounds || [];
     const arts = info.artifacts || [];
+    const artByDirPath = new Map();
+    const deliveryByJob = new Map();
+    for (const a of arts) {
+      const curVid = a.currentVersionId || a.versions?.[0]?.id || "";
+      if (!curVid) continue;
+      if (a.dirId === "@delivery") {
+        for (const v of (a.versions || [])) {
+          for (const s of (v.submissions || [])) {
+            if (s.jobId && !deliveryByJob.has(s.jobId)) deliveryByJob.set(s.jobId, { artId: a.id, vid: curVid });
+          }
+        }
+        if (String(a.id || "").startsWith("delivery_")) {
+          const jid = String(a.id).slice("delivery_".length);
+          if (jid && !deliveryByJob.has(jid)) deliveryByJob.set(jid, { artId: a.id, vid: curVid });
+        }
+      } else {
+        artByDirPath.set(`${a.dirId}|${String(a.path || "").toLowerCase()}`, { artId: a.id, vid: curVid });
+      }
+    }
     $("#art-badge").textContent = arts.length ? `(${arts.length})` : "";
-    $("#rounds-list").innerHTML = rounds.length ? rounds.map((rd, idx) =>
-      `<details class="card" ${idx === 0 ? "open" : ""} style="margin-bottom:8px"><summary><strong>#${rd.seq} ${esc(rd.agentName)}</strong> · ${esc(fmtDate(rd.ts))}${rd.files?.length ? ` · ${rd.files.length} 份文件` : ""}</summary>` +
-      `<div class="meta">${esc(rd.summary || "")}</div>` +
-      (rd.files || []).map((f) => `<div class="meta">📄 <strong>${esc(f.dirLabel ? f.dirLabel + " / " : "")}${esc(f.path)}</strong>${f.size ? " · " + esc(fmtSize(f.size)) : ""}${f.sha256 ? " · " + esc(f.sha256.slice(0, 8)) : ""}${f.registered ? " · 已留存" : " · 待电脑登记"}</div>`).join("") +
-      `</details>`
-    ).join("") : '<p class="meta">暂无对话交付轮次。</p>';
+    $("#rounds-list").innerHTML = rounds.length ? rounds.map((rd, idx) => {
+      const delRef = rd.job ? deliveryByJob.get(rd.job) : null;
+      const filesHtml = (rd.files || []).map((f) => {
+        const regRef = f.dirId ? artByDirPath.get(`${f.dirId}|${String(f.path || "").toLowerCase()}`) : null;
+        let actionBtn = "";
+        if (regRef) {
+          actionBtn = `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(regRef.vid)}:${esc(regRef.artId)}">看稿/核审</button>`;
+        } else if (f.dirId && f.path && f.status !== "missing") {
+          actionBtn = `<button type="button" class="sm-btn primary" data-preview-ws="${esc(rid)}|${esc(f.dirId)}|${esc(f.path)}">在线预览</button>`;
+        }
+        const tag = f.registered ? "已留存" : (f.status === "missing" ? "文件未找到" : "工作区原件");
+        return `<div class="row-gap" style="padding-top:6px;margin-top:6px;border-top:1px dashed var(--line);justify-content:space-between;align-items:center">` +
+          `<div class="meta" style="flex:1;min-width:0;word-break:break-word">📄 <strong>${esc(f.dirLabel ? f.dirLabel + " / " : "")}${esc(f.path)}</strong>${f.size ? " · " + esc(fmtSize(f.size)) : ""} · ${tag}</div>` +
+          actionBtn +
+          `</div>`;
+      }).join("");
+      const delBtn = delRef
+        ? `<div class="row-gap" style="margin-top:6px"><button type="button" class="sm-btn" data-preview-art="${esc(rid)}:${esc(delRef.vid)}:${esc(delRef.artId)}">查看本轮交付正文</button></div>`
+        : "";
+      return `<details class="card" ${idx === 0 ? "open" : ""} style="margin-bottom:8px"><summary><strong>#${rd.seq} ${esc(rd.agentName)}</strong> · ${esc(fmtDate(rd.ts))}${rd.files?.length ? ` · ${rd.files.length} 份文件` : ""}</summary>` +
+        `<div class="meta" style="margin-top:4px">${esc(rd.summary || "")}</div>` +
+        filesHtml + delBtn +
+        `</details>`;
+    }).join("") : '<p class="meta">暂无对话交付轮次。</p>';
 
     $("#artifacts-list").innerHTML = arts.length ? arts.map((a) => {
       const cur = a.currentVersionId || a.versions[0]?.id;
@@ -916,7 +953,7 @@
       q.set(older ? "before" : "after", String(older ? (r.messages[0]?.seq || 0) : (r.messages.at(-1)?.seq || 0)));
     }
     try {
-      const info = await api(`/spaces/${rid}/sync?` + q.toString(), undefined, { roomId: rid });
+      const info = await api(`/spaces/${rid}/sync?` + q.toString(), undefined, { roomId: rid, timeoutMs: 40000 });
       // 审计 §三 图1 & §三.2：权限变更或已切走空间时立即丢弃迟到响应，绝不重新污染画面！
       if (st.authEpoch !== myEpoch || !st.device) return;
       if (rid !== st.selectedRoom || myGen !== st.roomSwitchGen) return;
@@ -1410,7 +1447,7 @@
     openSheet("成果只读看稿与核审", '<p class="meta">正在由电脑生成精确只读预览…</p>', rid);
     try {
       const q = new URLSearchParams({ offset: String(offset), limit: String(pageLimit), sheet: String(sheet) });
-      const p = await api(`/spaces/${rid}/artifacts/${encodeURIComponent(vid)}/preview?${q}`, undefined, { roomId: rid });
+      const p = await api(`/spaces/${rid}/artifacts/${encodeURIComponent(vid)}/preview?${q}`, undefined, { roomId: rid, timeoutMs: 40000 });
       if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
       const caps = new Set((st.rooms.get(rid)?.info?.capabilities) || []);
 
@@ -1540,6 +1577,70 @@
       if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
       if (err.status === 403) { purgeSpaceData(rid, err.message); return; }
       openSheet("成果预览", `<p class="meta">${esc(err.message)}</p>`, rid);
+    }
+  }
+
+  async function openWorkspacePreviewSheet(rid, dirId, relPath, offset = 0, sheet = 0) {
+    const myEpoch = st.authEpoch;
+    const pageLimit = 100;
+    openSheet("工作区只读预览", '<p class="meta">正在由电脑生成工作区文件只读预览…</p>', rid);
+    try {
+      const q = new URLSearchParams({ dirId, path: relPath, offset: String(offset), limit: String(pageLimit), sheet: String(sheet) });
+      const p = await api(`/spaces/${rid}/workspace-file/preview?${q}`, undefined, { roomId: rid, timeoutMs: 40000 });
+      if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
+      let bodyHtml = "";
+      let pagerHtml = "";
+      if (p.kind === "text") {
+        bodyHtml = `<div class="preview-pre">${esc(p.text)}</div>`;
+      } else if (p.kind === "docx") {
+        bodyHtml = `<div class="preview-pre">${(p.items || []).map((it) => `[${esc(it.loc || "")}] ${esc(it.text || "")}`).join("\n")}</div>`;
+      } else if (p.kind === "xlsx") {
+        const sh = p.sheet;
+        const sheetTabs = (p.sheetNames || []).length > 1
+          ? `<div class="row-gap">${p.sheetNames.map((sn, idx) =>
+              `<button type="button" class="sm-btn ${idx === p.sheetIndex ? "primary" : ""}" data-pv-sheet="${idx}">${esc(sn)}</button>`
+            ).join("")}</div>` : "";
+        if (sh) {
+          const headCols = (sh.columns || []).map((c) => `<th>${esc(c)}</th>`).join("");
+          const bodyRows = (sh.rows || []).map((row, rIdx) =>
+            `<tr><th>${sh.rowNumbers?.[rIdx] ?? (rIdx + 1)}</th>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`
+          ).join("");
+          bodyHtml = `${sheetTabs}<div class="meta">工作表：<strong>${esc(sh.name)}</strong>（共 ${sh.totalRows} 行 × ${sh.totalCols} 列）</div>` +
+            `<div style="overflow:auto;max-height:52vh"><table class="preview-table"><thead><tr><th>#</th>${headCols}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+        } else {
+          bodyHtml = `${sheetTabs}<p class="meta">工作表为空或不可读。</p>`;
+        }
+      } else {
+        bodyHtml = `<div class="warn-box">${esc(p.coverageNote)}</div>`;
+      }
+      if (["text", "docx", "xlsx"].includes(p.kind) && p.totalItems > 0) {
+        const rem = Math.max(0, p.totalItems - p.shownEnd);
+        pagerHtml = `<div class="pager-bar">` +
+          `<span style="flex:1">当前展示第 <strong>${p.shownStart}–${p.shownEnd}</strong> / 共 <strong>${p.totalItems}</strong>${rem > 0 ? `（尚有 ${rem} 处未展示）` : "（已到末尾）"}</span>` +
+          (p.offset > 0 ? `<button type="button" class="sm-btn" id="pv-prev">上一页</button>` : "") +
+          (p.hasMore ? `<button type="button" class="sm-btn primary" id="pv-next">下一页</button><button type="button" class="sm-btn" id="pv-end">跳到末尾</button>` : "") +
+          `</div>`;
+      }
+      const warnHtml = (p.warnings || []).length
+        ? `<div class="warn-box">${p.warnings.map((w) => `<div>• ${esc(w)}</div>`).join("")}</div>` : "";
+      openSheet(`预览 · ${p.path}`, `
+        <div class="warn-box">📄 <strong>工作区实时只读预览</strong>：该文件尚未在电脑端登记为正式留存版本，可随时在线阅读；如需正式拍板批准或下载原件，请在电脑端登记留存。</div>
+        ${warnHtml}
+        <div class="meta">相对路径：<strong>${esc(p.path)}</strong> · ${esc(fmtSize(p.size))} · SHA-256 <code>${esc(p.sha256.slice(0, 16))}…</code></div>
+        <div class="meta">${esc(p.coverageNote || "")}</div>
+        ${pagerHtml}
+        ${bodyHtml}
+      `, rid);
+      if ($("#pv-prev")) $("#pv-prev").onclick = () => openWorkspacePreviewSheet(rid, dirId, relPath, Math.max(0, p.offset - p.limit), sheet);
+      if ($("#pv-next")) $("#pv-next").onclick = () => openWorkspacePreviewSheet(rid, dirId, relPath, p.offset + p.limit, sheet);
+      if ($("#pv-end")) $("#pv-end").onclick = () => openWorkspacePreviewSheet(rid, dirId, relPath, Math.max(0, Math.floor((p.totalItems - 1) / p.limit) * p.limit), sheet);
+      document.querySelectorAll("#sheet-body [data-pv-sheet]").forEach((b) => {
+        b.onclick = () => openWorkspacePreviewSheet(rid, dirId, relPath, 0, Number(b.dataset.pvSheet));
+      });
+    } catch (err) {
+      if (err.name === "AbortError" || st.authEpoch !== myEpoch) return;
+      if (err.status === 403) { purgeSpaceData(rid, err.message); return; }
+      openSheet("工作区预览失败", `<div class="warn-box">${esc(err.message)}</div>`, rid);
     }
   }
 
@@ -1855,7 +1956,7 @@
   // 委托点击
   document.addEventListener("click", async (ev) => {
     if (ev.isTrusted) touchActivity();
-    const el = ev.target.closest("[data-space],[data-open-job],[data-preview-art],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
+    const el = ev.target.closest("[data-space],[data-open-job],[data-preview-art],[data-preview-ws],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
     if (!el) return;
     if (el.dataset.space) return enterRoom(el.dataset.space, true, "chat");
     if (el.dataset.downloadArt) {
@@ -1880,6 +1981,10 @@
     if (el.dataset.previewArt) {
       const [rid, vid, aid] = el.dataset.previewArt.split(":");
       return openArtifactPreviewSheet(rid, vid, aid, 0, 0);
+    }
+    if (el.dataset.previewWs) {
+      const parts = el.dataset.previewWs.split("|");
+      return openWorkspacePreviewSheet(parts[0], parts[1], parts.slice(2).join("|"), 0, 0);
     }
     if (el.dataset.comparePick) {
       const [rid, aid] = el.dataset.comparePick.split(":");

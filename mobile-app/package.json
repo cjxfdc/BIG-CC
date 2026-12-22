@@ -1,6 +1,6 @@
 {
   "name": "agentchat-mobile-app",
-  "version": "2.6.30.3",
+  "version": "2.6.30.4",
   "private": true,
   "description": "AgentChat 手机独立 App（Capacitor 原生壳，支持 Android 直板/折叠屏与 iOS TestFlight）",
   "scripts": {
