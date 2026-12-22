@@ -26,7 +26,7 @@
     </div>
     <div class="top-right">
       <button id="follow-btn" class="chip-btn" type="button" hidden title="开启后跟随电脑当前打开的空间与项目，手动切走即自动解除">跟随电脑</button>
-      <div id="connection" class="connection" role="status"><i aria-hidden="true"></i><span>正在连接</span></div>
+      <div id="connection" class="connection" role="status" tabindex="0" title="点击重新检测并同步电脑连接"><i aria-hidden="true"></i><span>正在连接</span></div>
     </div>
   </header>
 
@@ -34,14 +34,23 @@
     <div class="pair-card">
       <h1>连接电脑端 AgentChat</h1>
       <p id="pair-help">在电脑打开「远程手机控制」，通过 Tailscale Serve 私网 HTTPS 生成二维码并扫码配对。</p>
+      <div id="pair-retry-row" class="row-gap" hidden>
+        <button id="pair-retry-btn" class="primary sm-btn" type="button" style="flex:1">🔄 重试连接电脑</button>
+        <button id="pair-probe-btn" class="sm-btn" type="button">🩺 测通电脑</button>
+      </div>
       <form id="pair-form" hidden>
         <label for="device-label">设备名称</label>
         <input id="device-label" required maxlength="48" autocomplete="off" value="我的手机">
-        <button class="primary" type="submit">申请配对</button>
+        <button id="pair-submit-btn" class="primary" type="submit">申请配对</button>
       </form>
       <div id="pair-pending" class="pair-code" hidden>
-        <span>请在电脑核对 8 位确认码并授予空间权限</span>
+        <span>请在电脑核对 8 位确认码并点「确认配对并生效」</span>
         <strong id="confirmation"></strong>
+        <div id="pair-pending-status" class="meta" style="margin-top:8px">正在自动等待电脑确认（每 1.5 秒自动检测）…</div>
+        <div class="row-gap" style="justify-content:center;margin-top:12px">
+          <button id="pair-check-now" class="primary sm-btn" type="button">立即检查授权状态</button>
+          <button id="pair-cancel" class="sm-btn" type="button">取消并重新扫码</button>
+        </div>
       </div>
     </div>
   </section>

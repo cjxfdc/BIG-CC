@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.30.0";
+  const FALLBACK_APP_VERSION = "2.6.30.3";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;
@@ -94,10 +94,17 @@
     }
   }
 
-  async function applyPairUrl(rawInput) {
+  async function applyPairUrl(rawInput, { requirePairCode = false } = {}) {
     const raw = String(rawInput || "").trim();
     const matched = raw.match(/https:\/\/[^\s]+/i);
-    await beginPairing(matched ? matched[0] : raw, true);
+    const link = matched ? matched[0] : raw;
+    const u = new URL(link);
+    normalizeOrigin(link);
+    const pair = new URLSearchParams(u.hash.slice(1)).get("pair");
+    if (requirePairCode && !pair) {
+      throw new Error("该链接缺少配对码（#pair=...）。请先在电脑点「生成 5 分钟配对二维码」后扫码，或复制完整配对链接。");
+    }
+    await beginPairing(link, true);
   }
 
   async function decodeImageDataQr(imgData) {
@@ -196,13 +203,14 @@
     const handleFound = async (text) => {
       const val = String(text || "").trim();
       if (!val) return;
-      if (!/https:\/\/[^\s]+/i.test(val)) {
-        statusEl.textContent = "已识别二维码，但不是有效的 AgentChat 配对链接，请对准电脑配对二维码";
+      const m = val.match(/https:\/\/[^\s]+/i);
+      if (!m || !new URLSearchParams(new URL(m[0]).hash.slice(1)).get("pair")) {
+        statusEl.textContent = "已识别二维码，但不是有效的 AgentChat 配对二维码（缺少 #pair= 参数），请对准电脑配对二维码";
         return;
       }
       try { navigator.vibrate?.(60); } catch (_) {}
       cleanup();
-      await onResult(val);
+      await onResult(m[0]);
     };
 
     overlay.querySelector("#qr-scan-close").onclick = cleanup;
@@ -466,37 +474,89 @@
       box.id = "native-endpoint-box";
       box.style.cssText = "display:grid;gap:10px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)";
       box.innerHTML = `
+        <div id="native-bound-bar" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--panel2,rgba(128,128,128,.08));border:1px solid var(--line);font-size:12px">
+          <span id="native-bound-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1"></span>
+          <button id="native-health-btn" type="button" class="sm-btn" style="flex:0 0 auto;min-height:30px;padding:3px 9px">🩺 测通</button>
+        </div>
         <button id="native-scan-qr" type="button" class="primary" style="width:100%">📷 扫码配对（扫电脑二维码）</button>
-        <label for="native-pair-url" style="font-size:13px;font-weight:600;margin-top:2px">或手动粘贴电脑端配对链接（HTTPS）</label>
-        <input id="native-pair-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
-          placeholder="https://你的电脑.tailnet.ts.net/#pair=..."
-          style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:14px">
-        <button id="native-apply-url" type="button" class="sm-btn" style="width:100%;padding:10px 12px">载入电脑入口并开始配对</button>
+        <details id="native-manual-wrap">
+          <summary style="cursor:pointer;font-size:13px;color:var(--muted)">手动粘贴完整配对链接（含 #pair=...）</summary>
+          <div style="display:grid;gap:8px;margin-top:8px">
+            <input id="native-pair-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+              placeholder="https://你的电脑.tailnet.ts.net/#pair=..."
+              style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:14px">
+            <button id="native-apply-url" type="button" class="sm-btn" style="width:100%;padding:10px 12px">载入配对链接并开始配对</button>
+          </div>
+        </details>
+        <div id="native-endpoint-err" class="meta" hidden style="color:var(--danger,#ff6961)"></div>
       `;
       const form = pairCard.querySelector("#pair-form");
       if (form) pairCard.insertBefore(box, form);
       else pairCard.appendChild(box);
+      const showBoxErr = (txt) => {
+        const errEl = box.querySelector("#native-endpoint-err");
+        if (!errEl) return;
+        errEl.textContent = txt || "";
+        errEl.hidden = !txt;
+      };
+      box.querySelector("#native-health-btn").onclick = async () => {
+        const btn = box.querySelector("#native-health-btn");
+        if (!cachedOrigin) return;
+        showBoxErr("");
+        btn.disabled = true;
+        btn.textContent = "测通中…";
+        const t0 = Date.now();
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+        try {
+          const res = await fetch(cachedOrigin + "/api/mobile/v1/health", {
+            cache: "no-store", redirect: "error", ...(ctrl ? { signal: ctrl.signal } : {}),
+          });
+          const data = await res.json().catch(() => ({}));
+          const ms = Date.now() - t0;
+          if (res.ok && data.ok) {
+            btn.textContent = `✅ ${ms}ms`;
+          } else {
+            btn.textContent = `⚠ HTTP ${res.status}`;
+            showBoxErr(`电脑端返回 HTTP ${res.status}，请确认电脑 AgentChat 已开启「远程手机控制」。`);
+          }
+        } catch (err) {
+          btn.textContent = "❌ 不可达";
+          showBoxErr(err?.name === "AbortError"
+            ? "连接电脑超时（8 秒），请确认手机 Tailscale 已开启且电脑未休眠。"
+            : `无法连接电脑：${err?.message || "请检查 Tailscale 与手机私人 DNS 设置"}`);
+        } finally {
+          if (timer) clearTimeout(timer);
+          btn.disabled = false;
+        }
+      };
       box.querySelector("#native-scan-qr").onclick = () => {
+        showBoxErr("");
         openQrScanner(async (scannedUrl) => {
           const inp = box.querySelector("#native-pair-url");
           if (inp) inp.value = scannedUrl;
           try {
-            await applyPairUrl(scannedUrl);
+            await applyPairUrl(scannedUrl, { requirePairCode: true });
           } catch (err) {
-            alert(err.message || "扫描到的链接无效，请重新扫码");
+            showBoxErr(err.message || "扫描到的链接无效，请重新扫码");
           }
         });
       };
       box.querySelector("#native-apply-url").onclick = async () => {
+        showBoxErr("");
         try {
-          await applyPairUrl(box.querySelector("#native-pair-url").value);
+          await applyPairUrl(box.querySelector("#native-pair-url").value, { requirePairCode: true });
         } catch (err) {
-          alert(err.message || "请输入有效的 https:// 配对链接");
+          showBoxErr(err.message || "请输入有效的 https://.../#pair=... 完整配对链接");
         }
       };
     }
-    const inp = box.querySelector("#native-pair-url");
-    if (inp && !inp.value && cachedOrigin) inp.value = cachedOrigin;
+    const boundBar = box.querySelector("#native-bound-bar");
+    const boundText = box.querySelector("#native-bound-text");
+    if (boundBar && boundText) {
+      boundBar.hidden = !cachedOrigin;
+      if (cachedOrigin) boundText.textContent = "已绑定入口：" + cachedOrigin;
+    }
 
     // 在已登录侧栏顶部补充「📷 扫码」与「🔄 更新」快捷入口
     const railActions = document.querySelector(".rail-head .row-gap");
@@ -579,6 +639,15 @@
     getCurrentAppVersion,
     hasOrigin() {
       return Boolean(cachedOrigin);
+    },
+    hasToken() {
+      return Boolean(cachedToken);
+    },
+    hasPairSecret() {
+      return Boolean(cachedPairSecret);
+    },
+    hasSession() {
+      return Boolean(cachedToken || cachedPairSecret);
     },
     getApiBase() {
       return cachedOrigin + "/api/mobile/v1";

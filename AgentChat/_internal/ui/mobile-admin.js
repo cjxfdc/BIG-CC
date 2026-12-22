@@ -53,9 +53,9 @@
       </div>
       <h3>待核对确认的设备</h3>
       <div id="mobile-pending"></div>
+      <div id="mobile-editor"></div>
       <h3>已配对设备（脱库代次防回档 · 仅存哈希 · 12h 空闲 / 有效期到期自动失效）</h3>
       <div id="mobile-devices"></div>
-      <div id="mobile-editor"></div>
       <details style="margin-top:10px">
         <summary style="cursor:pointer;font-size:12.5px;color:var(--ink2)">空间隐私排除（勾选「仅限本机」后对所有手机完全隐藏）</summary>
         <div id="mobile-privacy-list" style="margin-top:6px;display:grid;gap:4px"></div>
@@ -65,7 +65,7 @@
         <ul id="mobile-audit" class="acm-audit"></ul>
       </details>
     </div>
-    <div id="mobile-admin-feedback" class="acm-feedback" role="status"></div>
+    <div id="mobile-admin-feedback" class="acm-feedback" role="status" style="position:sticky;bottom:0;margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--panel,var(--bg,#fff));border:1px solid var(--line,rgba(128,128,128,.2));empty-cells:hide"></div>
   `;
   document.body.append(dlg);
   let mBackDown = false;
@@ -88,7 +88,11 @@
   let timer = null;
   let busy = false;
 
-  const feedback = (txt) => { $m("mobile-admin-feedback").textContent = txt || ""; };
+  const feedback = (txt) => {
+    const el = $m("mobile-admin-feedback");
+    el.textContent = txt || "";
+    el.hidden = !txt;
+  };
   const postAdmin = (action, body = {}) => api("/api/human/mobile/" + action, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -169,6 +173,8 @@
     const host = $m("mobile-editor");
     const box = document.createElement("div");
     box.className = "acm-box";
+    box.style.borderColor = "var(--accent, #067c62)";
+    box.style.boxShadow = "0 0 0 2px rgba(6,124,98,.16)";
     const h3 = document.createElement("h3");
     h3.textContent = isApproval
       ? `核对并授权设备：${item.label}（确认码 ${item.confirmation}）`
@@ -178,7 +184,7 @@
     const scopeRow = document.createElement("div");
     scopeRow.className = "acm-row";
     scopeRow.style.marginBottom = "8px";
-    const curScope = item.scopeMode || "allowlist";
+    const curScope = item.scopeMode || (isApproval ? "all_spaces" : "allowlist");
     scopeRow.innerHTML = `
       <label style="font-size:12.5px">同步范围：
         <select id="ed-scope-mode">
@@ -232,12 +238,15 @@
         if (isApproval) clearCode();
         closeEditor();
         render();
-        feedback(isApproval ? "已批准配对，手机将在 2 秒内自动进入工作台。" : "同步范围与空间权限已即时生效。");
+        feedback(isApproval ? "已批准配对！正在等待手机自动领取凭据（通常 2 秒内自动进入工作台）。" : "同步范围与空间权限已即时生效。");
       })),
       mkBtn("取消", "ghost", closeEditor),
     );
     box.append(h3, scopeRow, grpBox, note, form, acts);
     host.replaceChildren(box);
+    requestAnimationFrame(() => {
+      try { box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
+    });
   }
 
   function render() {
@@ -288,14 +297,26 @@
     else kw.hidden = true;
 
     const pend = $m("mobile-pending");
-    pend.replaceChildren(...((state.pending || []).length ? state.pending.map((item) => {
+    const pendNodes = (state.pending || []).map((item) => {
       const card = document.createElement("div");
       card.className = "acm-request";
       const txt = document.createElement("span");
       txt.innerHTML = `<strong>${esc(item.label)}</strong> · 8 位确认码 <code style="font-size:15px">${esc(item.confirmation)}</code>`;
       card.append(txt, mkBtn("核对并授权", "primary", () => showEditor(item, true)));
       return card;
-    }) : [Object.assign(document.createElement("p"), { className: "acm-meta", textContent: "暂无待确认的配对请求。" })]));
+    });
+    for (const item of (state.approving || [])) {
+      const card = document.createElement("div");
+      card.className = "acm-request";
+      card.style.borderColor = "var(--accent, #067c62)";
+      const txt = document.createElement("span");
+      txt.innerHTML = `✅ <strong>${esc(item.label)}</strong>（确认码 <code>${esc(item.confirmation)}</code>）已批准，正等待手机自动领取凭据（余 ${Number(item.expiresIn || 0)} 秒；若手机停在等待页，请在手机点「立即检查授权状态」）`;
+      card.append(txt);
+      pendNodes.push(card);
+    }
+    pend.replaceChildren(...(pendNodes.length ? pendNodes : [
+      Object.assign(document.createElement("p"), { className: "acm-meta", textContent: "暂无待确认的配对请求。" }),
+    ]));
 
     const devs = $m("mobile-devices");
     devs.replaceChildren(...((state.devices || []).length ? state.devices.map((item) => {
@@ -359,10 +380,15 @@
   }
 
   async function load() {
+    const prevApproving = (state?.approving || []).length;
+    const prevDevices = (state?.devices || []).length;
     const cur = await api("/api/human/mobile");
     if (JSON.stringify(cur) === JSON.stringify(state) && $m("mobile-admin-state").textContent) return;
     state = cur;
     render();
+    if (prevApproving > 0 && (cur.devices || []).length > prevDevices) {
+      feedback("🎉 手机已完成凭据领取并成功连接工作台！");
+    }
   }
 
   window.openMobileAdmin = () => {

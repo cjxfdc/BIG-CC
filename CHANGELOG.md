@@ -1,3 +1,11 @@
+## v2.6.30.3 (2026-12-22)
+
+### Mobile Pairing & Connection Overhaul
+- **Fix mobile pending-pair auto-poll**: Fixed mobile.js timer missing st.pendingPair polling so the phone now automatically polls /pair/finish every 1.5s and enters the workbench immediately once the PC approves (and survives transient network drops without dropping pending state).
+- **Eliminate blank "正在连接" dead-end screen**: Fixed startup 401 fallback and bare-origin submission in mobile.js + 
+ative-bridge.js; added inline health probe (🩺 测通), retry button, manual check button (立即检查授权状态), cancel button, and clickable topbar connection status.
+- **Fix native SSE EOF reconnect**: Reconnect and resync automatically when Tailscale/proxy closes an idle fetch SSE stream cleanly.
+- **Desktop pairing approval UX**: Moved #mobile-editor directly under pending requests with smooth auto-scroll, defaulted new approvals to ll_spaces, made feedback banner sticky, and added pproving state in dmin_state() so approved devices never vanish between PC approval and phone token pickup.
 # AgentChat 稳定版更新记录
 
 查看 [AgentChat 使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md)。

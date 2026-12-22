@@ -48,6 +48,8 @@
     sseAbort: null,
     sseLastId: 0,
     sseBackoff: 2000,
+    pairPollTimer: null,
+    finishingPair: false,
     polling: false,
     noticeTimer: null,
     entryComposing: false,
@@ -380,6 +382,22 @@
     }
   }
 
+  function stopPairPoll() {
+    if (st.pairPollTimer) {
+      clearTimeout(st.pairPollTimer);
+      st.pairPollTimer = null;
+    }
+  }
+
+  function schedulePairPoll(delayMs = 1500) {
+    stopPairPoll();
+    if (!st.pendingPair) return;
+    st.pairPollTimer = setTimeout(() => {
+      st.pairPollTimer = null;
+      if (st.pendingPair && !document.hidden) finishPair();
+    }, delayMs);
+  }
+
   function connectSSE() {
     stopSSE();
     if (!st.device || document.hidden) return;
@@ -421,12 +439,13 @@
               }
             }
           }
+          if (!ctrl.signal.aborted) throw new Error("SSE stream closed");
         } catch (_) {
           if (ctrl.signal.aborted) return;
           setOnline(false);
           const wait = st.sseBackoff;
           st.sseBackoff = Math.min(15000, st.sseBackoff * 2);
-          setTimeout(() => { if (st.device && !document.hidden) connectSSE(); }, wait);
+          setTimeout(() => { if (st.device && !document.hidden) { connectSSE(); refresh(); } }, wait);
         }
       })();
       return;
@@ -452,10 +471,12 @@
   function signedOut(msg, wipeStorage = false) {
     st.authEpoch += 1;
     stopSSE();
+    stopPairPoll();
     closeSheet(true);
     for (const rid of [...st.roomAborts.keys()]) abortRoomRequests(rid);
     st.device = null;
     st.pendingPair = false;
+    st.finishingPair = false;
     st.selectedRoom = "";
     st.rooms.clear();
     st.spaces = [];
@@ -478,9 +499,15 @@
     $("#pair-screen").hidden = false;
     $("#pair-form").hidden = !pairCode;
     $("#pair-pending").hidden = true;
+    if ($("#pair-retry-row")) $("#pair-retry-row").hidden = true;
     $("#confirmation").textContent = "";
     $("#pair-help").textContent = msg || "在电脑打开「远程手机控制」，通过私网 HTTPS 生成二维码并扫码配对。";
-    setOnline(false, "等待配对");
+    setOnline(false, pairCode ? "待提交配对" : "等待配对");
+    if (pairCode) {
+      requestAnimationFrame(() => {
+        try { $("#pair-form").scrollIntoView({ behavior: "smooth", block: "center" }); } catch (_) {}
+      });
+    }
   }
 
   function handleError(err) {
@@ -1024,33 +1051,104 @@
     }
   }
 
-  async function finishPair() {
+  async function probeHealth() {
+    const t0 = Date.now();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
     try {
-      const res = await api("/pair/finish", {});
-      st.pendingPair = Boolean(res.pending);
-      if (res.pending) {
-        $("#pair-pending").hidden = false;
-        $("#pair-form").hidden = true;
-        $("#confirmation").textContent = res.confirmation;
-        setOnline(false, "等待电脑确认");
-      } else {
-        if (res.token && NATIVE?.saveToken) await NATIVE.saveToken(res.token);
-        pairCode = null;
-        await bootSignedIn();
+      const res = await fetch(apiBase() + "/health", { cache: "no-store", redirect: "error", signal: ctrl.signal });
+      const data = await res.json().catch(() => ({}));
+      const ms = Date.now() - t0;
+      if (res.ok && data.ok) {
+        const msg = `✅ 电脑端连通正常（延迟 ${ms} ms）。若尚未进入工作台，请点击「重试连接电脑」或重新扫码配对。`;
+        $("#pair-help").textContent = msg;
+        showNotice(`电脑端连通正常（${ms} ms）`);
+        return true;
       }
+      const msg = `⚠️ 电脑端返回 HTTP ${res.status}（可能是电脑未点击开启「远程手机控制」）。`;
+      $("#pair-help").textContent = msg;
+      showNotice(msg);
+      return false;
     } catch (err) {
-      if (err.status === 401 && st.pendingPair && !pairCode) signedOut(err.message, true);
-      st.pendingPair = false;
+      const msg = err.name === "AbortError"
+        ? "⚠️ 连接电脑超时（8 秒无响应）：请确认手机 Tailscale 已连接且电脑未休眠。"
+        : `⚠️ 无法连接电脑（${err.message || "网络错误"}）：请检查手机 Tailscale 与 DNS 设置。`;
+      $("#pair-help").textContent = msg;
+      showNotice(msg);
+      return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  async function bootSignedIn() {
-    const dev = await api("/device");
+  function showConnectFailure(err) {
+    setOnline(false, "连接失败");
+    $("#app-shell").hidden = true;
+    $("#pair-screen").hidden = false;
+    $("#pair-form").hidden = !pairCode;
+    $("#pair-pending").hidden = !st.pendingPair;
+    if ($("#pair-retry-row")) $("#pair-retry-row").hidden = false;
+    const reason = err?.message || "请确认手机 Tailscale 已连接、电脑 AgentChat 已开启「远程手机控制」";
+    $("#pair-help").textContent = `暂时无法连接电脑端：${reason}`;
+  }
+
+  async function finishPair({ manual = false, fromBoot = false } = {}) {
+    if (st.finishingPair) return;
+    st.finishingPair = true;
+    const statusEl = $("#pair-pending-status");
+    if (manual && statusEl) statusEl.textContent = "正在向电脑查询授权状态…";
+    try {
+      const res = await api("/pair/finish", {}, { timeoutMs: 12000 });
+      st.pendingPair = Boolean(res.pending);
+      if (res.pending) {
+        $("#pair-screen").hidden = false;
+        $("#app-shell").hidden = true;
+        $("#pair-pending").hidden = false;
+        $("#pair-form").hidden = true;
+        if ($("#pair-retry-row")) $("#pair-retry-row").hidden = true;
+        $("#confirmation").textContent = res.confirmation;
+        if (statusEl) {
+          statusEl.textContent = `电脑核对确认码并点「确认配对并生效」后会自动进入（上次检测 ${fmtTime(Date.now())}）`;
+        }
+        setOnline(false, "等待电脑确认");
+        schedulePairPoll(1500);
+      } else {
+        stopPairPoll();
+        if (res.token && NATIVE?.saveToken) await NATIVE.saveToken(res.token);
+        pairCode = null;
+        setOnline(true, "已授权，正在进入…");
+        await bootSignedIn(12000);
+      }
+    } catch (err) {
+      if (err.status === 401) {
+        stopPairPoll();
+        st.pendingPair = false;
+        if (!pairCode) {
+          signedOut(fromBoot ? "当前尚未配对或授权已失效，请重新扫码配对。" : (err.message || "配对已失效，请重新扫码。"), true);
+        }
+      } else if (st.pendingPair) {
+        if (statusEl) statusEl.textContent = `连接波动（${err.message || "网络暂不可达"}），2 秒后自动重试…`;
+        schedulePairPoll(2500);
+      } else if (fromBoot) {
+        showConnectFailure(err);
+      } else if (manual) {
+        showNotice(err.message || "查询授权状态失败，请重试");
+      }
+    } finally {
+      st.finishingPair = false;
+    }
+  }
+
+  async function bootSignedIn(timeoutMs = 15000) {
+    stopPairPoll();
+    const dev = await api("/device", undefined, { timeoutMs });
     st.device = dev;
+    st.pendingPair = false;
     st.expiresAt = dev.expiresAt || (Date.now() + (dev.expiresIn || 3600) * 1000);
     st.keepAlive = dev.keepAlive || null;
     st.desktopFocus = dev.desktopFocus || null;
     $("#pair-screen").hidden = true;
+    if ($("#pair-retry-row")) $("#pair-retry-row").hidden = true;
     $("#app-shell").hidden = false;
     syncLayout();
     await loadOverview();
@@ -1068,6 +1166,29 @@
       await enterRoom(lastRid, false, "chat");
     }
     connectSSE();
+  }
+
+  async function tryBootSignedIn() {
+    $("#app-shell").hidden = true;
+    $("#pair-screen").hidden = false;
+    $("#pair-form").hidden = true;
+    $("#pair-pending").hidden = true;
+    if ($("#pair-retry-row")) $("#pair-retry-row").hidden = false;
+    $("#pair-help").textContent = "正在连接电脑端工作台…";
+    setOnline(false, "正在连接…");
+    try {
+      await bootSignedIn(12000);
+    } catch (err) {
+      if (err.status === 401) {
+        if (NATIVE?.hasPairSecret && !NATIVE.hasPairSecret()) {
+          signedOut("当前尚未配对或授权已失效，请重新扫码配对。", true);
+        } else {
+          await finishPair({ fromBoot: true });
+        }
+      } else {
+        showConnectFailure(err);
+      }
+    }
   }
 
   // 安全发送（审计 §三.3）：发前先持久化 pendingOp，断网/重载后查回执再决定按原单号重试
@@ -1505,15 +1626,61 @@
   $("#pair-form").onsubmit = async (ev) => {
     ev.preventDefault();
     if (!pairCode) return;
+    const btn = $("#pair-submit-btn") || $("#pair-form button[type='submit']");
+    const prevTxt = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "正在向电脑申请配对…"; }
     try {
-      const res = await api("/pair", { code: pairCode, label: $("#device-label").value.trim() });
+      const label = $("#device-label").value.trim() || "我的手机";
+      const res = await api("/pair", { code: pairCode, label }, { timeoutMs: 12000 });
       if (res.pairSecret && NATIVE?.savePairSecret) await NATIVE.savePairSecret(res.pairSecret);
       st.pendingPair = Boolean(res.pending);
-      await finishPair();
       if (st.pendingPair) pairCode = null;
+      await finishPair();
     } catch (err) {
-      showNotice(err.message);
+      if (err.status === 403) {
+        pairCode = null;
+        signedOut(err.message || "配对二维码已失效，请在电脑端重新生成后扫码。", false);
+      } else {
+        $("#pair-help").textContent = `申请配对失败：${err.message || "无法连接电脑端，请检查 Tailscale 后重试"}`;
+        if ($("#pair-retry-row")) $("#pair-retry-row").hidden = false;
+      }
+      showNotice(err.message || "申请配对失败");
       handleError(err);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prevTxt || "申请配对"; }
+    }
+  };
+
+  if ($("#pair-check-now")) {
+    $("#pair-check-now").onclick = () => finishPair({ manual: true });
+  }
+  if ($("#pair-cancel")) {
+    $("#pair-cancel").onclick = () => {
+      pairCode = null;
+      signedOut("已取消当前配对，请重新扫描电脑端配对二维码。", true);
+    };
+  }
+  if ($("#pair-retry-btn")) {
+    $("#pair-retry-btn").onclick = () => {
+      if (st.pendingPair) finishPair({ manual: true });
+      else if (pairCode) $("#pair-form").requestSubmit();
+      else tryBootSignedIn();
+    };
+  }
+  if ($("#pair-probe-btn")) {
+    $("#pair-probe-btn").onclick = () => probeHealth();
+  }
+  $("#connection").onclick = () => {
+    if (st.pendingPair) {
+      finishPair({ manual: true });
+    } else if (st.device) {
+      showNotice("正在重新同步电脑状态…");
+      refresh();
+      connectSSE();
+    } else if (!pairCode && (!NATIVE?.hasSession || NATIVE.hasSession())) {
+      tryBootSignedIn();
+    } else if (!NATIVE?.hasOrigin || NATIVE.hasOrigin()) {
+      probeHealth();
     }
   };
 
@@ -1782,11 +1949,18 @@
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", scheduleSyncLayout);
   }
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && st.device) { refresh(); connectSSE(); }
-  });
-  window.addEventListener("pageshow", () => { if (st.device) { refresh(); connectSSE(); } });
-  window.addEventListener("online", () => { if (st.device) { refresh(); connectSSE(); } });
+  function onResumeVisible() {
+    if (document.hidden) return;
+    if (st.pendingPair) {
+      finishPair();
+    } else if (st.device) {
+      refresh();
+      connectSSE();
+    }
+  }
+  document.addEventListener("visibilitychange", onResumeVisible);
+  window.addEventListener("pageshow", onResumeVisible);
+  window.addEventListener("online", onResumeVisible);
 
   // 启动（审计 §三.3：严禁在核实会话前提前清 sessionStorage/localStorage！）
   syncLayout();
@@ -1804,23 +1978,24 @@
         if (pairCode) history.replaceState(null, "", location.pathname);
       }
     }
-    if (pairCode || (NATIVE?.hasOrigin && !NATIVE.hasOrigin())) {
-      signedOut(pairCode ? "" : "请先在下方粘贴电脑端生成的私网配对链接（https://.../#pair=...）。", false);
+    if (pairCode) {
+      signedOut("已识别配对二维码，请确认设备名称后点击「申请配对」。", false);
+    } else if (NATIVE?.hasOrigin && !NATIVE.hasOrigin()) {
+      signedOut("请点击上方「📷 扫码配对」扫描电脑二维码，或粘贴包含 #pair= 的完整配对链接。", false);
+    } else if (NATIVE?.hasSession && !NATIVE.hasSession()) {
+      signedOut("已记录电脑入口，请扫描电脑端新生成的配对二维码完成配对。", false);
+    } else if (NATIVE?.hasPairSecret?.() && !NATIVE?.hasToken?.()) {
+      st.pendingPair = true;
+      await finishPair({ fromBoot: true });
     } else {
-      $("#pair-screen").hidden = true;
-      $("#app-shell").hidden = true;
-      bootSignedIn().catch((err) => {
-        if (err.status === 401) {
-          finishPair().catch(() => signedOut(err.message, true));
-        } else {
-          setOnline(false);
-          $("#pair-screen").hidden = false;
-          $("#pair-help").textContent = "暂时无法连接电脑端，请确认网络和远程服务已开启后刷新。";
-        }
-      });
+      await tryBootSignedIn();
     }
   })();
   setInterval(() => {
+    if (st.pendingPair && !document.hidden && !st.finishingPair) {
+      finishPair();
+      return;
+    }
     if (st.device && st.expiresAt && Date.now() >= st.expiresAt) {
       signedOut("手机会话已到期，请在电脑端重新配对。", true);
       return;
