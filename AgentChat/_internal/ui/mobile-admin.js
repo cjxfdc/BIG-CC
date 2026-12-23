@@ -185,12 +185,14 @@
     scopeRow.className = "acm-row";
     scopeRow.style.marginBottom = "8px";
     const curScope = item.scopeMode || (isApproval ? "all_spaces" : "allowlist");
-    const curDefaultDl = (item.defaultCaps || []).includes("download");
+    const curDefCaps = new Set(item.defaultCaps || ["view"]);
+    const curDefaultDl = curDefCaps.has("download");
+    const curFullCtrl = ["view", "write", "dispatch", "control", "decide", "download", "upload", "ops"].every((c) => curDefCaps.has(c));
     scopeRow.innerHTML = `
       <label style="font-size:12.5px">同步范围：
         <select id="ed-scope-mode">
           <option value="allowlist" ${curScope === "allowlist" ? "selected" : ""}>指定空间白名单（仅下方勾选空间可见）</option>
-          <option value="all_spaces" ${curScope === "all_spaces" ? "selected" : ""}>自动同步现有与今后新建空间（新空间默认只读，私密空间除外）</option>
+          <option value="all_spaces" ${curScope === "all_spaces" ? "selected" : ""}>自动同步现有与今后新建空间（私密空间除外）</option>
         </select>
       </label>
       <label style="font-size:12.5px">本次有效期：
@@ -201,10 +203,22 @@
           <option value="168" selected>7 天（主力手机）</option>
         </select>
       </label>
+      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;border:1px solid var(--accent,#067c62);background:rgba(6,124,98,.08)" title="一键授予与电脑一致的全权操控（查看/发言/派单/控场/拍板/WPS下载/上传/值守启停）；修改CLI命令与任意系统目录仍仅限电脑端">
+        <input type="checkbox" id="ed-full-control" ${curFullCtrl ? "checked" : ""}> <strong>⚡ 主力全权操控（与电脑功能同步）</strong>
+      </label>
       <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px" title="开启后手机端可直接用 WPS 等外部应用打开空间文档原件（下载后无法远程收回）">
-        <input type="checkbox" id="ed-default-download" ${curDefaultDl ? "checked" : ""}> 允许手机用 WPS/外部应用打开原件（全空间下载）
+        <input type="checkbox" id="ed-default-download" ${curDefaultDl ? "checked" : ""}> 允许手机用 WPS/外部应用打开原件
       </label>
     `;
+    const fullChk = scopeRow.querySelector("#ed-full-control");
+    const dlChk = scopeRow.querySelector("#ed-default-download");
+    const scopeSel = scopeRow.querySelector("#ed-scope-mode");
+    fullChk.onchange = () => {
+      if (fullChk.checked) {
+        scopeSel.value = "all_spaces";
+        dlChk.checked = true;
+      }
+    };
 
     // 可信项目组预授发言+派单（仅全同步模式可选）
     const grpBox = document.createElement("div");
@@ -231,11 +245,13 @@
         }
         const scopeMode = box.querySelector("#ed-scope-mode").value;
         const ttlHours = Number(box.querySelector("#ed-ttl-hours").value || 168);
-        const allowDefaultDl = Boolean(box.querySelector("#ed-default-download")?.checked);
-        const defaultCaps = allowDefaultDl ? ["view", "download"] : ["view"];
+        const fullCtrl = Boolean(box.querySelector("#ed-full-control")?.checked);
+        const allowDefaultDl = fullCtrl || Boolean(box.querySelector("#ed-default-download")?.checked);
+        const ALL_CAPS = ["view", "write", "dispatch", "control", "decide", "download", "upload", "ops"];
+        const defaultCaps = fullCtrl ? ALL_CAPS : (allowDefaultDl ? ["view", "download"] : ["view"]);
         const groupGrants = {};
         box.querySelectorAll(".ed-grp-chk:checked").forEach((c) => {
-          groupGrants[c.value] = allowDefaultDl ? ["view", "write", "dispatch", "download"] : ["view", "write", "dispatch"];
+          groupGrants[c.value] = fullCtrl ? ALL_CAPS : (allowDefaultDl ? ["view", "write", "dispatch", "download"] : ["view", "write", "dispatch"]);
         });
         state = await postAdmin(isApproval ? "approve" : "grants", {
           grants, scopeMode, defaultCaps, groupGrants, ttlHours,

@@ -1,3 +1,11 @@
+## v2.6.31.0 (2026-12-23)
+
+### Mobile Desktop-Parity Remote Control
+- **Member & Bridge Process Control**: Top member status strip with live state dots, tap-to-manage member sheet (start/stop/restart managed CLI bridges individually or all at once, view live sanitized bridge logs, mute/unmute individual member guard, quick @mention), room Token/calls monitor (⚡ 监控), and global fuse (🛡️ 总熔断).
+- **Full Space Lifecycle & Search**: Search/filter spaces by name/group/topic, pinned spaces first, create new spaces from mobile, edit room name/group/topic/mode/pin/done/archive, search room history (🔍), and export Markdown (📤) directly into WPS/external apps.
+- **Chat, Tasks & Artifact Closure**: Quick @成员 bar above composer, on-demand AI thought viewer (💭 思考), pin/unpin & recall messages with pinned banner, toggle & delete dynamic tasks, and 1-tap 📌 登记留存 for workspace files right from mobile.
+- **1-Click Desktop Full-Control Preset**: Added ⚡ 主力全权操控 preset in desktop mobile-admin.js granting full daily remote-control capabilities in one click while keeping high-risk CLI command edits and arbitrary host paths desktop-only.
+- **Updater Reliability**: Added automatic retry in MobileApkUpdater for transient GitHub DNS/network blips.
 ## v2.6.30.5 (2026-12-22)
 
 ### Native Mobile External File Opener (WPS / System Apps)

@@ -68,6 +68,12 @@
           <button id="logout-btn" class="sm-btn" type="button" title="退出并吊销本机设备授权">退出</button>
         </div>
       </div>
+      <div class="rail-tools row-gap">
+        <button id="btn-new-space" class="sm-btn primary" type="button" hidden>+ 新建空间</button>
+        <button id="btn-workboard" class="sm-btn" type="button">📊 总览</button>
+        <button id="btn-global-fuse" class="sm-btn" type="button" hidden>🛡️ 总熔断</button>
+      </div>
+      <input id="space-filter" class="space-filter" type="search" autocomplete="off" placeholder="搜索空间或分组…">
       <div id="continue-card" class="continue-card" hidden>
         <div class="meta">电脑当前项目</div>
         <strong id="continue-title"></strong>
@@ -87,16 +93,22 @@
       <section id="room-stage" class="room-stage" hidden>
         <div class="room-head">
           <div class="room-title-box">
-            <h2 id="room-name"></h2>
+            <div class="row-gap" style="gap:6px"><h2 id="room-name"></h2><span id="room-mode-badge" class="badge" hidden></span></div>
             <div id="room-status" class="meta"></div>
           </div>
           <div class="room-actions">
             <button id="btn-discussion" class="sm-btn" type="button" hidden></button>
             <button id="btn-reopen" class="sm-btn" type="button" hidden>开启新一轮</button>
             <button id="btn-control" class="sm-btn" type="button" hidden></button>
+            <button id="btn-guard" class="sm-btn" type="button" title="本群 Token 与成员值守监控">⚡ 监控</button>
+            <button id="btn-search" class="sm-btn" type="button" title="搜索本群历史消息">🔍</button>
+            <button id="btn-export" class="sm-btn" type="button" hidden title="导出 Markdown 对话记录">📤</button>
+            <button id="btn-room-edit" class="sm-btn" type="button" hidden title="修改空间名称/分组/模式/置顶/归档">⚙</button>
             <button id="btn-ops" class="sm-btn" type="button">查回执</button>
           </div>
         </div>
+        <div id="members-strip" class="members-strip" hidden></div>
+        <div id="pinned-bar" class="pinned-bar" hidden></div>
 
         <!-- 对话区 -->
         <div id="chat-view" class="view-pane">
@@ -138,6 +150,7 @@
             </select></label>
             <label>指定#<input id="pref-seqs" placeholder="如 1,5"></label>
           </div>
+          <div id="quick-at-bar" class="quick-at-bar" hidden></div>
           <textarea id="entry" rows="2" maxlength="20000" placeholder="输入要求或 @成员 继续工作…"></textarea>
           <div class="composer-row">
             <select id="mention-select" aria-label="选择要提及的成员"><option value="">@ 成员</option></select>

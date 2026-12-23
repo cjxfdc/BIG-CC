@@ -78,7 +78,8 @@ final class AgentChatPairing {
         String rawPath = uri.getRawPath();
         if (rawPath == null || rawPath.contains("..")
                 || !(rawPath.matches("^/api/mobile/v1/spaces/room_[a-f0-9]+/artifacts/av_[a-f0-9]+$")
-                     || rawPath.matches("^/api/mobile/v1/spaces/room_[a-f0-9]+/workspace-file/download$"))) {
+                     || rawPath.matches("^/api/mobile/v1/spaces/room_[a-f0-9]+/workspace-file/download$")
+                     || rawPath.matches("^/api/mobile/v1/spaces/room_[a-f0-9]+/export$"))) {
             throw new SecurityException("仅允许从已配对电脑下载空间成果文件");
         }
         return new URL(requested);

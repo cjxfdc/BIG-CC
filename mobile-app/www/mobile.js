@@ -32,6 +32,11 @@
     sheetRoomId: "",    // 记录当前弹窗所属空间，撤权即秒关并清空 DOM
     spaces: [],
     inbox: [],
+    globalPaused: false,
+    canGlobalPause: false,
+    canCreateSpace: false,
+    roomModes: [],
+    spaceQuery: "",
     desktopFocus: null,
     followDesktop: false,
     selectedRoom: "",
@@ -535,6 +540,13 @@
 
   function renderSpaces() {
     $("#host-name").textContent = (st.device?.hostName || "本机电脑") + (st.device?.label ? " · " + st.device.label : "");
+    if ($("#btn-new-space")) $("#btn-new-space").hidden = !st.canCreateSpace;
+    const fuseBtn = $("#btn-global-fuse");
+    if (fuseBtn) {
+      fuseBtn.hidden = !st.canGlobalPause;
+      fuseBtn.textContent = st.globalPaused ? "🔴 已总熔断·点恢复" : "🛡️ 总熔断";
+      fuseBtn.classList.toggle("global-fuse-on", Boolean(st.globalPaused));
+    }
     const f = st.desktopFocus;
     const cont = $("#continue-card");
     if (f && f.roomId && st.spaces.some((s) => s.id === f.roomId)) {
@@ -548,13 +560,20 @@
     }
 
     const ul = $("#spaces-list");
-    if (!st.spaces.length) {
-      ul.innerHTML = '<li class="meta">暂无已授权空间，请在电脑端勾选授权。</li>';
+    const q = (st.spaceQuery || "").trim().toLowerCase();
+    const visibleSpaces = q
+      ? st.spaces.filter((sp) => (sp.name || "").toLowerCase().includes(q) || (sp.groupName || "").toLowerCase().includes(q) || (sp.topic || "").toLowerCase().includes(q))
+      : st.spaces;
+    if (!visibleSpaces.length) {
+      ul.innerHTML = `<li class="meta">${q ? "未搜索到匹配的空间。" : "暂无已授权空间，请在电脑端勾选授权。"}</li>`;
       return;
     }
-    // 按与电脑端一致的项目分组展示
+    // 置顶空间优先，再按项目分组展示（与电脑端一致）
+    const pinnedList = visibleSpaces.filter((sp) => sp.pinned);
+    const normalList = visibleSpaces.filter((sp) => !sp.pinned);
     const grouped = new Map();
-    for (const sp of st.spaces) {
+    if (pinnedList.length) grouped.set("📌 置顶空间", pinnedList);
+    for (const sp of normalList) {
       const g = (sp.groupName || "").trim() || "未分组空间";
       if (!grouped.has(g)) grouped.set(g, []);
       grouped.get(g).push(sp);
@@ -571,9 +590,11 @@
         if (a.inbox) badges.push(`<span class="badge warn">待办 ${a.inbox}</span>`);
         if (a.exceptions) badges.push(`<span class="badge err">异常 ${a.exceptions}</span>`);
         if (sp.paused) badges.push('<span class="badge warn">已暂停</span>');
+        if (sp.status === "done") badges.push('<span class="badge">已完成</span>');
+        if (sp.modeName) badges.push(`<span class="badge">${esc(sp.modeName)}</span>`);
         if (f?.roomId === sp.id) badges.push('<span class="badge run">电脑正看</span>');
         htmlParts.push(`<li><button type="button" class="space-item" data-space="${esc(sp.id)}" data-active="${String(sp.id === st.selectedRoom)}">` +
-          `<span style="display:grid;gap:3px"><strong>${esc(sp.name)}</strong><span class="meta">${(sp.capabilities || []).length} 项权限 · 成果 ${a.artifacts || 0}</span></span>` +
+          `<span style="display:grid;gap:3px"><strong>${sp.pinned ? "📌 " : ""}${esc(sp.name)}</strong><span class="meta">${(sp.capabilities || []).length} 项权限 · 成果 ${a.artifacts || 0}</span></span>` +
           `<span class="badges">${badges.join("")}</span></button></li>`);
       }
     }
@@ -640,8 +661,14 @@
     if (curR) { curR._msgSig = ""; curR._liveHtml = ""; curR._membersSig = ""; }
     st.entryComposing = false;
     $("#room-stage").hidden = false;
-    $("#room-name").textContent = room.name;
+    $("#room-name").textContent = (room.pinned ? "📌 " : "") + room.name;
+    const modeBadge = $("#room-mode-badge");
+    if (modeBadge) {
+      modeBadge.hidden = !room.modeName;
+      modeBadge.textContent = room.modeName || "";
+    }
     const statusBits = [`第 ${room.round} 轮`, room.discussing ? "讨论中" : "自由执行"];
+    if (room.status === "done") statusBits.push("已完成");
     if (room.paused) statusBits.push("已暂停");
     if (room.globalPaused) statusBits.push("全局暂停");
     if (room.locked) statusBits.push(`终稿锁定 #${room.finalDeliverySeq}`);
@@ -650,6 +677,46 @@
     const btnCtrl = $("#btn-control");
     btnCtrl.hidden = !caps.has("control");
     btnCtrl.textContent = room.paused ? "恢复空间" : "暂停空间";
+    if ($("#btn-guard")) {
+      const gs = info.guardSummary || {};
+      $("#btn-guard").textContent = `⚡ ${gs.calls || 0}次`;
+    }
+    if ($("#btn-export")) $("#btn-export").hidden = !caps.has("download");
+    if ($("#btn-room-edit")) $("#btn-room-edit").hidden = !caps.has("control");
+
+    // 顶部成员状态条 + 快捷全员启停
+    const memStrip = $("#members-strip");
+    if (memStrip) {
+      const mems = info.members || [];
+      memStrip.hidden = !mems.length;
+      if (mems.length) {
+        const hasOps = caps.has("ops") && mems.some((m) => m.hasBridgeCfg || m.bridgeRunning);
+        const chips = mems.map((m) => {
+          const stKey = m.muted ? "muted" : (m.liveness?.state || (m.online ? "online" : "offline"));
+          const leadTag = m.isLead ? "★" : "";
+          return `<button type="button" class="mem-chip" data-open-member="${esc(rid)}:${esc(m.id)}" data-state="${esc(stKey)}" data-muted="${String(Boolean(m.muted))}">` +
+            `<i aria-hidden="true"></i><span>${leadTag}${esc(m.name)}</span>` +
+            (m.liveness?.label ? `<span class="meta">${esc(m.liveness.label)}</span>` : "") + `</button>`;
+        }).join("");
+        const opsBtns = hasOps
+          ? `<button type="button" class="sm-btn" style="flex:0 0 auto;min-height:28px;padding:2px 8px" data-bridge-all="${esc(rid)}:start_all">▶全启</button>` +
+            `<button type="button" class="sm-btn" style="flex:0 0 auto;min-height:28px;padding:2px 8px" data-bridge-all="${esc(rid)}:stop_all">⏹全停</button>`
+          : "";
+        memStrip.innerHTML = chips + opsBtns;
+      }
+    }
+
+    // 置顶消息横条
+    const pinBar = $("#pinned-bar");
+    if (pinBar) {
+      const pinnedMsgs = r.messages.filter((m) => m.pinned);
+      pinBar.hidden = !pinnedMsgs.length;
+      if (pinnedMsgs.length) {
+        pinBar.innerHTML = `<span style="flex:0 0 auto">📌 置顶(${pinnedMsgs.length})</span>` + pinnedMsgs.slice(-3).map((pm) =>
+          `<button type="button" class="sm-btn" style="min-height:26px;padding:2px 8px;flex:0 0 auto" data-jump-msg="${esc(pm.id)}">#${pm.seq} ${esc((pm.text || "").slice(0, 18))}</button>`
+        ).join("");
+      }
+    }
     const btnDisc = $("#btn-discussion");
     if (caps.has("control") && !room.locked && room.status !== "ended") {
       btnDisc.hidden = false;
@@ -668,9 +735,9 @@
     const atBottom = oldH - oldTop - chatPane.clientHeight < 80;
     setIfDiff($("#btn-older"), "hidden", !r.older);
     const msgSig = [
-      rid, room.locked ? 1 : 0, caps.has("write") ? 1 : 0, caps.has("dispatch") ? 1 : 0, caps.has("decide") ? 1 : 0,
+      rid, room.locked ? 1 : 0, caps.has("write") ? 1 : 0, caps.has("dispatch") ? 1 : 0, caps.has("decide") ? 1 : 0, caps.has("control") ? 1 : 0,
       r.messages.length,
-      r.messages.map((m) => `${m.id}:${m.seq}:${m.text?.length || 0}:${m.routing ? JSON.stringify(m.routing) : ""}`).join("|"),
+      r.messages.map((m) => `${m.id}:${m.seq}:${m.pinned ? 1 : 0}:${m.hasThought ? 1 : 0}:${m.text?.length || 0}:${m.routing ? JSON.stringify(m.routing) : ""}`).join("|"),
     ].join("#");
     if (r._msgSig !== msgSig) {
       r._msgSig = msgSig;
@@ -703,12 +770,17 @@
           }
           if (lines.length) rtHtml = `<div class="routing-box">${lines.join("")}</div>`;
         }
-        const replyBtn = (m.authorType !== "system" && caps.has("write"))
-          ? `<button type="button" class="sm-btn" data-reply="${esc(m.id)}:${m.seq}">回复</button>` : "";
+        const footBtns = [];
+        if (m.hasThought) footBtns.push(`<button type="button" class="sm-btn" data-show-thought="${esc(rid)}:${esc(m.id)}">💭 思考</button>`);
+        if (m.authorType !== "system" && caps.has("write")) footBtns.push(`<button type="button" class="sm-btn" data-reply="${esc(m.id)}:${m.seq}">回复</button>`);
+        if (m.authorType !== "system" && caps.has("write")) footBtns.push(`<button type="button" class="sm-btn" data-pin-msg="${esc(rid)}:${esc(m.id)}">${m.pinned ? "取消置顶" : "📌置顶"}</button>`);
+        if (m.authorType !== "system" && (caps.has("control") || (m.authorType === "human" && caps.has("write")))) {
+          footBtns.push(`<button type="button" class="sm-btn" data-recall-msg="${esc(rid)}:${esc(m.id)}">撤回</button>`);
+        }
         return `<li class="msg ${cls}" id="m-${esc(m.id)}">` +
-          (m.authorType !== "system" ? `<div class="msg-head"><strong>${esc(m.authorName)}</strong><span>#${m.seq}</span><span>${esc(fmtDate(m.ts))}</span></div>` : "") +
+          (m.authorType !== "system" ? `<div class="msg-head"><strong>${m.pinned ? "📌 " : ""}${esc(m.authorName)}</strong><span>#${m.seq}</span><span>${esc(fmtDate(m.ts))}</span></div>` : "") +
           `<div class="msg-body">${esc(m.text)}</div>` +
-          `${rtHtml}${replyBtn ? `<div class="msg-foot">${replyBtn}</div>` : ""}</li>`;
+          `${rtHtml}${footBtns.length ? `<div class="msg-foot">${footBtns.join("")}</div>` : ""}</li>`;
       }).join("") : '<li class="meta">此空间暂无消息。</li>';
 
       if (page === "before") chatPane.scrollTop = oldTop + chatPane.scrollHeight - oldH;
@@ -749,6 +821,7 @@
 
       const sel = $("#mention-select");
       setIfDiff(sel, "disabled", !caps.has("dispatch") || blocked);
+      const quickBar = $("#quick-at-bar");
       const membersSig = (info.members || []).map((m) => `${m.name}:${m.mode}`).join("|");
       if (r._membersSig !== membersSig) {
         r._membersSig = membersSig;
@@ -757,19 +830,28 @@
           `<option value="${esc(m.name)}">${esc(m.name)} (${esc(MODE_LBL[m.mode] || m.mode)})</option>`
         ).join("");
         sel.value = curVal;
+        if (quickBar) {
+          quickBar.innerHTML = (info.members || []).map((m) =>
+            `<button type="button" class="at-chip" data-quick-at="${esc(m.name)}">@${esc(m.name)}</button>`
+          ).join("");
+        }
       }
+      if (quickBar) setIfDiff(quickBar, "hidden", !caps.has("dispatch") || blocked || !(info.members || []).length);
     } else {
       st.deferredRenderRid = rid;
     }
 
-    // 动态任务清单
+    // 动态任务清单（支持勾选完成与删除）
     $("#task-add-row").hidden = !caps.has("write");
     $("#task-dispatch-btn").hidden = !caps.has("dispatch");
     const tasks = info.tasks || [];
     $("#tasks-list").innerHTML = tasks.length ? tasks.map((t) =>
-      `<li class="card"><label class="row-gap" style="align-items:flex-start;cursor:pointer">` +
+      `<li class="card"><div class="row-gap" style="justify-content:space-between;align-items:flex-start">` +
+      `<label class="row-gap" style="align-items:flex-start;cursor:pointer;flex:1">` +
       `<input type="checkbox" ${t.done ? "checked" : ""} ${caps.has("write") ? "" : "disabled"} data-toggle-task="${esc(rid)}:${t.id}">` +
-      `<span style="${t.done ? "text-decoration:line-through;color:var(--muted)" : ""}">${esc(t.text)}</span></label></li>`
+      `<span style="${t.done ? "text-decoration:line-through;color:var(--muted)" : ""}">${esc(t.text)}${t.assignee ? ` <span class="meta">(@${esc(t.assignee)})</span>` : ""}</span></label>` +
+      (caps.has("write") ? `<button type="button" class="sm-btn" style="min-height:28px;padding:2px 7px" data-delete-task="${esc(rid)}:${t.id}" title="删除任务">✕</button>` : "") +
+      `</div></li>`
     ).join("") : '<li class="meta">当前空间暂无动态任务。</li>';
 
     // 派单任务列表（按 A/B/C 清晰区分）
@@ -823,6 +905,9 @@
           } else if (caps.has("download")) {
             const dlQ = new URLSearchParams({ dirId: f.dirId, path: f.path }).toString();
             actionBtns += `<a class="btn-link sm-btn primary" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/workspace-file/download?${dlQ}" target="_blank" rel="noopener">下载原件</a>`;
+          }
+          if (caps.has("write")) {
+            actionBtns += `<button type="button" class="sm-btn" data-register-ws="${esc(rid)}|${esc(f.dirId)}|${esc(rd.job || "")}|${esc(rd.message || "")}|${esc(f.path)}">📌登记留存</button>`;
           }
         }
         const tag = f.registered ? "已留存" : (f.status === "missing" ? "文件未找到" : "工作区原件");
@@ -1061,6 +1146,10 @@
     }
     st.spaces = newSpaces;
     st.inbox = ib.items || [];
+    st.globalPaused = Boolean(sp.globalPaused);
+    st.canGlobalPause = Boolean(sp.canGlobalPause);
+    st.canCreateSpace = Boolean(sp.canCreateSpace);
+    if (Array.isArray(sp.roomModes)) st.roomModes = sp.roomModes;
     st.epoch = sp.epoch || st.epoch;
     st.catalogVersion = sp.catalogVersion ?? st.catalogVersion;
     st.desktopFocus = sp.desktopFocus || null;
@@ -1962,7 +2051,7 @@
     if (!chk) return;
     const [rid, tid] = chk.dataset.toggleTask.split(":");
     try {
-      await api(`/spaces/${rid}/task`, { operationId: opId(), taskAction: "toggle", taskId: Number(tid), done: chk.checked }, { roomId: rid });
+      await api(`/spaces/${rid}/tasks/${Number(tid)}/toggle`, {}, { roomId: rid });
       await syncRoom(rid);
     } catch (err) {
       chk.checked = !chk.checked;
@@ -1970,12 +2059,352 @@
     }
   });
 
+  // ==================== 桌面全功能操控弹窗（成员值守/监控/搜历史/空间设置/新建/总览/思考链） ====================
+  async function openMemberSheet(rid, aid) {
+    const info = st.rooms.get(rid)?.info;
+    const m = (info?.members || []).find((x) => x.id === aid);
+    if (!m) return;
+    const caps = new Set(info?.capabilities || []);
+    const opsBtns = caps.has("ops") && (m.hasBridgeCfg || m.bridgeRunning)
+      ? `<div class="row-gap">` +
+        (!m.bridgeRunning ? `<button type="button" class="sm-btn primary" id="mem-br-start">▶ 启动值守</button>` : "") +
+        (m.bridgeRunning ? `<button type="button" class="sm-btn danger" id="mem-br-stop">⏹ 停止值守</button>` : "") +
+        `<button type="button" class="sm-btn" id="mem-br-restart">🔄 重启值守</button>` +
+        `</div>`
+      : (!m.hasBridgeCfg ? '<div class="meta">该成员未配置 A 模式托管命令（需在电脑端配置一次）。</div>' : "");
+    const ctrlBtn = caps.has("control")
+      ? `<button type="button" class="sm-btn ${m.muted ? "primary" : "danger"}" id="mem-mute-btn">${m.muted ? "▶ 解除单成员熔断" : "🛡️ 熔断此成员"}</button>`
+      : "";
+    openSheet(`成员 · ${m.name}`, `
+      <div class="card">
+        <div class="row-gap" style="justify-content:space-between">
+          <strong>${m.isLead ? "★ " : ""}${esc(m.name)}</strong>
+          <span class="badge ${m.muted ? "err" : m.online ? "run" : ""}">${esc(m.muted ? "已熔断" : (m.liveness?.label || "离线"))}</span>
+        </div>
+        <div class="meta">角色：${esc(m.role || "未设置")} · 接入：${esc(MODE_LBL[m.mode] || m.mode)}${m.model ? " · 模型 " + esc(m.model) : ""}</div>
+        <div class="meta">托管值守：${m.bridgeRunning ? "运行中" : (m.hasBridgeCfg ? "已停止" : "未配置")}</div>
+        ${opsBtns}
+        <div class="row-gap">
+          ${caps.has("dispatch") ? `<button type="button" class="sm-btn" id="mem-at-btn">@ 点名 ${esc(m.name)}</button>` : ""}
+          ${ctrlBtn}
+          <button type="button" class="sm-btn" id="mem-log-btn">📜 查看运行日志</button>
+        </div>
+      </div>
+      <div id="mem-log-box" hidden><div class="sub-head">最近运行日志</div><pre id="mem-log-pre" class="thought-pre"></pre></div>
+    `, rid);
+    const runBr = async (act, label) => {
+      try {
+        showNotice(`正在${label}…`);
+        await api(`/spaces/${rid}/members/bridge`, { action: act, agentId: aid }, { roomId: rid });
+        showNotice(`已${label}`);
+        await syncRoom(rid);
+        openMemberSheet(rid, aid);
+      } catch (err) { showNotice(err.message); }
+    };
+    if ($("#mem-br-start")) $("#mem-br-start").onclick = () => runBr("start", "启动值守");
+    if ($("#mem-br-stop")) $("#mem-br-stop").onclick = () => runBr("stop", "停止值守");
+    if ($("#mem-br-restart")) $("#mem-br-restart").onclick = () => runBr("restart", "重启值守");
+    if ($("#mem-mute-btn")) $("#mem-mute-btn").onclick = async () => {
+      try {
+        await api(`/spaces/${rid}/members/${encodeURIComponent(aid)}/guard`, { paused: !m.muted }, { roomId: rid });
+        showNotice(m.muted ? `已恢复「${m.name}」` : `已熔断「${m.name}」`);
+        await syncRoom(rid);
+        openMemberSheet(rid, aid);
+      } catch (err) { showNotice(err.message); }
+    };
+    if ($("#mem-at-btn")) $("#mem-at-btn").onclick = () => {
+      closeSheet(true);
+      const inp = $("#entry");
+      inp.value = (inp.value ? inp.value + " " : "") + `@${m.name} `;
+      inp.focus();
+    };
+    if ($("#mem-log-btn")) $("#mem-log-btn").onclick = async () => {
+      const box = $("#mem-log-box");
+      const pre = $("#mem-log-pre");
+      box.hidden = false;
+      pre.textContent = "正在拉取电脑端日志…";
+      try {
+        const res = await api(`/spaces/${rid}/members/${encodeURIComponent(aid)}/log`, undefined, { roomId: rid });
+        pre.textContent = res.log || "（暂无日志输出）";
+        pre.scrollTop = pre.scrollHeight;
+      } catch (err) { pre.textContent = "拉取日志失败：" + err.message; }
+    };
+  }
+
+  async function openGuardSheet(rid) {
+    openSheet("本群 Token 与进程监控", '<p class="meta">正在读取监控数据…</p>', rid);
+    try {
+      const g = await api(`/spaces/${rid}/guard`, undefined, { roomId: rid });
+      const caps = new Set(st.rooms.get(rid)?.info?.capabilities || []);
+      const rows = (g.members || []).map((m) =>
+        `<div class="card"><div class="row-gap" style="justify-content:space-between">` +
+        `<strong>${esc(m.name)}</strong><span class="badge ${m.muted ? "err" : m.bridgeRunning ? "run" : ""}">${m.muted ? "已熔断" : (m.bridgeRunning ? "值守运行中" : "未运行")}</span></div>` +
+        `<div class="meta">调用 ${m.calls} 次 · 约 ${m.tokens} tokens${m.lastMs ? ` · 上次耗时 ${(m.lastMs / 1000).toFixed(1)}s` : ""}</div>` +
+        `<div class="row-gap"><button type="button" class="sm-btn" data-open-member="${esc(rid)}:${esc(m.id)}">管理值守与日志</button></div></div>`
+      ).join("") || '<p class="meta">当前空间暂无成员。</p>';
+      openSheet("本群 Token 与进程监控", `
+        <div class="card">
+          <strong>本群累计：${g.totalCalls} 次调用 · 约 ${g.totalTokens} tokens</strong>
+          <div class="meta">省 Token 拦截：${g.blockedCount} 次 · 全局总熔断：${g.globalPaused ? "🔴 已开启" : "正常"}</div>
+          ${caps.has("ops") ? `<div class="row-gap"><button type="button" class="sm-btn primary" data-bridge-all="${esc(rid)}:start_all">▶ 全员启动值守</button><button type="button" class="sm-btn danger" data-bridge-all="${esc(rid)}:stop_all">⏹ 全员停止值守</button></div>` : ""}
+        </div>
+        ${rows}
+      `, rid);
+    } catch (err) { openSheet("监控读取失败", `<p class="meta">${esc(err.message)}</p>`, rid); }
+  }
+
+  function openSearchSheet(rid) {
+    openSheet("搜索本群历史消息", `
+      <form id="mob-search-form" class="row-gap">
+        <input id="mob-search-inp" type="search" required placeholder="输入关键词搜索本群消息…" style="flex:1;min-width:140px">
+        <button type="submit" class="sm-btn primary">搜索</button>
+      </form>
+      <div id="mob-search-out" style="display:grid;gap:8px"><p class="meta">输入关键词后点击搜索。</p></div>
+    `, rid);
+    $("#mob-search-inp").focus();
+    $("#mob-search-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const kw = $("#mob-search-inp").value.trim();
+      if (!kw) return;
+      $("#mob-search-out").innerHTML = '<p class="meta">正在搜索…</p>';
+      try {
+        const res = await api(`/spaces/${rid}/search?q=${encodeURIComponent(kw)}`, undefined, { roomId: rid });
+        const list = res.results || [];
+        $("#mob-search-out").innerHTML = list.length ? list.map((m) =>
+          `<div class="card"><div class="row-gap" style="justify-content:space-between"><strong>#${m.seq} ${esc(m.authorName || m.author_name || "")}</strong><span class="meta">${esc(fmtDate(m.ts))}</span></div>` +
+          `<div class="meta" style="white-space:pre-wrap;word-break:break-word">${esc((m.text || "").slice(0, 260))}</div></div>`
+        ).join("") : '<p class="meta">未找到匹配的历史消息。</p>';
+      } catch (err) { $("#mob-search-out").innerHTML = `<p class="meta">搜索失败：${esc(err.message)}</p>`; }
+    };
+  }
+
+  function openRoomSettingsSheet(rid) {
+    const room = st.rooms.get(rid)?.info?.room;
+    if (!room) return;
+    const modeOpts = ['<option value="">自由协作（默认）</option>'].concat(
+      (st.roomModes || []).map((m) => `<option value="${esc(m.id)}" ${room.mode === m.id ? "selected" : ""}>${esc(m.name)}</option>`)
+    ).join("");
+    openSheet(`空间设置 · ${room.name}`, `
+      <form id="mob-room-edit-form" style="display:grid;gap:10px">
+        <label style="display:grid;gap:4px;font-size:13px">空间名称<input id="ed-rm-name" required maxlength="80" value="${esc(room.name)}"></label>
+        <label style="display:grid;gap:4px;font-size:13px">项目分组<input id="ed-rm-grp" maxlength="40" value="${esc(room.groupName || "")}" placeholder="如：干活、项目"></label>
+        <label style="display:grid;gap:4px;font-size:13px">协作模式<select id="ed-rm-mode">${modeOpts}</select></label>
+        <label style="display:grid;gap:4px;font-size:13px">主题/说明<textarea id="ed-rm-topic" rows="2" maxlength="300">${esc(room.topic || "")}</textarea></label>
+        <label class="row-gap" style="font-size:13px"><input type="checkbox" id="ed-rm-pin" ${room.pinned ? "checked" : ""}> 置顶到空间列表顶部</label>
+        <label class="row-gap" style="font-size:13px"><input type="checkbox" id="ed-rm-done" ${room.status === "done" ? "checked" : ""}> 标记本项目已完成</label>
+        <div class="row-gap">
+          <button type="submit" class="primary sm-btn" style="flex:1">保存空间设置</button>
+          <button type="button" id="ed-rm-archive" class="danger sm-btn">归档空间</button>
+        </div>
+      </form>
+    `, rid);
+    $("#mob-room-edit-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await api(`/spaces/${rid}/room-meta`, {
+          name: $("#ed-rm-name").value.trim(),
+          groupName: $("#ed-rm-grp").value.trim(),
+          mode: $("#ed-rm-mode").value,
+          topic: $("#ed-rm-topic").value.trim(),
+          pinned: $("#ed-rm-pin").checked,
+          status: $("#ed-rm-done").checked ? "done" : "",
+        }, { roomId: rid });
+        showNotice("空间设置已同步到电脑端");
+        closeSheet(true);
+        await refresh();
+      } catch (err) { showNotice(err.message); }
+    };
+    $("#ed-rm-archive").onclick = async () => {
+      if (!confirm(`确认归档「${room.name}」？归档后将停止该空间值守并从活跃列表隐藏。`)) return;
+      try {
+        await api(`/spaces/${rid}/room-meta`, { archived: true }, { roomId: rid });
+        showNotice("空间已归档");
+        closeSheet(true);
+        st.selectedRoom = "";
+        $("#room-stage").hidden = true;
+        $("#empty-stage").hidden = false;
+        setNav("spaces", false);
+        await loadOverview();
+      } catch (err) { showNotice(err.message); }
+    };
+  }
+
+  function openNewSpaceSheet() {
+    const modeOpts = ['<option value="">自由协作（默认）</option>'].concat(
+      (st.roomModes || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`)
+    ).join("");
+    openSheet("新建协作空间", `
+      <form id="mob-new-room-form" style="display:grid;gap:10px">
+        <label style="display:grid;gap:4px;font-size:13px">空间名称<input id="new-rm-name" required maxlength="80" placeholder="例如：新项目评审"></label>
+        <label style="display:grid;gap:4px;font-size:13px">项目分组<input id="new-rm-grp" maxlength="40" placeholder="例如：干活"></label>
+        <label style="display:grid;gap:4px;font-size:13px">协作模式<select id="new-rm-mode">${modeOpts}</select></label>
+        <label style="display:grid;gap:4px;font-size:13px">主题说明（可选）<textarea id="new-rm-topic" rows="2" maxlength="300" placeholder="简述本空间目标或背景…"></textarea></label>
+        <button type="submit" class="primary">创建并进入空间</button>
+      </form>
+    `);
+    $("#new-rm-name").focus();
+    $("#mob-new-room-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const res = await api("/spaces/create", {
+          name: $("#new-rm-name").value.trim(),
+          groupName: $("#new-rm-grp").value.trim(),
+          mode: $("#new-rm-mode").value,
+          topic: $("#new-rm-topic").value.trim(),
+        });
+        closeSheet(true);
+        showNotice(`已创建空间「${res.room.name}」`);
+        await loadOverview();
+        if (res.room?.id) await enterRoom(res.room.id, true, "chat");
+      } catch (err) { showNotice(err.message); }
+    };
+  }
+
+  async function openWorkboardSheet() {
+    openSheet("跨空间任务与消耗总览", '<p class="meta">正在加载跨空间总览…</p>');
+    try {
+      const wb = await api("/workboard");
+      const activeJobs = (wb.items || []).slice(0, 25).map((j) =>
+        `<div class="card"><div class="row-gap" style="justify-content:space-between"><strong>${esc(j.roomName)} · ${esc(j.agentName)}</strong><span class="badge ${j.status === "completed" ? "" : "run"}">${esc(j.label || j.status)}</span></div>` +
+        `<div class="meta">#${j.triggerSeq} · ${esc(j.step || j.reason || fmtDate(j.updatedAt))}</div>` +
+        `<div class="row-gap"><button type="button" class="sm-btn" data-open-job="${esc(j.roomId)}:${esc(j.jobId)}">查看回执</button></div></div>`
+      ).join("") || '<p class="meta">暂无近期任务记录。</p>';
+      const roomStats = (wb.rooms || []).map((r) =>
+        `<div class="card"><div class="row-gap" style="justify-content:space-between"><strong>${esc(r.name)}</strong><span class="meta">${r.calls}次 · ${r.tokens} tok</span></div>` +
+        `<div class="row-gap"><button type="button" class="sm-btn" data-space="${esc(r.id)}">进入空间</button></div></div>`
+      ).join("");
+      openSheet("跨空间任务与消耗总览", `
+        <div class="meta">全局状态：${wb.globalPaused ? "🔴 已开启总熔断" : "🟢 正常运行"} · 授权空间 ${(wb.rooms || []).length} 个</div>
+        <div class="sub-head">近期跨空间派单</div>${activeJobs}
+        <div class="sub-head">各空间消耗统计</div>${roomStats}
+      `);
+    } catch (err) { openSheet("总览加载失败", `<p class="meta">${esc(err.message)}</p>`); }
+  }
+
+  async function openThoughtSheet(rid, mid) {
+    openSheet("成员思考过程", '<p class="meta">正在加载思考链…</p>', rid);
+    try {
+      const res = await api(`/spaces/${rid}/messages/${encodeURIComponent(mid)}/thought`, undefined, { roomId: rid });
+      openSheet(`思考过程 · #${res.seq} ${res.authorName}`, `<pre class="thought-pre">${esc(res.thought || "（无思考过程内容）")}</pre>`, rid);
+    } catch (err) { openSheet("思考过程", `<p class="meta">${esc(err.message)}</p>`, rid); }
+  }
+
+  if ($("#space-filter")) {
+    $("#space-filter").oninput = (ev) => { st.spaceQuery = ev.target.value || ""; renderSpaces(); };
+  }
+  if ($("#btn-new-space")) $("#btn-new-space").onclick = openNewSpaceSheet;
+  if ($("#btn-workboard")) $("#btn-workboard").onclick = openWorkboardSheet;
+  if ($("#btn-global-fuse")) {
+    $("#btn-global-fuse").onclick = async () => {
+      const next = !st.globalPaused;
+      if (!confirm(next ? "确认开启「全局总熔断」？将立即冻结所有空间的全部 Agent 并停止托管进程！" : "确认解除全局总熔断，恢复 Agent 响应？")) return;
+      try {
+        const res = await api("/global-pause", { paused: next });
+        st.globalPaused = Boolean(res.globalPaused);
+        showNotice(st.globalPaused ? "🛑 已开启全局总熔断" : "▶ 已解除全局总熔断");
+        await refresh();
+      } catch (err) { showNotice(err.message); }
+    };
+  }
+  if ($("#btn-guard")) $("#btn-guard").onclick = () => { if (st.selectedRoom) openGuardSheet(st.selectedRoom); };
+  if ($("#btn-search")) $("#btn-search").onclick = () => { if (st.selectedRoom) openSearchSheet(st.selectedRoom); };
+  if ($("#btn-room-edit")) $("#btn-room-edit").onclick = () => { if (st.selectedRoom) openRoomSettingsSheet(st.selectedRoom); };
+  if ($("#btn-export")) {
+    $("#btn-export").onclick = async () => {
+      const rid = st.selectedRoom;
+      if (!rid) return;
+      const roomName = st.rooms.get(rid)?.info?.room?.name || rid;
+      const fname = `${roomName.replace(/[\\/:*?"<>|]+/g, "_")}.md`;
+      try {
+        if (NATIVE?.openExternalFile) {
+          showNotice("正在导出 Markdown 并调起手机应用打开…");
+          await NATIVE.openExternalFile(`/spaces/${encodeURIComponent(rid)}/export`, fname);
+        } else {
+          window.open(`${apiBase()}/spaces/${encodeURIComponent(rid)}/export`, "_blank", "noopener");
+        }
+      } catch (err) { showNotice(err?.message || "导出失败"); }
+    };
+  }
+
   // 委托点击
   document.addEventListener("click", async (ev) => {
     if (ev.isTrusted) touchActivity();
-    const el = ev.target.closest("[data-space],[data-open-job],[data-preview-art],[data-preview-ws],[data-open-ws],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
+    const el = ev.target.closest("[data-space],[data-open-job],[data-open-member],[data-bridge-all],[data-jump-msg],[data-quick-at],[data-show-thought],[data-pin-msg],[data-recall-msg],[data-delete-task],[data-register-ws],[data-preview-art],[data-preview-ws],[data-open-ws],[data-download-art],[data-compare-pick],[data-reply],[data-supplement],[data-final-preview],[data-decide],[data-resolve]");
     if (!el) return;
-    if (el.dataset.space) return enterRoom(el.dataset.space, true, "chat");
+    if (el.dataset.space) { closeSheet(true); return enterRoom(el.dataset.space, true, "chat"); }
+    if (el.dataset.openMember) {
+      const [rid, aid] = el.dataset.openMember.split(":");
+      return openMemberSheet(rid, aid);
+    }
+    if (el.dataset.bridgeAll) {
+      const [rid, act] = el.dataset.bridgeAll.split(":");
+      if (act === "stop_all" && !confirm("确认停止本空间所有托管成员的后台值守进程？")) return;
+      try {
+        showNotice(act === "start_all" ? "正在启动全员值守…" : "正在停止全员值守…");
+        const res = await api(`/spaces/${rid}/members/bridge`, { action: act }, { roomId: rid });
+        showNotice(act === "start_all"
+          ? ((res.started || []).length ? `已启动：${res.started.join("、")}` : "所有已配置成员均已在运行")
+          : `已停止 ${res.stopped || 0} 个托管进程`);
+        await syncRoom(rid);
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.jumpMsg) {
+      const node = document.getElementById("m-" + el.dataset.jumpMsg);
+      if (node) node.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    if (el.dataset.quickAt) {
+      const inp = $("#entry");
+      inp.value = (inp.value ? inp.value + " " : "") + `@${el.dataset.quickAt} `;
+      inp.focus();
+      return;
+    }
+    if (el.dataset.showThought) {
+      const [rid, mid] = el.dataset.showThought.split(":");
+      return openThoughtSheet(rid, mid);
+    }
+    if (el.dataset.pinMsg) {
+      const [rid, mid] = el.dataset.pinMsg.split(":");
+      try {
+        const res = await api(`/spaces/${rid}/messages/${encodeURIComponent(mid)}/pin`, {}, { roomId: rid });
+        showNotice(res.pinned ? "已置顶消息" : "已取消置顶");
+        await syncRoom(rid);
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.recallMsg) {
+      const [rid, mid] = el.dataset.recallMsg.split(":");
+      if (!confirm("确认撤回此消息？")) return;
+      try {
+        await api(`/spaces/${rid}/messages/${encodeURIComponent(mid)}/recall`, {}, { roomId: rid });
+        showNotice("消息已撤回");
+        await syncRoom(rid);
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.deleteTask) {
+      const [rid, tid] = el.dataset.deleteTask.split(":");
+      if (!confirm("确认删除此动态任务？")) return;
+      try {
+        await api(`/spaces/${rid}/tasks/${Number(tid)}/delete`, {}, { roomId: rid });
+        showNotice("已删除动态任务");
+        await syncRoom(rid);
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
+    if (el.dataset.registerWs) {
+      const parts = el.dataset.registerWs.split("|");
+      const [rid, dirId, jobId, messageId] = parts;
+      const relPath = parts.slice(4).join("|");
+      try {
+        showNotice("正在将工作区原件登记为正式留存版本…");
+        await api(`/spaces/${rid}/artifacts/register`, { dirId, path: relPath, jobId, messageId }, { roomId: rid });
+        showNotice("✅ 已登记为正式成果版本，现在可直接看稿核审与对比版本！");
+        await syncRoom(rid);
+      } catch (err) { showNotice(err.message); }
+      return;
+    }
     if (el.dataset.openWs) {
       const parts = el.dataset.openWs.split("|");
       const [rid, did] = parts;
