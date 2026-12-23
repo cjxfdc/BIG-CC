@@ -65,11 +65,12 @@ jobs:
           HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           mkdir -p release-out
+          APP_VER="$(node -p "require('./mobile-app/package.json').version")"
           if [ "$HAS_KEYSTORE" = "true" ]; then
-            OUT_APK="AgentChat-2.6.31.0-android-release.apk"
+            OUT_APK="AgentChat-${APP_VER}-android-release.apk"
             cp mobile-app/android/app/build/outputs/apk/release/app-release.apk "release-out/$OUT_APK"
           else
-            OUT_APK="AgentChat-2.6.31.0-android-debug.apk"
+            OUT_APK="AgentChat-${APP_VER}-android-debug.apk"
             cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk "release-out/$OUT_APK"
           fi
           (cd release-out && sha256sum "$OUT_APK" > "${OUT_APK}.sha256")
@@ -78,7 +79,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AgentChat-2.6.31.0-android-apk
+          name: AgentChat-${APP_VER}-android-apk
           path: release-out/*
           retention-days: 90
 
@@ -110,5 +111,5 @@ jobs:
           name: AgentChat ${{ github.ref_name }}
           body_path: release-out/RELEASE_NOTES.md
           files: |
-            release-out/AgentChat-2.6.31.0-android-*.apk
-            release-out/AgentChat-2.6.31.0-android-*.apk.sha256
+            release-out/AgentChat-*-android-*.apk
+            release-out/AgentChat-*-android-*.apk.sha256
