@@ -79,7 +79,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AgentChat-${APP_VER}-android-apk
+          name: AgentChat-android-apk
           path: release-out/*
           retention-days: 90
 
