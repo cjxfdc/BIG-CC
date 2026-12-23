@@ -14,6 +14,12 @@
     if (s >= 3600) return `${Math.floor(s / 3600)}时${Math.floor((s % 3600) / 60)}分`;
     return `${Math.max(1, Math.ceil(s / 60))}分`;
   };
+  const fmtElapsed = (sec) => {
+    const s = Math.max(0, Math.floor(Number(sec || 0)));
+    if (s >= 3600) return `${Math.floor(s / 3600)}时${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}分${String(s % 60).padStart(2, "0")}秒`;
+    if (s >= 60) return `${Math.floor(s / 60)}分${String(s % 60).padStart(2, "0")}秒`;
+    return `${s}s`;
+  };
   const MODE_LBL = { headless_cli: "A·托管", window_push: "B·桌面", long_poll: "C·长轮询" };
 
   let pairCode = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -56,6 +62,8 @@
     pairPollTimer: null,
     finishingPair: false,
     polling: false,
+    refreshQueued: false,
+    serverSkewMs: 0,
     noticeTimer: null,
     entryComposing: false,
     deferredRenderRid: "",
@@ -374,11 +382,19 @@
       st.sseBackoff = 2000;
       setOnline(true);
     } else if (evName === "update") {
+      let evType = "";
+      let evRid = "";
       try {
         const d = JSON.parse(evData || "{}");
-        if (d.type === "rights_changed") st.authEpoch += 1;
+        evType = String(d.type || "");
+        evRid = String(d.roomId || "");
+        if (evType === "rights_changed") st.authEpoch += 1;
       } catch (_) {}
-      refresh();
+      if (evType === "progress" && evRid && evRid === st.selectedRoom && !st.roomLoading && !document.hidden) {
+        syncRoom(evRid);
+      } else {
+        refresh();
+      }
     } else if (evName === "resync") {
       if (st.selectedRoom && st.rooms.has(st.selectedRoom)) {
         st.rooms.get(st.selectedRoom).epoch = "";
@@ -730,19 +746,121 @@
     }
     $("#btn-reopen").hidden = !(caps.has("control") && (room.locked || room.status === "ended"));
 
-    // 对话流（审计 §五.1：不暴露内部原始思考链，仅显示公开消息与路由状态）
+    // 预建成果索引（供对话气泡内直接展示成果卡片 + 成果标签页复用）
+    const rounds = info.rounds || [];
+    const arts = info.artifacts || [];
+    const artByDirPath = new Map();
+    const deliveryByJob = new Map();
+    const artsByMsgId = new Map();
+    for (const a of arts) {
+      const curVid = a.currentVersionId || a.versions?.[0]?.id || "";
+      if (!curVid) continue;
+      if (a.dirId === "@delivery") {
+        for (const v of (a.versions || [])) {
+          for (const s of (v.submissions || [])) {
+            if (s.jobId && !deliveryByJob.has(s.jobId)) deliveryByJob.set(s.jobId, { artId: a.id, vid: curVid });
+          }
+        }
+        if (String(a.id || "").startsWith("delivery_")) {
+          const jid = String(a.id).slice("delivery_".length);
+          if (jid && !deliveryByJob.has(jid)) deliveryByJob.set(jid, { artId: a.id, vid: curVid });
+        }
+      } else {
+        artByDirPath.set(`${a.dirId}|${String(a.path || "").toLowerCase()}`, { artId: a.id, vid: curVid, art: a });
+        for (const v of (a.versions || [])) {
+          for (const s of (v.submissions || [])) {
+            if (s.messageId) {
+              if (!artsByMsgId.has(s.messageId)) artsByMsgId.set(s.messageId, []);
+              artsByMsgId.get(s.messageId).push({ artId: a.id, vid: curVid, art: a, size: v.size });
+            }
+          }
+        }
+      }
+    }
+    const roundByMsgId = new Map();
+    const roundBySeq = new Map();
+    for (const rd of rounds) {
+      const rdMid = rd.messageId || rd.message || "";
+      if (rdMid && !roundByMsgId.has(rdMid)) roundByMsgId.set(rdMid, rd);
+      if (rd.seq != null && !roundBySeq.has(Number(rd.seq))) roundBySeq.set(Number(rd.seq), rd);
+    }
+
+    // 对话流（审计 §五.1：不暴露内部原始思考链，直接内嵌公开消息、路由状态与成果直达卡片）
     const chatPane = $("#chat-view");
     const oldH = chatPane.scrollHeight;
     const oldTop = chatPane.scrollTop;
     const atBottom = oldH - oldTop - chatPane.clientHeight < 80;
     setIfDiff($("#btn-older"), "hidden", !r.older);
+    const delivSig = rounds.map((rd) => `${rd.messageId || rd.message || rd.seq}:${rd.jobId || rd.job || ""}:${(rd.files || []).map((f) => `${f.dirId}|${f.path}|${f.registered ? 1 : 0}|${f.status || ""}|${f.size || 0}`).join(",")}`).join(";")
+      + "||" + arts.map((a) => `${a.id}:${a.currentVersionId || ""}:${(a.versions || []).length}`).join(";");
     const msgSig = [
-      rid, room.locked ? 1 : 0, caps.has("write") ? 1 : 0, caps.has("dispatch") ? 1 : 0, caps.has("decide") ? 1 : 0, caps.has("control") ? 1 : 0,
-      r.messages.length,
+      rid, room.locked ? 1 : 0, caps.has("write") ? 1 : 0, caps.has("dispatch") ? 1 : 0, caps.has("decide") ? 1 : 0, caps.has("control") ? 1 : 0, caps.has("download") ? 1 : 0,
+      r.messages.length, delivSig,
       r.messages.map((m) => `${m.id}:${m.seq}:${m.pinned ? 1 : 0}:${m.hasThought ? 1 : 0}:${m.text?.length || 0}:${m.routing ? JSON.stringify(m.routing) : ""}`).join("|"),
     ].join("#");
     if (r._msgSig !== msgSig) {
       r._msgSig = msgSig;
+      const renderInlineDeliverables = (m) => {
+        if (m.authorType === "system") return "";
+        const rd = roundByMsgId.get(m.id) || roundBySeq.get(Number(m.seq)) || null;
+        const rdJob = rd?.jobId || rd?.job || "";
+        const delRef = rdJob ? deliveryByJob.get(rdJob) : null;
+        const seenKeys = new Set();
+        const items = [];
+        for (const f of (rd?.files || [])) {
+          const k = `${f.dirId || ""}|${String(f.path || "").toLowerCase()}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+          const regRef = f.dirId ? artByDirPath.get(k) : null;
+          let btns = "";
+          if (regRef) {
+            btns = `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(regRef.vid)}:${esc(regRef.artId)}">看稿/核审</button>`;
+            if (NATIVE?.openExternalFile) {
+              btns += `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(regRef.vid)}:${esc(f.path)}">用WPS打开</button>`;
+            } else if (caps.has("download")) {
+              btns += `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(regRef.vid)}" target="_blank" rel="noopener">下载</a>`;
+            }
+          } else if (f.dirId && f.path && f.status !== "missing") {
+            btns = `<button type="button" class="sm-btn" data-preview-ws="${esc(rid)}|${esc(f.dirId)}|${esc(f.path)}">在线预览</button>`;
+            if (NATIVE?.openExternalFile) {
+              btns += `<button type="button" class="sm-btn primary" data-open-ws="${esc(rid)}|${esc(f.dirId)}|${esc(f.path)}">用WPS打开</button>`;
+            } else if (caps.has("download")) {
+              const dlQ = new URLSearchParams({ dirId: f.dirId, path: f.path }).toString();
+              btns += `<a class="btn-link sm-btn primary" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/workspace-file/download?${dlQ}" target="_blank" rel="noopener">下载原件</a>`;
+            }
+            if (caps.has("write")) {
+              btns += `<button type="button" class="sm-btn" data-register-ws="${esc(rid)}|${esc(f.dirId)}|${esc(rdJob)}|${esc(m.id)}|${esc(f.path)}">📌登记留存</button>`;
+            }
+          }
+          const tag = f.registered || regRef ? "已留存" : (f.status === "missing" ? "文件未找到" : "工作区原件");
+          items.push(`<div class="deliv-item">` +
+            `<div class="deliv-name">📄 <strong>${esc(f.path)}</strong><span class="meta">${f.size ? " · " + esc(fmtSize(f.size)) : ""} · ${tag}</span></div>` +
+            `<div class="deliv-acts">${btns}</div></div>`);
+        }
+        for (const ma of (artsByMsgId.get(m.id) || [])) {
+          const k = `${ma.art.dirId || ""}|${String(ma.art.path || "").toLowerCase()}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+          let btns = `<button type="button" class="sm-btn primary" data-preview-art="${esc(rid)}:${esc(ma.vid)}:${esc(ma.artId)}">看稿/核审</button>`;
+          if (NATIVE?.openExternalFile) {
+            btns += `<button type="button" class="sm-btn" data-download-art="${esc(rid)}:${esc(ma.vid)}:${esc(ma.art.path)}">用WPS打开</button>`;
+          } else if (caps.has("download")) {
+            btns += `<a class="btn-link sm-btn" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/artifacts/${encodeURIComponent(ma.vid)}" target="_blank" rel="noopener">下载</a>`;
+          }
+          items.push(`<div class="deliv-item">` +
+            `<div class="deliv-name">📄 <strong>${esc(ma.art.displayTitle || ma.art.path)}</strong><span class="meta">${ma.size ? " · " + esc(fmtSize(ma.size)) : ""} · 已留存</span></div>` +
+            `<div class="deliv-acts">${btns}</div></div>`);
+        }
+        if (!items.length && !delRef) return "";
+        const delBtn = delRef
+          ? `<div class="deliv-item"><div class="deliv-name">📝 <strong>本轮交付正文快照</strong></div>` +
+            `<div class="deliv-acts"><button type="button" class="sm-btn" data-preview-art="${esc(rid)}:${esc(delRef.vid)}:${esc(delRef.artId)}">查看交付正文</button></div></div>`
+          : "";
+        const headTxt = items.length
+          ? `📎 成果直达（共 ${items.length} 份，点击直接查看/WPS打开）`
+          : "📎 本轮交付成果";
+        return `<div class="deliverable-box"><div class="deliv-title">${headTxt}</div>${items.join("")}${delBtn}</div>`;
+      };
       $("#messages-list").innerHTML = r.messages.length ? r.messages.map((m) => {
         const cls = m.authorType === "human" ? "human" : m.authorType === "system" ? "system" : "agent";
         const rt = m.routing || null;
@@ -772,6 +890,7 @@
           }
           if (lines.length) rtHtml = `<div class="routing-box">${lines.join("")}</div>`;
         }
+        const delivHtml = renderInlineDeliverables(m);
         const footBtns = [];
         if (m.hasThought) footBtns.push(`<button type="button" class="sm-btn" data-show-thought="${esc(rid)}:${esc(m.id)}">💭 思考</button>`);
         if (m.authorType !== "system" && caps.has("write")) footBtns.push(`<button type="button" class="sm-btn" data-reply="${esc(m.id)}:${m.seq}">回复</button>`);
@@ -782,21 +901,30 @@
         return `<li class="msg ${cls}" id="m-${esc(m.id)}">` +
           (m.authorType !== "system" ? `<div class="msg-head"><strong>${m.pinned ? "📌 " : ""}${esc(m.authorName)}</strong><span>#${m.seq}</span><span>${esc(fmtDate(m.ts))}</span></div>` : "") +
           `<div class="msg-body">${esc(m.text)}</div>` +
-          `${rtHtml}${footBtns.length ? `<div class="msg-foot">${footBtns.join("")}</div>` : ""}</li>`;
+          `${delivHtml}${rtHtml}${footBtns.length ? `<div class="msg-foot">${footBtns.join("")}</div>` : ""}</li>`;
       }).join("") : '<li class="meta">此空间暂无消息。</li>';
 
       if (page === "before") chatPane.scrollTop = oldTop + chatPane.scrollHeight - oldH;
       else if (page === "reset" || atBottom) chatPane.scrollTop = chatPane.scrollHeight;
     }
 
-    // 公开实时执行进度（内容未变时不重建 DOM，避免干扰输入法）
-    const liveHtml = (info.liveProgress || []).map((lp) =>
-      `<div class="lp-card"><strong>${esc(lp.agentName)}</strong> · ${esc(lp.phase || "执行中")} · ${lp.elapsedSec || 0}s` +
-      `<div class="meta">${esc(lp.step || "正在处理…")}</div></div>`
-    ).join("");
-    if (r._liveHtml !== liveHtml) {
-      r._liveHtml = liveHtml;
-      $("#live-progress").innerHTML = liveHtml;
+    // 公开实时执行进度（内容签名不含秒数，由前台 1 秒计时器原地刷新秒数节点，零闪烁、不干扰输入法）
+    const lps = info.liveProgress || [];
+    const liveSig = lps.map((lp) => `${lp.agentId}:${lp.phase || ""}:${lp.step || ""}:${lp.startedAt || 0}`).join("|");
+    if (r._liveSig !== liveSig) {
+      r._liveSig = liveSig;
+      const nowServerMs = Date.now() + (st.serverSkewMs || 0);
+      $("#live-progress").innerHTML = lps.map((lp) => {
+        const startMs = Number(lp.startedAt || 0);
+        const sec = startMs > 0
+          ? Math.max(0, Math.floor((nowServerMs - startMs) / 1000))
+          : Math.max(0, Number(lp.elapsedSec || 0));
+        return `<div class="lp-card"><div class="lp-head"><span class="lp-dot" aria-hidden="true"></span><strong>${esc(lp.agentName)}</strong>` +
+          `<span>· ${esc(lp.phase || "执行中")} ·</span>` +
+          `<span class="lp-sec" data-lp-start="${startMs}" data-lp-base="${Number(lp.elapsedSec || 0)}" data-lp-at="${r.lastSyncLocal || Date.now()}">${esc(fmtElapsed(sec))}</span></div>` +
+          `<div class="meta">${esc(lp.step || "正在处理…")}</div></div>`;
+      }).join("");
+      if (atBottom && lps.length) chatPane.scrollTop = chatPane.scrollHeight;
     }
 
     // 输入框、待核回执条、上传按钮与权限（严格按变化更新；语音/拼音组合态不触碰输入框属性，防止安卓 WebView 触发 IME restartInput 导致语音断线或长按删除失效）
@@ -867,31 +995,12 @@
         `<div class="row-gap"><button type="button" class="sm-btn" data-open-job="${esc(rid)}:${esc(j.jobId)}">查看回执与操作</button></div></li>`;
     }).join("") : '<li class="meta">当前空间暂无派单任务。</li>';
 
-    // 成果区（审计 §二：展示全部历史版本不截断，支持任意两版对比；工作区未登记文件与交付正文均可直接点击只读预览）
-    const rounds = info.rounds || [];
-    const arts = info.artifacts || [];
-    const artByDirPath = new Map();
-    const deliveryByJob = new Map();
-    for (const a of arts) {
-      const curVid = a.currentVersionId || a.versions?.[0]?.id || "";
-      if (!curVid) continue;
-      if (a.dirId === "@delivery") {
-        for (const v of (a.versions || [])) {
-          for (const s of (v.submissions || [])) {
-            if (s.jobId && !deliveryByJob.has(s.jobId)) deliveryByJob.set(s.jobId, { artId: a.id, vid: curVid });
-          }
-        }
-        if (String(a.id || "").startsWith("delivery_")) {
-          const jid = String(a.id).slice("delivery_".length);
-          if (jid && !deliveryByJob.has(jid)) deliveryByJob.set(jid, { artId: a.id, vid: curVid });
-        }
-      } else {
-        artByDirPath.set(`${a.dirId}|${String(a.path || "").toLowerCase()}`, { artId: a.id, vid: curVid });
-      }
-    }
+    // 成果区（复用上方已构建的 rounds/arts/artByDirPath/deliveryByJob 索引，支持全部历史版本对比与原件打开）
     $("#art-badge").textContent = arts.length ? `(${arts.length})` : "";
     $("#rounds-list").innerHTML = rounds.length ? rounds.map((rd, idx) => {
-      const delRef = rd.job ? deliveryByJob.get(rd.job) : null;
+      const rdJob = rd.jobId || rd.job || "";
+      const rdMid = rd.messageId || rd.message || "";
+      const delRef = rdJob ? deliveryByJob.get(rdJob) : null;
       const filesHtml = (rd.files || []).map((f) => {
         const regRef = f.dirId ? artByDirPath.get(`${f.dirId}|${String(f.path || "").toLowerCase()}`) : null;
         let actionBtns = "";
@@ -909,7 +1018,7 @@
             actionBtns += `<a class="btn-link sm-btn primary" href="${apiBase()}/spaces/${encodeURIComponent(rid)}/workspace-file/download?${dlQ}" target="_blank" rel="noopener">下载原件</a>`;
           }
           if (caps.has("write")) {
-            actionBtns += `<button type="button" class="sm-btn" data-register-ws="${esc(rid)}|${esc(f.dirId)}|${esc(rd.job || "")}|${esc(rd.message || "")}|${esc(f.path)}">📌登记留存</button>`;
+            actionBtns += `<button type="button" class="sm-btn" data-register-ws="${esc(rid)}|${esc(f.dirId)}|${esc(rdJob)}|${esc(rdMid)}|${esc(f.path)}">📌登记留存</button>`;
           }
         }
         const tag = f.registered ? "已留存" : (f.status === "missing" ? "文件未找到" : "工作区原件");
@@ -1044,6 +1153,8 @@
     const myEpoch = st.authEpoch;
     const myGen = expectedGen == null ? st.roomSwitchGen : expectedGen;
     const r = ensureRoomState(rid);
+    if (!older && r.syncing && !st.roomLoading) return;
+    r.syncing = true;
     const q = new URLSearchParams();
     if (r.epoch) {
       q.set("epoch", r.epoch);
@@ -1056,6 +1167,8 @@
       if (st.authEpoch !== myEpoch || !st.device) return;
       if (rid !== st.selectedRoom || myGen !== st.roomSwitchGen) return;
       if (info.room?.id && info.room.id !== rid) return;
+      if (info.serverTime) st.serverSkewMs = Number(info.serverTime) - Date.now();
+      r.lastSyncLocal = Date.now();
       r.info = info;
       r.epoch = info.epoch;
       r.history = info.history;
@@ -1093,6 +1206,8 @@
         renderRoomSwitching(rid, st.roomError);
       }
       handleError(err);
+    } finally {
+      r.syncing = false;
     }
   }
 
@@ -1169,13 +1284,18 @@
   }
 
   async function refresh() {
-    if (document.hidden || st.polling) return;
+    if (document.hidden) return;
+    if (st.polling) {
+      st.refreshQueued = true;
+      return;
+    }
     // 离线或本地会话到期立即锁屏并清空已展示内容
     if (st.device && st.expiresAt && Date.now() >= st.expiresAt) {
       signedOut("手机会话已到期，请在电脑端重新配对。", true);
       return;
     }
     st.polling = true;
+    st.refreshQueued = false;
     try {
       if (st.pendingPair) {
         await finishPair();
@@ -1187,6 +1307,10 @@
       handleError(err);
     } finally {
       st.polling = false;
+      if (st.refreshQueued && !document.hidden) {
+        st.refreshQueued = false;
+        setTimeout(refresh, 60);
+      }
     }
   }
 
@@ -2572,6 +2696,41 @@
       await tryBootSignedIn();
     }
   })();
+  // 前台 1 秒实时计时与活跃任务增量刷新（切到后台时完全休眠，保持原省电规律）
+  function tickForegroundLive() {
+    if (document.hidden || !st.device) return;
+    const now = Date.now();
+    const nowServerMs = now + (st.serverSkewMs || 0);
+    const lpEls = document.querySelectorAll("#live-progress .lp-sec");
+    if (lpEls.length) {
+      for (const el of lpEls) {
+        const startMs = Number(el.dataset.lpStart || 0);
+        let sec;
+        if (startMs > 0) {
+          sec = Math.max(0, Math.floor((nowServerMs - startMs) / 1000));
+        } else {
+          const base = Number(el.dataset.lpBase || 0);
+          const at = Number(el.dataset.lpAt || now);
+          sec = Math.max(0, base + Math.floor((now - at) / 1000));
+        }
+        const txt = fmtElapsed(sec);
+        if (el.textContent !== txt) el.textContent = txt;
+      }
+    }
+    const rid = st.selectedRoom;
+    if (rid && !st.roomLoading) {
+      const r = st.rooms.get(rid);
+      const info = r?.info;
+      const hasActive = Boolean(
+        (info?.liveProgress && info.liveProgress.length) ||
+        (info?.jobs && info.jobs.some((j) => j.status === "active" || j.status === "pending"))
+      );
+      if (hasActive && !r.syncing && (now - (r.lastSyncLocal || 0)) >= 2000) {
+        syncRoom(rid);
+      }
+    }
+  }
+  setInterval(tickForegroundLive, 1000);
   setInterval(() => {
     if (st.pendingPair && !document.hidden && !st.finishingPair) {
       finishPair();

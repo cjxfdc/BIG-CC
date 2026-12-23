@@ -281,8 +281,28 @@ body[data-layout="single"][data-nav="artifacts"] .inspector-pane { display: flex
   margin-top: 4px; padding: 7px 10px; border-radius: 9px; border: 1px dashed var(--line-strong);
   background: var(--panel); font-size: 12px; display: grid; gap: 5px;
 }
+.deliverable-box {
+  margin-top: 5px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid rgba(20, 184, 144, .38); background: var(--active);
+  font-size: 12.5px; display: grid; gap: 6px;
+}
+.deliv-title { font-weight: 650; color: var(--accent); font-size: 12px; }
+.deliv-item {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line-strong);
+}
+.deliv-item:first-of-type { padding-top: 2px; border-top: 0; }
+.deliv-name { flex: 1; min-width: 140px; word-break: break-word; color: var(--ink); font-size: 12.5px; }
+.deliv-acts { display: inline-flex; flex-wrap: wrap; gap: 5px; flex: 0 0 auto; }
 .live-progress { display: grid; gap: 8px; margin-top: 8px; }
 .lp-card { padding: 9px 12px; border-radius: 11px; border: 1px solid rgba(20, 184, 144, .38); background: var(--panel2); font-size: 12.5px; }
+.lp-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lp-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 auto;
+  animation: lpPulse 1.4s ease-in-out infinite;
+}
+.lp-sec { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 650; }
+@keyframes lpPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.82); } }
 
 /* 输入栏 */
 .composer {
