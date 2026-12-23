@@ -37,8 +37,12 @@
         </div>
         <div class="acm-row" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line,rgba(128,128,128,.25))">
           <span id="mobile-ka-state" style="font-size:12.5px">外出值守防休眠：未开启</span>
-          <select id="mobile-ka-hours" style="max-width:100px">
-            <option value="4">4 小时</option><option value="8" selected>8 小时</option><option value="12">12 小时</option>
+          <select id="mobile-ka-hours" style="max-width:145px">
+            <option value="24">24 小时</option>
+            <option value="168">7 天</option>
+            <option value="720" selected>30 天（一个月）</option>
+            <option value="2160">90 天</option>
+            <option value="0">一直保持</option>
           </select>
           <button type="button" class="ghost" id="mobile-ka-toggle">开启外出保活</button>
         </div>
@@ -54,7 +58,7 @@
       <h3>待核对确认的设备</h3>
       <div id="mobile-pending"></div>
       <div id="mobile-editor"></div>
-      <h3>已配对设备（脱库代次防回档 · 仅存哈希 · 12h 空闲 / 有效期到期自动失效）</h3>
+      <h3>已配对设备（脱库代次防回档 · 仅存哈希 · 默认 30 天长连 / 到期自动失效）</h3>
       <div id="mobile-devices"></div>
       <details style="margin-top:10px">
         <summary style="cursor:pointer;font-size:12.5px;color:var(--ink2)">空间隐私排除（勾选「仅限本机」后对所有手机完全隐藏）</summary>
@@ -197,10 +201,10 @@
       </label>
       <label style="font-size:12.5px">本次有效期：
         <select id="ed-ttl-hours">
-          <option value="4">4 小时（临时外出）</option>
-          <option value="12">12 小时</option>
-          <option value="24">24 小时</option>
-          <option value="168" selected>7 天（主力手机）</option>
+          <option value="24">24 小时（临时设备）</option>
+          <option value="168">7 天</option>
+          <option value="720" selected>30 天（一个月 · 主力手机）</option>
+          <option value="2160">90 天（三个月）</option>
         </select>
       </label>
       <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;border:1px solid var(--accent,#067c62);background:rgba(6,124,98,.08)" title="一键授予与电脑一致的全权操控（查看/发言/派单/控场/拍板/WPS下载/上传/值守启停）；修改CLI命令与任意系统目录仍仅限电脑端">
@@ -244,7 +248,7 @@
           if (picked.length) grants[line.dataset.room] = picked;
         }
         const scopeMode = box.querySelector("#ed-scope-mode").value;
-        const ttlHours = Number(box.querySelector("#ed-ttl-hours").value || 168);
+        const ttlHours = Number(box.querySelector("#ed-ttl-hours").value || 720);
         const fullCtrl = Boolean(box.querySelector("#ed-full-control")?.checked);
         const allowDefaultDl = fullCtrl || Boolean(box.querySelector("#ed-default-download")?.checked);
         const ALL_CAPS = ["view", "write", "dispatch", "control", "decide", "download", "upload", "ops"];
@@ -310,8 +314,16 @@
 
     // 外出值守防休眠状态
     const ka = state.keepAlive || {};
+    const fmtDur = (sec) => {
+      const s = Math.max(60, Number(sec || 0));
+      if (s >= 86400 * 2) return `${Math.floor(s / 86400)} 天 ${Math.floor((s % 86400) / 3600)} 小时`;
+      if (s >= 3600) return `${Math.ceil(s / 3600)} 小时`;
+      return `${Math.max(1, Math.ceil(s / 60))} 分钟`;
+    };
     $m("mobile-ka-state").textContent = ka.enabled
-      ? `外出值守防休眠：已开启（剩余约 ${Math.max(1, Math.ceil((ka.remainingSec || 0) / 60))} 分钟 · 允许息屏）`
+      ? (ka.permanent
+        ? "外出值守防休眠：已开启（一直保持直到手动关闭 · 允许息屏）"
+        : `外出值守防休眠：已开启（剩余约 ${fmtDur(ka.remainingSec)} · 允许息屏）`)
       : "外出值守防休眠：未开启（电脑空闲后可能自动休眠断网）";
     $m("mobile-ka-toggle").textContent = ka.enabled ? "关闭外出保活" : "开启外出保活";
     const kw = $m("mobile-ka-warn");
@@ -346,9 +358,12 @@
       card.className = "acm-request";
       const spCount = Object.keys(item.grants || {}).length;
       const scopeTag = item.scopeMode === "all_spaces" ? "全空间自动同步（新对话默认只读）" : `指定 ${spCount} 个空间`;
-      const remH = Math.max(1, Math.ceil((item.expiresIn || 0) / 3600));
+      const remSec = Number(item.expiresIn || 0);
+      const remLabel = remSec >= 86400 * 2
+        ? `${Math.floor(remSec / 86400)} 天 ${Math.floor((remSec % 86400) / 3600)} 小时`
+        : `${Math.max(1, Math.ceil(remSec / 3600))} 小时`;
       const txt = document.createElement("span");
-      txt.innerHTML = `<strong>${esc(item.label)}</strong> · ${esc(scopeTag)} · 剩余约 ${remH} 小时`;
+      txt.innerHTML = `<strong>${esc(item.label)}</strong> · ${esc(scopeTag)} · 剩余约 ${remLabel}`;
       const ops = document.createElement("span");
       ops.style.display = "inline-flex";
       ops.style.gap = "6px";
@@ -477,10 +492,12 @@
 
   $m("mobile-ka-toggle").onclick = () => run(async () => {
     const next = !(state?.keepAlive?.enabled);
-    const hours = Number($m("mobile-ka-hours").value || 8);
+    const rawH = $m("mobile-ka-hours").value;
+    const hours = rawH === "0" ? 0 : Number(rawH || 720);
     await postAdmin("keepalive", { enabled: next, hours });
     await load();
-    feedback(next ? `已开启外出值守防休眠（${hours} 小时，允许屏幕熄灭）。` : "已关闭外出防休眠，系统恢复默认电源策略。");
+    const label = hours === 0 ? "一直保持防休眠" : (hours >= 24 && hours % 24 === 0 ? `${hours / 24} 天` : `${hours} 小时`);
+    feedback(next ? `已开启外出值守防休眠（${label}，允许屏幕熄灭）。` : "已关闭外出防休眠，系统恢复默认电源策略。");
   });
 
   $m("mobile-pause-btn").onclick = () => run(async () => {

@@ -176,8 +176,10 @@
     if (st.expiresAt > Date.now()) {
       parts.push(`授权余 ${fmtRemain((st.expiresAt - Date.now()) / 1000)}`);
     }
-    if (st.keepAlive?.enabled && st.keepAlive.remainingSec > 0) {
-      parts.push(`电脑保活余 ${fmtRemain(st.keepAlive.remainingSec)}`);
+    if (st.keepAlive?.enabled) {
+      parts.push(st.keepAlive.permanent
+        ? "电脑常驻保活"
+        : (st.keepAlive.remainingSec > 0 ? `电脑保活余 ${fmtRemain(st.keepAlive.remainingSec)}` : "电脑保活中"));
     }
     el.textContent = parts.join(" · ");
   }
@@ -519,7 +521,7 @@
     if (err.status === 401) {
       pairCode = null;
       signedOut(err.message, true);
-    } else if (!err.status || err.status >= 500) {
+    } else if (!err.status || err.status === 502 || err.status === 503 || err.status === 504) {
       setOnline(false);
     }
   }
