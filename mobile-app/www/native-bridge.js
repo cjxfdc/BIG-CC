@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.31.3";
+  const FALLBACK_APP_VERSION = "2.6.31.4";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;
@@ -399,11 +399,12 @@
         installBtn.textContent = info.hasUpdate
           ? `⬇️ 立即下载并安装 v${info.latestVersion}`
           : `重新下载并安装 v${info.latestVersion}`;
-        const railBtn = document.querySelector("#native-rail-update");
-        if (railBtn) {
-          railBtn.textContent = info.hasUpdate ? "🔄 有新版" : "🔄 更新";
-          railBtn.style.borderColor = info.hasUpdate ? "#2ab37a" : "";
-        }
+        const updBadge = document.querySelector("#me-update-badge");
+        const navMeDot = document.querySelector("#nav-me-dot");
+        const verVal = document.querySelector("#me-version-val");
+        if (verVal && info.currentVersion) verVal.textContent = "v" + info.currentVersion;
+        if (updBadge) updBadge.hidden = !info.hasUpdate;
+        if (navMeDot) navMeDot.hidden = !info.hasUpdate;
       } catch (err) {
         statusEl.textContent = err.message || "检查更新失败";
       } finally {
@@ -472,23 +473,23 @@
     if (!box) {
       box = document.createElement("div");
       box.id = "native-endpoint-box";
-      box.style.cssText = "display:grid;gap:10px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)";
+      box.style.cssText = "display:grid;gap:12px";
       box.innerHTML = `
-        <div id="native-bound-bar" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--panel2,rgba(128,128,128,.08));border:1px solid var(--line);font-size:12px">
-          <span id="native-bound-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1"></span>
-          <button id="native-health-btn" type="button" class="sm-btn" style="flex:0 0 auto;min-height:30px;padding:3px 9px">🩺 测通</button>
+        <div id="native-bound-bar" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);font-size:12.5px">
+          <span id="native-bound-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;color:var(--ink2)"></span>
+          <button id="native-health-btn" type="button" class="sm-btn" style="flex:0 0 auto;min-height:28px;padding:2px 10px;font-size:12px">测通</button>
         </div>
-        <button id="native-scan-qr" type="button" class="primary" style="width:100%">📷 扫码配对（扫电脑二维码）</button>
-        <details id="native-manual-wrap">
-          <summary style="cursor:pointer;font-size:13px;color:var(--muted)">手动粘贴完整配对链接（含 #pair=...）</summary>
-          <div style="display:grid;gap:8px;margin-top:8px">
+        <button id="native-scan-qr" type="button" class="primary pair-cta" style="width:100%">📷 扫码连接电脑</button>
+        <details id="native-manual-wrap" style="text-align:center">
+          <summary style="cursor:pointer;font-size:13px;color:var(--muted);list-style:none">手动粘贴配对链接（含 #pair=...）</summary>
+          <div style="display:grid;gap:8px;margin-top:10px;text-align:left">
             <input id="native-pair-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
               placeholder="https://你的电脑.tailnet.ts.net/#pair=..."
-              style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:14px">
-            <button id="native-apply-url" type="button" class="sm-btn" style="width:100%;padding:10px 12px">载入配对链接并开始配对</button>
+              style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--line-strong);background:var(--bg);color:var(--ink);font-size:14px">
+            <button id="native-apply-url" type="button" class="sm-btn" style="width:100%;min-height:40px">载入配对链接并开始配对</button>
           </div>
         </details>
-        <div id="native-endpoint-err" class="meta" hidden style="color:var(--danger,#ff6961)"></div>
+        <div id="native-endpoint-err" class="meta" hidden style="color:var(--danger,#fa5151);text-align:center"></div>
       `;
       const form = pairCard.querySelector("#pair-form");
       if (form) pairCard.insertBefore(box, form);
@@ -558,35 +559,36 @@
       if (cachedOrigin) boundText.textContent = "已绑定入口：" + cachedOrigin;
     }
 
-    // 在已登录侧栏顶部补充「📷 扫码」与「🔄 更新」快捷入口
-    const railActions = document.querySelector(".rail-head .row-gap");
-    if (railActions && !document.querySelector("#native-rail-update")) {
-      const updBtn = document.createElement("button");
-      updBtn.id = "native-rail-update";
-      updBtn.type = "button";
-      updBtn.className = "sm-btn";
-      updBtn.textContent = "🔄 更新";
-      updBtn.title = "检查并下载安装 GitHub 最新版本";
-      updBtn.onclick = openAppUpdateDialog;
-      railActions.insertBefore(updBtn, railActions.firstChild);
+    // 微信式收纳：扫一扫放到右上角「+」菜单与「我」页；检查更新放到「我」页并展示当前版本号与红点
+    const triggerScan = () => {
+      const plusMenu = document.querySelector("#top-plus-menu");
+      if (plusMenu) plusMenu.hidden = true;
+      openQrScanner(async (scannedUrl) => {
+        try {
+          await applyPairUrl(scannedUrl, { requirePairCode: true });
+        } catch (err) {
+          alert(err.message || "扫描到的链接无效，请重新扫码");
+        }
+      });
+    };
+    const plusScan = document.querySelector("#plus-scan-btn");
+    if (plusScan) {
+      plusScan.hidden = false;
+      plusScan.onclick = triggerScan;
     }
-    if (railActions && !document.querySelector("#native-rail-scan")) {
-      const btn = document.createElement("button");
-      btn.id = "native-rail-scan";
-      btn.type = "button";
-      btn.className = "sm-btn";
-      btn.textContent = "📷 扫码";
-      btn.title = "扫描电脑端配对二维码";
-      btn.onclick = () => {
-        openQrScanner(async (scannedUrl) => {
-          try {
-            await applyPairUrl(scannedUrl);
-          } catch (err) {
-            alert(err.message || "扫描到的链接无效，请重新扫码");
-          }
-        });
-      };
-      railActions.insertBefore(btn, railActions.firstChild);
+    const meScan = document.querySelector("#native-rail-scan");
+    if (meScan) {
+      meScan.hidden = false;
+      meScan.onclick = triggerScan;
+    }
+    const meUpd = document.querySelector("#native-rail-update");
+    if (meUpd) {
+      meUpd.hidden = false;
+      meUpd.onclick = openAppUpdateDialog;
+      getCurrentAppVersion().then((v) => {
+        const verEl = document.querySelector("#me-version-val");
+        if (verEl && v) verEl.textContent = "v" + v;
+      }).catch(() => {});
     }
   }
 
@@ -614,15 +616,18 @@
       mountNativeEndpointBox();
     }
 
-    // 静默检查一次新版（不弹窗打扰，有新版时高亮侧栏「🔄 有新版」按钮）
+    // 静默检查一次新版（不弹窗打扰，有新版时像微信一样在「我」Tab 与「检查更新」行亮起红点 New）
     if (cachedOrigin && cachedToken) {
       setTimeout(async () => {
         try {
           const info = await fetchUpdateInfo(false);
-          const railBtn = document.querySelector("#native-rail-update");
-          if (railBtn && info?.hasUpdate) {
-            railBtn.textContent = "🔄 有新版";
-            railBtn.style.borderColor = "#2ab37a";
+          const verEl = document.querySelector("#me-version-val");
+          if (verEl && info?.currentVersion) verEl.textContent = "v" + info.currentVersion;
+          if (info?.hasUpdate) {
+            const updBadge = document.querySelector("#me-update-badge");
+            const navMeDot = document.querySelector("#nav-me-dot");
+            if (updBadge) updBadge.hidden = false;
+            if (navMeDot) navMeDot.hidden = false;
           }
         } catch (_) {}
       }, 4000);

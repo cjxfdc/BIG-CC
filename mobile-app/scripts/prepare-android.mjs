@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const VERSION_CODE = 2063103;
-const VERSION_NAME = "2.6.31.3";
+const VERSION_CODE = 2063104;
+const VERSION_NAME = "2.6.31.4";
 
 if (process.argv.includes("--if-present") && !fs.existsSync("android")) process.exit(0);
 
