@@ -93,20 +93,17 @@ jobs:
             let body = `AgentChat v${ver || process.env.GITHUB_REF_NAME || ""}`;
             const clPath = "projects/agentchat/CHANGELOG.md";
             if (fs.existsSync(clPath) && ver) {
-              const lines = fs.readFileSync(clPath, "utf8").split(/?
-/);
+              const lines = fs.readFileSync(clPath, "utf8").split(/\r?\n/);
               const start = lines.findIndex(l => l.startsWith("## v" + ver) || l.startsWith("## " + ver));
               if (start >= 0) {
                 let end = lines.length;
                 for (let i = start + 1; i < lines.length; i++) {
                   if (/^##\s+v?\d+\.\d+/.test(lines[i])) { end = i; break; }
                 }
-                body = lines.slice(start, end).join("
-").trim();
+                body = lines.slice(start, end).join("\n").trim();
               }
             }
-            fs.writeFileSync("release-out/RELEASE_NOTES.md", body + "
-", "utf8");
+            fs.writeFileSync("release-out/RELEASE_NOTES.md", body + "\n", "utf8");
           '
 
       - name: Attach APK to GitHub Release (on tag push)
