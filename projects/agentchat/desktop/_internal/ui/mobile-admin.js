@@ -10,6 +10,14 @@
       <button type="button" class="ghost" id="mobile-close">关闭</button>
     </div>
     <p class="acm-meta" id="mobile-admin-state">正在读取手机网关状态…</p>
+    <div class="acm-box acm-autostart" id="mobile-autostart-box">
+      <label class="acm-autostart-label">
+        <input type="checkbox" id="mobile-autostart-chk" checked>
+        <strong>启动 AgentChat 时默认开启远程手机控制</strong>
+      </label>
+      <span class="acm-meta" id="mobile-autostart-hint" style="margin:0">已启用：每次启动电脑端自动恢复私网手机网关；取消勾选可改为手动开启。</span>
+      <span class="acm-meta" id="mobile-autostart-err" style="margin:2px 0 0;color:var(--warn,#d97706)" hidden></span>
+    </div>
     <div id="mobile-rollback-warn" class="acm-box" style="border-color:var(--danger,#e5484d)" hidden></div>
     <div class="acm-box" id="mobile-config">
       <div class="acm-row">
@@ -275,11 +283,43 @@
     });
   }
 
+  function syncMobileChrome(s) {
+    if (!s) return;
+    const badge = document.getElementById("mobileStatusBadge");
+    if (badge) {
+      badge.dataset.on = s.enabled ? "1" : "0";
+      badge.textContent = s.enabled ? "已开启" : "未开启";
+    }
+    const setChk = document.getElementById("setMobileAutoStart");
+    if (setChk) setChk.checked = s.autoStart !== false;
+  }
+
   function render() {
     if (!state) return;
+    syncMobileChrome(state);
     $m("mobile-admin-state").textContent = state.enabled
       ? `已开启 · 127.0.0.1:${state.port} · 本机 ${state.hostName || ""} · 已配对 ${state.devices.length} 台设备`
       : `手机网关未开启（上次配置：${state.origin || "未设置"} · 端口 ${state.port || 7380}）`;
+
+    const autoOn = state.autoStart !== false;
+    const autoChk = $m("mobile-autostart-chk");
+    if (autoChk) autoChk.checked = autoOn;
+    const autoHint = $m("mobile-autostart-hint");
+    if (autoHint) {
+      autoHint.textContent = autoOn
+        ? "已启用：每次启动 AgentChat 将自动开启远程手机控制；取消勾选后改为手动开启。"
+        : "已关闭自动开启：启动 AgentChat 时不会自动开启远程手机控制（需手动点击开启）。";
+    }
+    const autoErr = $m("mobile-autostart-err");
+    if (autoErr) {
+      if (!state.enabled && state.autoStartError) {
+        autoErr.hidden = false;
+        autoErr.textContent = "⚠ 本次启动自动开启未成功：" + state.autoStartError;
+      } else {
+        autoErr.hidden = true;
+        autoErr.textContent = "";
+      }
+    }
 
     const rb = $m("mobile-rollback-warn");
     if (state.rollbackDetected) {
@@ -436,6 +476,40 @@
     timer = setInterval(() => run(load), 2500);
   };
 
+  window.toggleMobileAutoStart = (enabled) => {
+    const flag = Boolean(enabled);
+    run(async () => {
+      state = await postAdmin("auto-start", { enabled: flag });
+      render();
+      const msg = flag
+        ? "已开启：下次启动 AgentChat 将默认自动开启远程手机控制。"
+        : "已关闭启动自动开启：下次启动 AgentChat 不会自动开启远程手机控制。";
+      if (dlg.open) feedback(msg);
+      else if (typeof toast === "function") toast(msg);
+    });
+  };
+
+  async function refreshMobileBadge() {
+    if (document.hidden || dlg.open) return;
+    try {
+      const cur = await api("/api/human/mobile");
+      syncMobileChrome(cur);
+    } catch (_) {}
+  }
+  setTimeout(refreshMobileBadge, 900);
+  setInterval(refreshMobileBadge, 15000);
+
+  $m("mobile-autostart-chk").onchange = (ev) => {
+    const flag = Boolean(ev.target.checked);
+    run(async () => {
+      state = await postAdmin("auto-start", { enabled: flag });
+      render();
+      feedback(flag
+        ? "已开启：下次启动 AgentChat 将默认自动开启远程手机控制。"
+        : "已关闭启动自动开启：下次启动 AgentChat 不会自动开启（如需立即关闭当前连接，请点下方「暂停服务」）。");
+    });
+  };
+
   window.publishDesktopFocus = (info) => {
     if (!info || !info.roomId) return;
     api("/api/human/mobile/focus", {
@@ -506,7 +580,9 @@
     clearCode();
     closeEditor();
     render();
-    feedback("手机网关已暂停（已配对设备保留）。");
+    feedback(state?.autoStart !== false
+      ? "手机网关已暂停（已配对设备保留）。如希望下次启动也不自动开启，请取消勾选上方「启动 AgentChat 时默认开启远程手机控制」。"
+      : "手机网关已暂停（已配对设备保留）。");
   });
 
   $m("mobile-revoke-all-btn").onclick = () => run(async () => {

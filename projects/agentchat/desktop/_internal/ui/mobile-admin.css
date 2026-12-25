@@ -89,4 +89,6 @@ html[data-kind=warm] dialog#mobile-admin::backdrop {
 #mobile-admin .acm-room label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
 #mobile-admin .acm-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 #mobile-admin .acm-feedback { font-size: 12.5px; color: var(--accent); margin-top: 8px; min-height: 18px; }
+#mobile-admin .acm-autostart { display: flex; flex-direction: column; gap: 4px; }
+#mobile-admin .acm-autostart-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 #mobile-admin .acm-audit { font-size: 11.5px; color: var(--ink3); max-height: 160px; overflow: auto; margin: 6px 0 0; padding-left: 16px; line-height: 1.6; }

@@ -258,6 +258,21 @@ html[data-kind=warm] #workbench::backdrop {
   background: var(--amber-soft);
 }
 
+#mobileStatusBadge {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6.5px;
+  border-radius: 99px;
+  color: var(--ink3);
+  background: transparent;
+}
+#mobileStatusBadge:empty { display: none; }
+#mobileStatusBadge[data-on="1"] {
+  color: var(--accent, #067c62);
+  background: var(--accent-soft, rgba(6, 124, 98, .12));
+}
+
 /* Matrix 协作中心 */
 .mx-row {
   display: grid;

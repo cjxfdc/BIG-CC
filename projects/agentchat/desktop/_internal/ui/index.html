@@ -62,7 +62,7 @@
   <nav class="side-nav" aria-label="工作台入口">
     <button type="button" class="ghost" id="matrixBtn" data-ac-click="openMatrix" data-tip="跨空间协作中心与工作流模板（Ctrl+Shift+M）"><svg class="ic sm"><use href="#i-grid"/></svg>协作中心 · Matrix</button>
     <button type="button" class="ghost" id="inboxBtn" data-ac-click="openInbox" data-tip="所有空间待拍板、待核实与代传事项（Ctrl+Shift+I）"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount" data-nonzero="0"></b></button>
-    <button type="button" class="ghost" id="mobileBtn" data-ac-click="openMobileAdmin" data-tip="配置私网 HTTPS 远程手机控制、扫码配对与分空间权限管理"><svg class="ic sm"><use href="#i-link"/></svg>远程手机控制</button>
+    <button type="button" class="ghost" id="mobileBtn" data-ac-click="openMobileAdmin" data-tip="配置私网 HTTPS 远程手机控制、扫码配对与分空间权限管理"><svg class="ic sm"><use href="#i-link"/></svg>远程手机控制 <b id="mobileStatusBadge" data-on="0"></b></button>
   </nav>
   <div class="sidefilter">
     <svg class="ic sm sf-ic"><use href="#i-search"/></svg>
@@ -1141,6 +1141,13 @@
           <option value="tray">最小化到右下角托盘（推荐）</option>
           <option value="exit">直接彻底退出程序</option>
         </select>
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <label for="setMobileAutoStart"><b>启动时默认开启远程手机控制</b></label>
+          <span>开启后每次打开 AgentChat 自动恢复私网手机网关；取消勾选可改为手动开启</span>
+        </div>
+        <input type="checkbox" id="setMobileAutoStart" checked data-ac-change="toggleMobileAutoStart">
       </div>
       <div class="set-row">
         <div class="st-l">

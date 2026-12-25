@@ -244,6 +244,7 @@
       else setUiPref(key, this.checked);
     },
     toggleTTSFromSettings() { toggleTTSFromSettings(this.checked); },
+    toggleMobileAutoStart() { window.toggleMobileAutoStart?.(this.checked); },
     rotateAllLegacyTokens() { rotateAllLegacyTokens(); },
     checkDesktopUpdate() { desktopUpdateAction('check'); },
     toggleDesktopAutoUpdate() { desktopUpdateAction('preference', this.checked); },

@@ -1,5 +1,12 @@
+# AgentChat 稳定版更新记录
+
+查看 [项目说明与版本演进脉络](README.md) · [AgentChat 使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md)。
+
+> 说明：本目录同步维护 AgentChat Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建永久签名 Android Release APK）。
+
 ## v2.6.32.0 (2026-12-25)
 
+- **启动 AgentChat 默认开启远程手机控制（可随时关闭）**：新增 `auto_start` 持久化配置（默认开启），每次启动桌面端自动按已保存入口与端口恢复远程手机网关（新环境后台静默检测 Tailscale Serve 就绪后自动开启），左侧栏「远程手机控制」展示实时 **已开启 / 未开启** 状态胶囊，并在「远程手机控制」弹窗顶部及「设置 → 对话与窗口」提供一键关闭默认自启开关；检测到回档告警或主机指纹异常时仍严格 `fail-closed` 禁止自动开启。
 - **微信 8.x 风格手机端全面重构（通过四轮独立安全与正确性审计签收）**：按「消息 / 对话 / 待办 / 成果 / 我」清晰层级重排信息结构，保留浅色与深色模式，优化气泡、文件直达卡片、顶部状态条与输入面板层次；支持直板、折叠屏与宽屏自适应布局。
 - **发送幂等与防重复派单闭环（P1 级加固）**：
   - 新增服务端原子作废墓碑接口 `POST /api/mobile/v1/spaces/{rid}/operations/{operationId}/cancel`，与 `submit()` 共享同一数据库事务锁：已受理返回原回执，未受理写入作废墓碑并以 `409 operation_cancelled` 拦截迟到提交，彻底杜绝网络抖动或换号重发产生重复派单；旧版电脑端不支持时自动回退为保留原单号重试。
@@ -31,7 +38,7 @@
 
 ## v2.6.31.1
 
-- 修复手机进入含思考过程的空间时因 	hought 字典对象调用 .strip() 导致 HTTP 500 加载失败并误报「电脑离线」的问题，同时格式化手机端思考链展示。
+- 修复手机进入含思考过程的空间时因 `thought` 字典对象调用 .strip() 导致 HTTP 500 加载失败并误报「电脑离线」的问题，同时格式化手机端思考链展示。
 - 手机连接默认有效期与空闲超时延长至 **30 天**（最长 90 天），电脑外出防休眠默认 **30 天** 并新增 **90 天 / 一直保持** 选项。
 - 优化手机端异常状态判定：仅网络不可达或网关 502/503/504 才显示「电脑离线」。
 
@@ -53,20 +60,15 @@
 
 ### Mobile Workspace File Preview & Performance
 - **Tappable workspace files & delivery bodies in Mobile Artifacts**: Added read-only /api/mobile/v1/spaces/<rid>/workspace-file/preview endpoint (strictly bounded to room-mapped directories, supporting .txt/.md/.csv/.json/.py/.docx/.xlsx pagination) and clickable **「在线预览」/「看稿/核审」/「查看本轮交付正文」** buttons on every round card in the mobile Artifacts tab.
-- **23× faster delivery.catalog() + 10× HTTP gzip**: Cached per-call directory walk & file inspection in gentchat_delivery.py (4029ms -> 171ms on large rooms) and enabled automatic gzip compression (450KB -> 42KB) + 45s socket timeout in gentchat_mobile_http.py.
+- **23× faster delivery.catalog() + 10× HTTP gzip**: Cached per-call directory walk & file inspection in `agentchat_delivery.py` (4029ms -> 171ms on large rooms) and enabled automatic gzip compression (450KB -> 42KB) + 45s socket timeout in `agentchat_mobile_http.py`.
 ## v2.6.30.3 (2026-12-22)
 
 ### Mobile Pairing & Connection Overhaul
 - **Fix mobile pending-pair auto-poll**: Fixed mobile.js timer missing st.pendingPair polling so the phone now automatically polls /pair/finish every 1.5s and enters the workbench immediately once the PC approves (and survives transient network drops without dropping pending state).
-- **Eliminate blank "正在连接" dead-end screen**: Fixed startup 401 fallback and bare-origin submission in mobile.js + 
-ative-bridge.js; added inline health probe (🩺 测通), retry button, manual check button (立即检查授权状态), cancel button, and clickable topbar connection status.
+- **Eliminate blank "正在连接" dead-end screen**: Fixed startup 401 fallback and bare-origin submission in `mobile.js` + `native-bridge.js`; added inline health probe (🩺 测通), retry button, manual check button (立即检查授权状态), cancel button, and clickable topbar connection status.
 - **Fix native SSE EOF reconnect**: Reconnect and resync automatically when Tailscale/proxy closes an idle fetch SSE stream cleanly.
-- **Desktop pairing approval UX**: Moved #mobile-editor directly under pending requests with smooth auto-scroll, defaulted new approvals to ll_spaces, made feedback banner sticky, and added pproving state in dmin_state() so approved devices never vanish between PC approval and phone token pickup.
-# AgentChat 稳定版更新记录
+- **Desktop pairing approval UX**: Moved #mobile-editor directly under pending requests with smooth auto-scroll, defaulted new approvals to `all_spaces`, made feedback banner sticky, and added `approving` state in `admin_state()` so approved devices never vanish between PC approval and phone token pickup.
 
-查看 [AgentChat 使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md)。
-
-> 说明：本仓库同步发布 Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建 Android APK）。
 
 ## 2.6.30.2（2026-12-21 活跃心跳型超时防误杀 + 失败/超时群内可见提示 + 大上下文预警）
 

@@ -5,11 +5,13 @@ CC 的个人多项目工作仓库。各项目统一收纳在 `projects/` 下独�
 - **维护者**：`cjxfdc`
 - **初始化日期**：2026-12-09
 
+> 说明：原仓库主页中的 AgentChat 完整产品介绍、文档导航及 `2.6.20.1 → 2.6.32.0` 全版本演进说明已完整迁入 [`projects/agentchat/README.md`](projects/agentchat/README.md)，方便按独立项目追踪完整更新来龙去脉。
+
 ## 项目空间目录
 
 | 项目 | 目录路径 | 简介 | 最新版本 / 发布 |
 | --- | --- | --- | --- |
-| **AgentChat** | [`projects/agentchat/`](projects/agentchat/) | Windows 多 Agent 协作桌面应用 + 微信风格私有网络手机端（Android / iOS） | [`v2.6.32.0`](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.32.0) · [项目说明](projects/agentchat/README.md) · [更新记录](projects/agentchat/CHANGELOG.md) |
+| **AgentChat** | [`projects/agentchat/`](projects/agentchat/) | Windows 多 Agent 协作桌面应用 + 微信风格私有网络手机端（Android / iOS） | [`v2.6.32.0`](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.32.0) · [完整项目说明与版本脉络](projects/agentchat/README.md) · [更新记录](projects/agentchat/CHANGELOG.md) |
 
 ## 目录与协作约定（防多项目干扰）
 
