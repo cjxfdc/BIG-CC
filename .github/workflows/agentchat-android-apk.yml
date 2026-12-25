@@ -1,0 +1,120 @@
+name: AgentChat - Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'projects/agentchat/mobile-app/**'
+      - '.github/workflows/agentchat-android-apk.yml'
+    tags:
+      - 'v*'
+      - 'agentchat-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Capacitor dependencies & generate Android project
+        working-directory: projects/agentchat/mobile-app
+        run: |
+          npm install --no-audit --no-fund
+          npx cap add android
+          npx cap sync android
+
+      - name: Harden Android manifest, install native updater plugin & set version
+        working-directory: projects/agentchat/mobile-app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: node scripts/prepare-android.mjs
+
+      - name: Build Android APK (Release when keystore secret configured, else installable Debug)
+        working-directory: projects/agentchat/mobile-app/android
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          chmod +x gradlew
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Prepare APK artifact & SHA-256
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          mkdir -p release-out
+          APP_VER="$(node -p "require('./projects/agentchat/mobile-app/package.json').version")"
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            OUT_APK="AgentChat-${APP_VER}-android-release.apk"
+            cp projects/agentchat/mobile-app/android/app/build/outputs/apk/release/app-release.apk "release-out/$OUT_APK"
+          else
+            OUT_APK="AgentChat-${APP_VER}-android-debug.apk"
+            cp projects/agentchat/mobile-app/android/app/build/outputs/apk/debug/app-debug.apk "release-out/$OUT_APK"
+          fi
+          (cd release-out && sha256sum "$OUT_APK" > "${OUT_APK}.sha256")
+          cat "release-out/${OUT_APK}.sha256"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-android-apk
+          path: release-out/*
+          retention-days: 90
+
+      - name: Extract Release Notes from CHANGELOG.md (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/agentchat-v')
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = (process.env.GITHUB_REF_NAME || "").replace(/^(agentchat-)?v/, "");
+            let body = `AgentChat v${ver || process.env.GITHUB_REF_NAME || ""}`;
+            const clPath = "projects/agentchat/CHANGELOG.md";
+            if (fs.existsSync(clPath) && ver) {
+              const lines = fs.readFileSync(clPath, "utf8").split(/?
+/);
+              const start = lines.findIndex(l => l.startsWith("## v" + ver) || l.startsWith("## " + ver));
+              if (start >= 0) {
+                let end = lines.length;
+                for (let i = start + 1; i < lines.length; i++) {
+                  if (/^##\s+v?\d+\.\d+/.test(lines[i])) { end = i; break; }
+                }
+                body = lines.slice(start, end).join("
+").trim();
+              }
+            }
+            fs.writeFileSync("release-out/RELEASE_NOTES.md", body + "
+", "utf8");
+          '
+
+      - name: Attach APK to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/agentchat-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AgentChat ${{ github.ref_name }}
+          body_path: release-out/RELEASE_NOTES.md
+          files: |
+            release-out/AgentChat-*-android-*.apk
+            release-out/AgentChat-*-android-*.apk.sha256

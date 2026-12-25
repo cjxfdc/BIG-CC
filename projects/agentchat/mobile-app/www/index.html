@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ededed" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AgentChat">
+  <title>AgentChat</title>
+  <link rel="manifest" href="./mobile-manifest.json">
+  <link rel="stylesheet" href="./mobile.css">
+  <script src="./jsqr.js" defer></script>
+  <script src="./native-bridge.js"></script>
+  <script src="./mobile.js" defer></script>
+</head>
+<body data-signed-in="false">
+  <!-- 一级页面顶栏：微信式居中标题 + 右侧纯线框图标（未登录、二级聊天及「我」页自动隐藏） -->
+  <header class="topbar" id="main-topbar">
+    <div class="top-left">
+      <button id="rail-toggle" class="icon-btn" type="button" aria-label="展开或收起空间栏" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <button id="home-btn" class="wordmark" type="button" aria-label="返回消息列表">
+        <span class="mark" aria-hidden="true">A</span>
+        <span id="brand-title-wide">AgentChat</span>
+      </button>
+    </div>
+    <h1 id="brand-title" class="topbar-center-title">消息</h1>
+    <div class="top-right">
+      <button id="follow-btn" class="chip-btn wide-only" type="button" hidden aria-pressed="false" title="开启后在空闲时自动跟随电脑当前项目，手动切换即解除">跟随电脑</button>
+      <button id="refresh-all" class="icon-btn wide-only" type="button" aria-label="刷新同步" title="刷新同步">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>
+      </button>
+      <div id="connection" class="connection wide-only" role="status" tabindex="0" title="点击重新检测电脑连接"><i aria-hidden="true"></i><span>正在连接</span></div>
+      <button id="top-search-btn" class="icon-btn" type="button" aria-label="搜索空间" aria-expanded="false" hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+      </button>
+      <div class="plus-wrap" id="top-plus-wrap" hidden>
+        <button id="top-plus-btn" class="icon-btn" type="button" aria-label="更多操作" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 8v8M8 12h8"/></svg>
+        </button>
+        <div id="top-plus-menu" class="plus-menu" hidden>
+          <button id="btn-new-space" class="plus-item" type="button" hidden>
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>新建协作空间</span>
+          </button>
+          <button id="plus-scan-btn" class="plus-item" type="button" hidden>
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>
+            <span>扫一扫</span>
+          </button>
+          <button id="btn-workboard" class="plus-item" type="button">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="4" width="7" height="7" rx="1.5"/><rect x="13.5" y="4" width="7" height="7" rx="1.5"/><rect x="3.5" y="14" width="7" height="7" rx="1.5"/><rect x="13.5" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>近期派单总览</span>
+          </button>
+          <button id="plus-refresh-btn" class="plus-item" type="button">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>
+            <span>立即刷新同步</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 微信标准淡红网络异常条（仅已登录且断线时出现） -->
+  <button id="offline-banner" class="offline-banner" type="button" hidden>
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></svg>
+    <span id="offline-banner-text">当前无法连接电脑，轻触重新检测</span>
+  </button>
+
+  <!-- Level 0：微信原生无边框登录 / 配对页（保留 .pair-card 挂载点供 native-bridge 注入） -->
+  <section id="pair-screen" class="pair-wrap" hidden>
+    <div class="pair-shell">
+      <div class="pair-hero">
+        <div class="pair-logo" aria-hidden="true">A</div>
+        <h1>AgentChat</h1>
+        <p class="pair-sub">私网直连 · 电脑多 Agent 远程工作台</p>
+      </div>
+      <div class="pair-card">
+        <p id="pair-help" class="pair-help">请在电脑端打开「远程手机控制」，扫描配对二维码完成连接。</p>
+        <div id="pair-retry-row" class="row-gap pair-retry-row" hidden>
+          <button id="pair-retry-btn" class="primary sm-btn" type="button" style="flex:1">重试连接电脑</button>
+          <button id="pair-probe-btn" class="sm-btn" type="button">测通电脑</button>
+        </div>
+        <form id="pair-form" class="pair-form" hidden>
+          <label for="device-label" class="field-label">为此设备命名</label>
+          <input id="device-label" class="underline-input" required maxlength="48" autocomplete="off" value="我的手机" placeholder="例如：小米手机 / 平板">
+          <button id="pair-submit-btn" class="primary pair-cta" type="submit">申请配对</button>
+        </form>
+        <div id="pair-pending" class="pair-code" hidden>
+          <span class="pair-code-hint">请在电脑核对以下 8 位确认码并点击批准</span>
+          <strong id="confirmation"></strong>
+          <div id="pair-pending-status" class="meta">正在自动等待电脑确认…</div>
+          <div class="pair-link-row">
+            <button id="pair-check-now" class="text-link-btn" type="button">立即检查授权</button>
+            <span class="sep-dot" aria-hidden="true">|</span>
+            <button id="pair-cancel" class="text-link-btn muted" type="button">取消重扫</button>
+          </div>
+        </div>
+      </div>
+      <div class="pair-steps">
+        <span>电脑开启远程控制</span>
+        <span aria-hidden="true">→</span>
+        <span>手机扫码</span>
+        <span aria-hidden="true">→</span>
+        <span>电脑点批准</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Level 1–2 主工作壳 -->
+  <div id="app-shell" class="app-shell" hidden>
+    <!-- Tab 1：消息（微信会话列表） -->
+    <aside id="rail-pane" class="rail-pane" aria-label="消息与空间列表">
+      <!-- 微信式「电脑已登录」通栏条 + 继续电脑当前项目入口 -->
+      <div id="pc-status-bar" class="pc-banner">
+        <button id="pc-banner-main" class="pc-banner-main" type="button">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>
+          <span id="pc-banner-text" class="pc-banner-text">电脑连接状态读取中…</span>
+          <svg class="chev-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+      <div id="continue-card" class="continue-strip" hidden>
+        <div class="continue-info">
+          <span class="continue-k">电脑当前项目</span>
+          <strong id="continue-title" class="continue-v"></strong>
+        </div>
+        <button id="continue-btn" class="continue-go-btn" type="button">继续</button>
+      </div>
+
+      <!-- 搜索与分组筛选区（分组筛选常可达，搜索可收起/展开） -->
+      <div id="search-bar-wrap" class="search-wrap" hidden>
+        <div class="search-input-box">
+          <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="space-filter" class="space-filter" type="search" autocomplete="off" placeholder="搜索空间名称、分组或主题">
+        </div>
+      </div>
+      <div id="group-filter-bar" class="group-filter-bar" hidden aria-label="按分组筛选"></div>
+
+      <ul id="spaces-list" class="conv-list"></ul>
+    </aside>
+
+    <!-- Level 2：沉浸式对话页 -->
+    <main id="stage-pane" class="stage-pane">
+      <div id="empty-stage" class="empty-stage">
+        <div class="empty-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        </div>
+        <h2>选择一个空间开始协作</h2>
+        <p class="meta">电脑负责执行与落盘，手机随时跟进、查看成果、核稿批复与下达指令。</p>
+      </div>
+
+      <section id="room-stage" class="room-stage" hidden>
+        <!-- 二级顶栏：仅返回、居中空间名、本空间成果图标、更多 ⋯ -->
+        <div class="room-head">
+          <button id="chat-back-btn" class="icon-btn chat-back-btn" type="button" aria-label="返回消息列表">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <div class="room-title-box">
+            <div class="room-title-line">
+              <h2 id="room-name"></h2>
+              <span id="room-mode-badge" class="mode-pill" hidden></span>
+            </div>
+            <div id="room-status" class="room-sub"></div>
+          </div>
+          <div class="room-head-right">
+            <button id="btn-room-artifacts" class="icon-btn" type="button" aria-label="本空间成果" title="本空间成果">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+            </button>
+            <button id="btn-room-more" class="icon-btn" type="button" aria-label="聊天信息与控场" title="聊天信息与控场">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+            </button>
+          </div>
+          <!-- 收纳至状态微条或 ⋯ 聊天信息页触发的兼容动作按钮 -->
+          <div hidden>
+            <button id="btn-discussion" type="button" hidden></button>
+            <button id="btn-reopen" type="button" hidden></button>
+            <button id="btn-control" type="button" hidden></button>
+            <button id="btn-guard" type="button"></button>
+            <button id="btn-search" type="button"></button>
+            <button id="btn-export" type="button" hidden></button>
+            <button id="btn-room-edit" type="button" hidden></button>
+            <button id="btn-ops" type="button"></button>
+          </div>
+        </div>
+
+        <!-- 条件显示的轻量状态微条（讨论中 / 已暂停 / 终稿锁定） -->
+        <div id="room-state-bar" class="room-state-bar" hidden>
+          <span id="room-state-text" class="room-state-text"></span>
+          <button id="room-state-action" class="text-link-btn sm-link" type="button" hidden></button>
+        </div>
+
+        <!-- 跟随让位提示条（用户正忙时，电脑切走不强跳，仅轻量提示） -->
+        <div id="follow-hint-bar" class="follow-hint-bar" hidden>
+          <span id="follow-hint-text"></span>
+          <div class="row-gap" style="flex:0 0 auto">
+            <button id="follow-hint-go" class="text-link-btn sm-link" type="button">切换</button>
+            <button id="follow-hint-close" class="ghost-x" type="button" aria-label="忽略提示">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="pinned-bar" class="pinned-bar" hidden></div>
+
+        <!-- 对话消息流 -->
+        <div id="chat-view" class="view-pane chat-pane">
+          <button id="btn-older" class="sm-btn center-btn" type="button" hidden>查看更早消息</button>
+          <ol id="messages-list" class="messages"></ol>
+          <div id="live-progress" class="live-progress"></div>
+        </div>
+
+        <!-- 浏览旧消息时出现的「回到最新」悬浮胶囊 -->
+        <button id="btn-jump-latest" class="jump-latest-btn" type="button" hidden>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+          <span id="btn-jump-latest-txt">回到最新</span>
+        </button>
+
+        <!-- 微信式精简输入栏：有字时仍可加附件与调模型；待核回执最高优先级 -->
+        <form id="composer" class="composer" hidden>
+          <div id="pending-op-bar" class="warn-box" hidden>
+            <div id="pending-op-msg"></div>
+            <div class="row-gap" style="margin-top:6px">
+              <button id="pending-op-check" class="sm-btn primary" type="button">查上次提交结果</button>
+              <button id="pending-op-retry" class="sm-btn primary" type="button" hidden>按原单号重试</button>
+              <button id="pending-op-drop" class="sm-btn" type="button">放弃旧单另发</button>
+            </div>
+          </div>
+          <div id="pending-upload-bar" class="warn-box" hidden>
+            <div id="pending-upload-msg"></div>
+            <div id="pending-upload-list" class="pending-upload-list"></div>
+            <div class="row-gap" style="margin-top:6px">
+              <button id="pending-upload-clear" class="sm-btn" type="button">已核实清除</button>
+            </div>
+          </div>
+          <!-- 非默认参数可点短摘要 -->
+          <button id="prefs-summary-bar" class="prefs-summary-bar" type="button" hidden></button>
+          <div id="reply-preview" class="reply-preview" hidden>
+            <span id="reply-preview-text"></span>
+            <button id="reply-clear" class="ghost-x" type="button" aria-label="取消回复">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div id="quick-at-bar" class="quick-at-bar" hidden></div>
+          <div class="composer-main">
+            <button id="btn-at-toggle" class="comp-ico-btn" type="button" title="提及成员" aria-label="提及成员">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>
+            </button>
+            <textarea id="entry" rows="1" maxlength="20000" placeholder="发消息或 @成员…"></textarea>
+            <button id="composer-more-btn" class="comp-ico-btn" type="button" title="附件与模型参数" aria-label="附件与模型参数" aria-expanded="false">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 8v8M8 12h8"/></svg>
+            </button>
+            <button id="btn-send" class="primary send-btn" type="submit">发送</button>
+          </div>
+          <!-- 展开的微信风格工具面板 -->
+          <div id="composer-drawer" class="composer-drawer" hidden>
+            <div class="drawer-grid">
+              <input id="upload-input" type="file" hidden>
+              <button id="btn-upload" class="drawer-tile" type="button" hidden>
+                <span class="tile-ico-box">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"/></svg>
+                </span>
+                <span>上传文件</span>
+              </button>
+              <button id="prefs-toggle" class="drawer-tile" type="button">
+                <span class="tile-ico-box">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+                </span>
+                <span>模型/参数</span>
+              </button>
+              <button id="drawer-room-arts" class="drawer-tile" type="button">
+                <span class="tile-ico-box">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+                </span>
+                <span>本空间成果</span>
+              </button>
+              <button id="drawer-search-btn" class="drawer-tile" type="button">
+                <span class="tile-ico-box">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+                </span>
+                <span>查找记录</span>
+              </button>
+            </div>
+            <select id="mention-select" class="drawer-select" aria-label="选择要提及的成员"><option value="">@ 选择成员…</option></select>
+            <div id="prefs-panel" class="prefs-panel" hidden>
+              <div id="pref-runtime-info" class="pref-runtime-info"></div>
+              <div id="pref-model-error" class="pref-model-error" hidden></div>
+              <div id="pref-approved-models" class="pref-approved-models" hidden></div>
+              <div class="prefs-grid">
+                <label>模型<input id="pref-model" maxlength="80" placeholder="沿用默认"></label>
+                <label>强度<select id="pref-effort">
+                  <option value="">默认</option><option value="low">低</option><option value="medium">中</option>
+                  <option value="high">高</option><option value="xhigh">极高</option><option value="max">最高</option>
+                </select></label>
+                <label>预算<select id="pref-context">
+                  <option value="">默认</option><option value="8000">8k</option><option value="32000">32k</option>
+                  <option value="96000">96k</option><option value="200000">200k</option><option value="400000">400k</option>
+                </select></label>
+                <label>历史<select id="pref-history">
+                  <option value="">按预算自动</option><option value="stage">本阶段</option>
+                  <option value="recent">最近窗口</option><option value="all">全部历史</option><option value="selected">指定消息</option>
+                </select></label>
+                <label>输出<select id="pref-output">
+                  <option value="">完整交付</option><option value="short">群内简答</option><option value="summary">摘要附全文</option>
+                </select></label>
+                <label>指定#<input id="pref-seqs" placeholder="如 1,5"></label>
+              </div>
+              <div class="row-gap" style="justify-content:flex-end">
+                <button id="pref-clear-btn" class="sm-btn" type="button">恢复默认参数</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- Tab 2（全局待办） & Tab 3（全局/本空间成果库） / 宽屏右侧检查器 -->
+    <aside id="inspector-pane" class="inspector-pane" aria-label="待办与成果">
+      <div class="insp-tabs">
+        <button type="button" data-insp="todo" aria-pressed="true">待办 <span id="todo-badge"></span></button>
+        <button type="button" data-insp="artifacts" aria-pressed="false">成果 <span id="art-badge"></span></button>
+      </div>
+
+      <!-- Tab 2：全局待办（待我处理 / 执行中 / 空间任务） -->
+      <div id="todo-view" class="view-pane todo-pane">
+        <div id="todo-seg-bar" class="seg-bar" role="tablist">
+          <button type="button" data-todo-seg="inbox" aria-pressed="true">待我处理 <span id="todo-seg-inbox-cnt"></span></button>
+          <button type="button" data-todo-seg="running" aria-pressed="false">执行中 <span id="todo-seg-run-cnt"></span></button>
+          <button type="button" data-todo-seg="tasks" aria-pressed="false">空间任务</button>
+        </div>
+
+        <div id="todo-sec-inbox" class="todo-sec">
+          <ul id="inbox-list" class="wx-list"></ul>
+        </div>
+
+        <div id="todo-sec-running" class="todo-sec" hidden>
+          <div class="section-hd">正在执行的空间</div>
+          <ul id="todo-running-list" class="wx-list"></ul>
+          <div class="section-hd">近期派单回执（当前空间）</div>
+          <ul id="jobs-list" class="wx-list"></ul>
+        </div>
+
+        <div id="todo-sec-tasks" class="todo-sec" hidden>
+          <div class="todo-room-picker">
+            <label for="todo-room-select" class="meta">选择空间</label>
+            <select id="todo-room-select" aria-label="选择要管理动态任务的空间"></select>
+          </div>
+          <div id="task-add-row" class="task-add-row" hidden>
+            <input id="task-new-text" type="text" placeholder="添加空间动态任务…">
+            <button id="task-add-btn" class="sm-btn" type="button">记待办</button>
+            <button id="task-dispatch-btn" class="sm-btn primary" type="button" hidden>发布派发</button>
+          </div>
+          <ul id="tasks-list" class="wx-list"></ul>
+        </div>
+      </div>
+
+      <!-- Tab 3：成果库（默认全局已授权空间，从对话进入锁定单空间） -->
+      <div id="artifacts-view" class="view-pane artifacts-pane" hidden>
+        <div id="art-scope-bar" class="art-scope-bar">
+          <button id="art-back-chat" class="text-link-btn sm-link" type="button" hidden>‹ 返回对话</button>
+          <div class="seg-pills">
+            <button type="button" id="art-scope-all" data-art-scope="all" aria-pressed="true">全部空间</button>
+            <button type="button" id="art-scope-room" data-art-scope="room" aria-pressed="false" hidden>本空间</button>
+          </div>
+          <button id="art-refresh-btn" class="text-link-btn sm-link" type="button" aria-label="刷新成果目录">刷新</button>
+        </div>
+        <div class="art-toolbar">
+          <div class="search-input-box">
+            <svg class="search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input id="art-search-input" class="space-filter" type="search" autocomplete="off" placeholder="搜索已加载成果文件名或空间">
+          </div>
+          <div id="art-filter-bar" class="chip-row">
+            <button type="button" class="filter-chip" data-art-type="all" aria-pressed="true">全部</button>
+            <button type="button" class="filter-chip" data-art-type="retained" aria-pressed="false">留存版本</button>
+            <button type="button" class="filter-chip" data-art-type="workspace" aria-pressed="false">工作区原件</button>
+            <button type="button" class="filter-chip" data-art-type="delivery" aria-pressed="false">交付正文</button>
+          </div>
+        </div>
+        <div id="art-progress-bar" class="art-progress-bar" hidden></div>
+        <div id="rounds-list" class="rounds-wrap"></div>
+        <ul id="artifacts-list" class="wx-list"></ul>
+      </div>
+    </aside>
+
+    <!-- Tab 4：微信风格「我」页面（无独立顶栏分割线，纯白大头卡 + 通栏灰隔分组列表） -->
+    <section id="me-pane" class="me-pane" aria-label="我与设备设置" hidden>
+      <div class="me-scroll">
+        <div class="me-profile">
+          <div class="me-avatar" id="me-avatar" aria-hidden="true">手</div>
+          <div class="me-info">
+            <div class="me-name-row">
+              <strong id="me-device-name">我的手机</strong>
+              <span id="me-online-pill" class="me-pill">在线</span>
+            </div>
+            <div id="host-name" class="meta">主机：本机电脑</div>
+            <div id="sync-meta" class="meta">等待同步</div>
+          </div>
+        </div>
+
+        <div class="me-gap" aria-hidden="true"></div>
+        <div class="me-group">
+          <button id="me-conn-row" class="me-row" type="button">
+            <span class="me-row-ico ico-green">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>
+            </span>
+            <span class="me-row-label">电脑连接测通</span>
+            <span id="me-conn-val" class="me-row-val">读取中…</span>
+            <svg class="me-chevron" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <div class="me-row static">
+            <span class="me-row-ico ico-blue">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            </span>
+            <span class="me-row-label">本次授权剩余时间</span>
+            <span id="me-auth-remain" class="me-row-val">读取中…</span>
+          </div>
+          <div class="me-row static">
+            <span class="me-row-ico ico-amber">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+            </span>
+            <span class="me-row-label">电脑外出防休眠</span>
+            <span id="me-keepalive-val" class="me-row-val">未开启</span>
+          </div>
+        </div>
+
+        <div class="me-gap" aria-hidden="true"></div>
+        <div class="me-group">
+          <button id="me-follow-row" class="me-row" type="button">
+            <span class="me-row-ico ico-indigo">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+            </span>
+            <span class="me-row-label">持续跟随电脑空间</span>
+            <span id="me-follow-val" class="me-row-val">关闭</span>
+            <span id="me-follow-switch" class="wx-switch" aria-hidden="true"></span>
+          </button>
+          <button id="me-workboard-row" class="me-row" type="button">
+            <span class="me-row-ico ico-green">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="4" width="7" height="7" rx="1.5"/><rect x="13.5" y="4" width="7" height="7" rx="1.5"/><rect x="3.5" y="14" width="7" height="7" rx="1.5"/><rect x="13.5" y="14" width="7" height="7" rx="1.5"/></svg>
+            </span>
+            <span class="me-row-label">近期派单与消耗总览</span>
+            <svg class="me-chevron" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <button id="btn-global-fuse" class="me-row" type="button" hidden>
+            <span class="me-row-ico ico-red">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>
+            </span>
+            <span class="me-row-label" id="btn-global-fuse-txt">全局总熔断</span>
+            <span id="me-fuse-val" class="me-row-val">正常</span>
+            <span id="me-fuse-switch" class="wx-switch danger-sw" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="me-gap" aria-hidden="true"></div>
+        <div class="me-group">
+          <button id="native-rail-scan" class="me-row" type="button" hidden>
+            <span class="me-row-ico ico-blue">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>
+            </span>
+            <span class="me-row-label">扫一扫（换电脑或重新配对）</span>
+            <svg class="me-chevron" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <button id="me-refresh-row" class="me-row" type="button">
+            <span class="me-row-ico ico-slate">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>
+            </span>
+            <span class="me-row-label">立即刷新全部数据</span>
+            <svg class="me-chevron" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <button id="native-rail-update" class="me-row" type="button" hidden>
+            <span class="me-row-ico ico-green">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+            </span>
+            <span class="me-row-label">检查应用更新</span>
+            <span id="me-update-badge" class="new-pill" hidden>New</span>
+            <span id="me-version-val" class="me-row-val"></span>
+            <svg class="me-chevron" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+        </div>
+
+        <div class="me-gap" aria-hidden="true"></div>
+        <button id="logout-btn" class="me-logout-btn" type="button">退出登录</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- 微信风格底部 4 入口导航（未选中线框 / 选中实心绿） -->
+  <nav id="bottom-nav" class="bottom-nav" aria-label="主导航" hidden>
+    <button type="button" data-nav="spaces" aria-pressed="true">
+      <span class="nav-ico-wrap">
+        <svg class="ico-off" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <svg class="ico-on" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12.5 3h-.5a8.5 8.5 0 0 0-8 11.3L2.2 20a.8.8 0 0 0 1 1l5.7-1.8a8.5 8.5 0 0 0 12.1-7.7v-.5A8.5 8.5 0 0 0 12.5 3z"/></svg>
+        <span id="nav-msg-dot" class="nav-badge" hidden></span>
+      </span>
+      <span class="nav-lbl">消息</span>
+    </button>
+    <button type="button" data-nav="todo" aria-pressed="false">
+      <span class="nav-ico-wrap">
+        <svg class="ico-off" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8 10h8M8 14h5"/></svg>
+        <svg class="ico-on" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M6 4a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3H6zm2 5.2h8a.8.8 0 1 1 0 1.6H8a.8.8 0 1 1 0-1.6zm0 4h5a.8.8 0 1 1 0 1.6H8a.8.8 0 1 1 0-1.6z"/></svg>
+        <span id="nav-todo-dot" class="nav-badge" hidden></span>
+      </span>
+      <span class="nav-lbl">待办</span>
+    </button>
+    <button type="button" data-nav="artifacts" aria-pressed="false">
+      <span class="nav-ico-wrap">
+        <svg class="ico-off" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        <svg class="ico-on" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M5 4.5A2.5 2.5 0 0 0 2.5 7v10A2.5 2.5 0 0 0 5 19.5h14a2.5 2.5 0 0 0 2.5-2.5V9A2.5 2.5 0 0 0 19 6.5h-7.2l-1.9-1.9A.5.5 0 0 0 9.55 4.5H5z"/></svg>
+        <span id="nav-art-dot" class="nav-badge dot" hidden></span>
+      </span>
+      <span class="nav-lbl">成果</span>
+    </button>
+    <button type="button" data-nav="me" aria-pressed="false">
+      <span class="nav-ico-wrap">
+        <svg class="ico-off" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 19.5a7.5 7.5 0 0 1 15 0"/></svg>
+        <svg class="ico-on" viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><circle cx="12" cy="8" r="4.2"/><path d="M4 19.5c0-4.2 3.6-6.8 8-6.8s8 2.6 8 6.8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/></svg>
+        <span id="nav-me-dot" class="nav-badge dot" hidden></span>
+      </span>
+      <span class="nav-lbl">我</span>
+    </button>
+  </nav>
+
+  <!-- 微信黑色圆角悬浮消息菜单（长按或点轻量菜单入口弹出） -->
+  <div id="msg-ctx-menu" class="msg-ctx-menu" role="menu" hidden></div>
+
+  <!-- 通用抽屉/全屏二级页（移动端底部滑出 Sheet 或看稿全屏，桌面/平板居中） -->
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <h3 id="sheet-title"></h3>
+      <button type="button" id="sheet-close" class="sm-btn sheet-close-btn">关闭</button>
+    </div>
+    <div id="sheet-body" class="sheet-body"></div>
+  </dialog>
+
+  <div id="notice" class="notice" role="status" hidden></div>
+</body>
+</html>

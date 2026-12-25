@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.31.4";
+  const FALLBACK_APP_VERSION = "2.6.32.0";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;
@@ -475,21 +475,24 @@
       box.id = "native-endpoint-box";
       box.style.cssText = "display:grid;gap:12px";
       box.innerHTML = `
-        <div id="native-bound-bar" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);font-size:12.5px">
-          <span id="native-bound-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;color:var(--ink2)"></span>
-          <button id="native-health-btn" type="button" class="sm-btn" style="flex:0 0 auto;min-height:28px;padding:2px 10px;font-size:12px">测通</button>
+        <div id="native-bound-bar" hidden style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:8px;background:var(--bg-surface-2,#f7f7f7);font-size:13px">
+          <span id="native-bound-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;color:var(--ink-2,#4a4a4a)"></span>
+          <button id="native-health-btn" type="button" class="text-link-btn sm-link" style="flex:0 0 auto">测通</button>
         </div>
-        <button id="native-scan-qr" type="button" class="primary pair-cta" style="width:100%">📷 扫码连接电脑</button>
+        <button id="native-scan-qr" type="button" class="primary pair-cta" style="width:100%">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>
+          <span>扫码连接电脑</span>
+        </button>
         <details id="native-manual-wrap" style="text-align:center">
-          <summary style="cursor:pointer;font-size:13px;color:var(--muted);list-style:none">手动粘贴配对链接（含 #pair=...）</summary>
-          <div style="display:grid;gap:8px;margin-top:10px;text-align:left">
+          <summary style="cursor:pointer;font-size:14px;color:var(--link,#2f5485);list-style:none;padding:6px 0">手动粘贴配对链接</summary>
+          <div style="display:grid;gap:10px;margin-top:10px;text-align:left">
             <input id="native-pair-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
               placeholder="https://你的电脑.tailnet.ts.net/#pair=..."
-              style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid var(--line-strong);background:var(--bg);color:var(--ink);font-size:14px">
-            <button id="native-apply-url" type="button" class="sm-btn" style="width:100%;min-height:40px">载入配对链接并开始配对</button>
+              style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid var(--hairline-strong,rgba(0,0,0,.14));background:var(--bg-surface-2,#f7f7f7);color:var(--ink-1,#191919);font-size:14px">
+            <button id="native-apply-url" type="button" class="sm-btn" style="width:100%;min-height:44px">载入配对链接并开始配对</button>
           </div>
         </details>
-        <div id="native-endpoint-err" class="meta" hidden style="color:var(--danger,#fa5151);text-align:center"></div>
+        <div id="native-endpoint-err" class="meta" hidden style="color:var(--red,#c92a2a);text-align:center"></div>
       `;
       const form = pairCard.querySelector("#pair-form");
       if (form) pairCard.insertBefore(box, form);
@@ -657,6 +660,9 @@
     },
     hasOrigin() {
       return Boolean(cachedOrigin);
+    },
+    getOrigin() {
+      return cachedOrigin;
     },
     hasToken() {
       return Boolean(cachedToken);
