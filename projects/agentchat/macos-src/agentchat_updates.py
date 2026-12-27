@@ -27,15 +27,29 @@ class UpdateController:
         self.message = ""
         self.exit_status = ""
         self.apply = False
+        self.stage = "idle"
+        self.download_bytes = 0
+        self.download_total = 0
+        self.install_now_pending = False
         self.settings = installer.root / "preferences.json" if installer else None
         self.automatic = bool(self.settings and stored(self.settings).get("automatic"))
 
     def status(self):
         with self.lock:
+            pct = 0
+            if self.download_total > 0:
+                pct = min(100, int(self.download_bytes * 100 / self.download_total))
+            elif self.prepared:
+                pct = 100
             return {
                 "installed": self.installed, "environment": self.policy.environment,
                 "signedInstallAvailable": bool(self.policy.root and self.installer),
                 "automatic": self.automatic, "checking": self.checking, "prepared": bool(self.prepared),
+                "stage": self.stage,
+                "downloadBytes": self.download_bytes,
+                "downloadTotal": self.download_total,
+                "downloadPercent": pct,
+                "installNowPending": self.install_now_pending,
                 "availableVersion": self.selection.get("version", ""),
                 "releaseId": self.selection.get("releaseId"),
                 "sha256": (self.selection.get("manifest") or {}).get("sha256", ""),
@@ -59,7 +73,38 @@ class UpdateController:
             self.automatic = value
             if not value:
                 self.prepared = None
+                self.install_now_pending = False
+                self.download_bytes = 0
+                self.download_total = 0
+                if self.stage in ("downloading", "prepared"):
+                    self.stage = "idle"
         if value:
+            self.check()
+
+    def install_now(self):
+        if not (self.policy.root and self.installer):
+            raise UpdateError("此安装当前仅支持提醒和官方发布页")
+        exit_fn = getattr(self.server, "desktop_exit_fn", None)
+        trigger_exit = False
+        need_check = False
+        with self.lock:
+            if self.exiting:
+                raise UpdateError("已请求退出并准备安装，请稍候")
+            if self.settings:
+                json_write(self.settings, {"automatic": True})
+            self.automatic = True
+            self.install_now_pending = True
+            self.message = ""
+            if self.prepared:
+                trigger_exit = True
+                self.stage = "installing"
+            elif not self.checking:
+                need_check = True
+        if trigger_exit:
+            if exit_fn:
+                threading.Thread(target=exit_fn, daemon=True).start()
+            return
+        if need_check:
             self.check()
 
     def check(self):
@@ -67,39 +112,73 @@ class UpdateController:
             if self.checking or self.exiting:
                 return
             self.checking = True
+            self.stage = "checking"
             self.last_check = time.time()
             self.message = ""
         threading.Thread(target=self._check, daemon=True).start()
 
+    def _on_download_progress(self, downloaded, total):
+        with self.lock:
+            self.stage = "downloading"
+            self.download_bytes = int(downloaded)
+            self.download_total = int(total)
+
     def _check(self):
         ledger_file = self.installer.root / "trust.json" if self.installer else None
+        trigger_exit_after = False
         try:
             trust = stored(ledger_file) if ledger_file else {}
             persist = (lambda state: json_write(ledger_file, state)) if ledger_file else None
             selection = select_release(self.policy, self.installed, trust, persist=persist)
             with self.lock:
                 self.selection = selection
-                should_stage = self.automatic and selection.get("verified") and self.installer
+                should_stage = (self.automatic or self.install_now_pending) and selection.get("verified") and self.installer
                 ready = self.prepared == selection.get("manifest")
                 if not ready:
                     self.prepared = None
+                    self.download_bytes = 0
+                    self.download_total = int((selection.get("manifest") or {}).get("size") or 0)
+                if should_stage and not ready:
+                    self.stage = "downloading"
+                elif ready and selection.get("verified"):
+                    self.stage = "prepared"
+                else:
+                    self.stage = "idle"
+                    self.install_now_pending = False
             if should_stage and not ready:
                 download(self.policy, selection["packageUrl"], self.installer.root / "download.zip",
-                         selection["manifest"])
+                         selection["manifest"], on_progress=self._on_download_progress)
                 with self.lock:
-                    if self.automatic:
+                    if self.automatic or self.install_now_pending:
                         self.installer.worker()
                         self.prepared = selection["manifest"]
+                        self.download_bytes = int(selection["manifest"]["size"])
+                        self.download_total = int(selection["manifest"]["size"])
+                        self.stage = "prepared"
                         self.installer.log(f"已暂存 {selection['version']} · {selection['manifest']['sha256']}")
+                        if self.install_now_pending:
+                            self.stage = "installing"
+                            trigger_exit_after = True
+            elif should_stage and ready:
+                with self.lock:
+                    if self.install_now_pending:
+                        self.stage = "installing"
+                        trigger_exit_after = True
         except (UpdateError, OSError, KeyError, TypeError, ValueError) as exc:
             with self.lock:
                 self.prepared = None
+                self.install_now_pending = False
+                self.stage = "error"
                 self.message = f"检查或下载未完成，可重新检查（{type(exc).__name__}）"
             if self.installer:
                 self.installer.log(self.message)
         finally:
             with self.lock:
                 self.checking = False
+        if trigger_exit_after:
+            exit_fn = getattr(self.server, "desktop_exit_fn", None)
+            if exit_fn:
+                threading.Thread(target=exit_fn, daemon=True).start()
 
     def schedule(self, notify):
         # Notify once per version on this run. Preferences do not change the check-only default.
@@ -171,6 +250,8 @@ class UpdateController:
                 time.sleep(0.15)
             with self.ingress, self.lock:
                 self.exiting = False
+                self.install_now_pending = False
+                self.stage = "prepared" if self.prepared else "idle"
                 self.exit_status = "deferred"
             with self.server.cond:
                 self.server.cond.notify_all()
@@ -180,11 +261,14 @@ class UpdateController:
 
         threading.Thread(target=drain, daemon=True).start()
 
-    def launch_worker(self):
+    def launch_worker(self, *, relaunch=False):
         if self.apply:
             import sys
             exe = self.installer.worker()
+            argv = [str(exe), "--update-apply"]
+            if relaunch:
+                argv.append("--relaunch")
             kw = {"cwd": exe.parent}
             if sys.platform == "win32":
                 kw["creationflags"] = subprocess.CREATE_NO_WINDOW
-            subprocess.Popen([str(exe), "--update-apply"], **kw)
+            subprocess.Popen(argv, **kw)

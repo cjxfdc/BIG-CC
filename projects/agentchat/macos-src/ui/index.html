@@ -1168,7 +1168,19 @@
           <b id="desktopUpdateVersion">AgentChat Desktop</b>
           <span id="desktopUpdateStatus" role="status">正在读取更新状态</span>
         </div>
-        <button type="button" id="desktopUpdateCheck" data-ac-click="checkDesktopUpdate">检查更新</button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="primary" id="desktopUpdateNow" hidden data-ac-click="installDesktopUpdateNow">立即下载并重启安装</button>
+          <button type="button" id="desktopUpdateCheck" data-ac-click="checkDesktopUpdate">检查更新</button>
+        </div>
+      </div>
+      <div id="desktopUpdateProgressWrap" hidden style="margin:6px 0 10px;padding:10px 12px;border-radius:10px;background:var(--surface2,rgba(15,23,42,.04));border:1px solid var(--hairline)">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:6px">
+          <span id="desktopUpdateProgressText">正在准备更新…</span>
+          <b id="desktopUpdateProgressPct">0%</b>
+        </div>
+        <div style="height:6px;border-radius:999px;background:var(--hairline);overflow:hidden">
+          <div id="desktopUpdateProgressBar" style="height:100%;width:0%;background:var(--accent,#07C160);transition:width .25s ease"></div>
+        </div>
       </div>
       <div class="set-row">
         <div class="st-l">

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const VERSION_CODE = 2063301;
-const VERSION_NAME = "2.6.33.1";
+const VERSION_CODE = 2063302;
+const VERSION_NAME = "2.6.33.2";
 const preview = process.argv.includes("--preview");
 if (preview && (process.env.ANDROID_KEYSTORE_BASE64 || "").trim()) {
   throw new Error("Use an isolated preview project without a persistent keystore.");

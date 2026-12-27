@@ -248,6 +248,7 @@
     toggleMobileAutoStart() { window.toggleMobileAutoStart?.(this.checked); },
     rotateAllLegacyTokens() { rotateAllLegacyTokens(); },
     checkDesktopUpdate() { desktopUpdateAction('check'); },
+    installDesktopUpdateNow() { desktopUpdateAction('install-now'); },
     toggleDesktopAutoUpdate() { desktopUpdateAction('preference', this.checked); },
 
     // Command palette, context menu & push/unknown jobs

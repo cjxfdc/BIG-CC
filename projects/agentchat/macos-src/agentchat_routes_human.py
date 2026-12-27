@@ -186,6 +186,8 @@ def post_update(self, server, store, p, q, body):
     try:
         if action == "check":
             updates.check()
+        elif action == "install-now":
+            updates.install_now()
         elif action == "preference" and type(body.get("automatic")) is bool:
             updates.set_automatic(body["automatic"])
         elif action == "test-exit" and server.update_test_exit:

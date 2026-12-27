@@ -1,8 +1,22 @@
 let desktopUpdateRequest = false;
+let desktopUpdateTimer = null;
+
+function _fmtUpdateMB(bytes) {
+  return (Number(bytes || 0) / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function _scheduleDesktopUpdatePoll(fast) {
+  if (desktopUpdateTimer) clearTimeout(desktopUpdateTimer);
+  desktopUpdateTimer = setTimeout(() => {
+    if (!document.hidden) desktopUpdateAction('status');
+    else _scheduleDesktopUpdatePoll(false);
+  }, fast ? 600 : 3000);
+}
 
 async function desktopUpdateAction(action, value) {
   if (desktopUpdateRequest) return;
   desktopUpdateRequest = true;
+  let fastPoll = false;
   try {
     const info = await api('/api/human/update/' + action, {
       method: 'POST',
@@ -14,19 +28,54 @@ async function desktopUpdateAction(action, value) {
     option.checked = info.automatic;
     option.disabled = !info.signedInstallAvailable || info.exitStatus === 'draining';
     $('#desktopUpdateAutoNote').textContent = info.signedInstallAvailable
-      ? '任务收尾并真正退出后安装，收进托盘时继续工作。'
+      ? '勾选后发现新版会自动下载；也可以直接点击「立即下载并重启安装」，弹出安装进度窗后自动重启。'
       : '此安装支持更新提醒及官方发布页。';
-    $('#desktopUpdateCheck').disabled = info.checking;
+    $('#desktopUpdateCheck').disabled = info.checking || info.exitStatus === 'draining' || info.stage === 'installing';
     $('#desktopUpdateRecovery').textContent = info.recoveryFolder ? '恢复入口目录　' + info.recoveryFolder : '';
-    const label = info.checking ? '正在检查或下载'
-      : info.exitStatus === 'draining' ? '正在等待任务收尾'
-      : info.exitStatus === 'deferred' ? '仍有在途任务，安装已推迟'
-      : info.prepared ? info.availableVersion + ' 已下载，退出后安装'
+
+    const pct = Number(info.downloadPercent || 0);
+    const downloading = info.stage === 'downloading';
+    const installing = info.stage === 'installing' || info.exitStatus === 'draining';
+    fastPoll = Boolean(info.checking || downloading || installing);
+
+    const label = installing ? '正在安全退出并启动安装进度窗，完成后将自动打开新版…'
+      : downloading ? `正在下载 ${info.availableVersion || '新版本'}（${_fmtUpdateMB(info.downloadBytes)} / ${_fmtUpdateMB(info.downloadTotal)}，${pct}%）`
+      : info.checking ? '正在检查更新…'
+      : info.exitStatus === 'deferred' ? '仍有在途任务，安装已推迟（任务结束后可再次点击安装）'
+      : info.prepared ? `${info.availableVersion} 已下载并校验通过，可立即重启安装`
       : info.availableVersion ? '可更新到 ' + info.availableVersion
-      : info.status === 'current' ? '当前通道暂无更新'
+      : info.status === 'current' ? '当前已是最新版本'
       : info.status === 'unverified' ? '稳定版签名不可验证'
       : '等待检查更新';
     $('#desktopUpdateStatus').textContent = label + (info.reason ? '。' + info.reason : '');
+
+    const nowBtn = $('#desktopUpdateNow');
+    if (nowBtn) {
+      const canInstallNow = Boolean(info.signedInstallAvailable && info.availableVersion && info.verified);
+      nowBtn.hidden = !canInstallNow;
+      nowBtn.disabled = Boolean(info.checking || downloading || installing);
+      nowBtn.textContent = installing ? '正在重启安装…'
+        : downloading ? `下载中 ${pct}%…`
+        : info.prepared ? `立即重启并安装 ${info.availableVersion}`
+        : `立即下载并重启安装 ${info.availableVersion || ''}`.trim();
+    }
+
+    const pWrap = $('#desktopUpdateProgressWrap');
+    if (pWrap) {
+      const showProg = Boolean(downloading || installing || (info.prepared && info.installNowPending));
+      pWrap.hidden = !showProg;
+      if (showProg) {
+        const barPct = installing ? 100 : pct;
+        if ($('#desktopUpdateProgressPct')) $('#desktopUpdateProgressPct').textContent = barPct + '%';
+        if ($('#desktopUpdateProgressBar')) $('#desktopUpdateProgressBar').style.width = barPct + '%';
+        if ($('#desktopUpdateProgressText')) {
+          $('#desktopUpdateProgressText').textContent = installing
+            ? '正在退出当前进程并弹出安装进度窗，请稍候（完成后自动重新打开）…'
+            : `正在下载 ${info.availableVersion || ''}：${_fmtUpdateMB(info.downloadBytes)} / ${_fmtUpdateMB(info.downloadTotal)}`;
+        }
+      }
+    }
+
     $('#desktopUpdateBannerText').textContent = info.availableVersion ? 'AgentChat ' + label : '';
     $('#desktopUpdateBanner').style.display = info.availableVersion ? 'block' : 'none';
   } catch (error) {
@@ -34,6 +83,7 @@ async function desktopUpdateAction(action, value) {
     $('#desktopUpdateAuto').disabled = true;
   } finally {
     desktopUpdateRequest = false;
+    _scheduleDesktopUpdatePoll(fastPoll);
   }
 }
 
@@ -42,6 +92,4 @@ function openDesktopUpdates(check = false) {
   if (check) setTimeout(() => desktopUpdateAction('check'), 300);
 }
 
-setInterval(() => {
-  if (!document.hidden) desktopUpdateAction('status');
-}, 3000);
+_scheduleDesktopUpdatePoll(false);

@@ -129,6 +129,7 @@ function _populateBridgeModelOptions(member, selectedModel, probedModels) {
     seen.add(clean);
     opts.push(`<option value="${esc(clean)}">${esc(label || clean)}</option>`);
   };
+  const liveProbed = (probedModels || []).filter((m) => m && m.kind !== 'reference');
   for (const m of (probedModels || [])) {
     const mid = m.id || m.name || '';
     const src = m.source ? `（${m.source}）` : '';
@@ -137,7 +138,9 @@ function _populateBridgeModelOptions(member, selectedModel, probedModels) {
   const la = (state.localAgents || []).find((x) => x.id === member?.clientType);
   if (la) {
     if (la.currentModel) addOpt(la.currentModel, `${la.currentModel}（本机默认）`);
-    for (const c of (la.models || [])) addOpt(c, `${c}（本机候选）`);
+    if (!liveProbed.length) {
+      for (const c of (la.models || [])) addOpt(c, `${c}（本机候选）`);
+    }
   }
   if (member?.model) addOpt(member.model, `${member.model}（成员接入配置）`);
   opts.push('<option value="__custom__">自定义手填模型 ID…</option>');

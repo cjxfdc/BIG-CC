@@ -977,7 +977,12 @@ function selectSettings(scope,job=null){
   fillModelDatalist([...(la?.models||[]), la?.currentModel||'', member?.model||''].filter(Boolean));
   if(member?.clientType&&typeof collaborationJson==='function'){
     collaborationJson('/api/human/models/probe',{clientId:member.clientType,roomId:rid,agentId:member.id},AbortSignal.timeout(12000))
-      .then(d=>fillModelDatalist([...(d?.models||[]), ...(la?.models||[]), member?.model||''].filter(Boolean)))
+      .then(d=>{
+        const probed = d?.models || [];
+        const hasLive = probed.some(m => m && m.kind !== 'reference');
+        const extras = hasLive ? [d?.default?.id || '', d?.recent?.id || ''] : (la?.models || []);
+        fillModelDatalist([...probed, ...extras, member?.model||''].filter(Boolean));
+      })
       .catch(()=>{});
   }
   if(current?.context && [...$('#presetRange').options].some(o=>o.value===String(current.context)))$('#presetRange').value=String(current.context);

@@ -4,6 +4,17 @@
 
 > 说明：本目录同步维护 AgentChat Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建永久签名 Android Release APK）。
 
+## v2.6.33.2 (2026-12-27)
+
+- **彻底修复 WorkBuddy / CodeBuddy 跨电脑读不到最新模型或读出老模型表（兼容 CLI `2.185.0`）**：
+  - 新增 `_workbuddy_product_config_models()` 实时缓存读取器，自动扫描 `~/.workbuddy/cache/acc-product-config-v3-*.json`、`~/.workbuddy/product-snapshots/` 及 `~/.workbuddy|~/.codebuddy/local_storage/*.info`（仅读模型 ID 与 `isDefault`，绝不触碰任何令牌或隐私字段），按最新时间戳直接提取客户端同步下来的 `agents[name="cli"].models` 实时清单与默认模型。
+  - `detect_live_models("workbuddy")` 同步接入实时缓存与 `workbuddy.db` 最近使用模型；放宽 `_codebuddy_supported_models()` 正则窗口至 2000 字符并兼容多种 `--help` 输出格式；修正 `probe_local_models()` 去重保序逻辑。
+  - 前端成员配置与运行参数弹窗（`modals.js`、`workbench.js`）在实时探测拿到有效模型后，不再把写死的旧参考表拼接进候选项，彻底消除老模型表污染。
+- **桌面端一键可视化更新（下载进度条 + 原生安装进度窗 + 自动重启新版）**：
+  - 「设置 → 更新」新增 **「立即下载并重启安装」** 按钮（`POST /api/human/update/install-now`）与实时下载进度条（展示已下载 MB、总大小与百分比），下载阶段自动加速轮询至 600ms。
+  - 退出安装阶段弹出置顶原生 **「AgentChat 正在更新」进度窗**，全程可视化展示验签、解压、备份 `app-data`、健康检查与目录切换进度，完成后**自动重新启动新版 `AgentChat.exe`**；若异常失败则自动回滚并弹窗告知，不再静默消失。
+  - 若更新进行中用户再次双击桌面图标，明确弹窗提示正在安装且完成后自动打开（不再静默闪退无反应）；`Installer.worker()` 自动随版本同步刷新，并修复托盘延期提示回调参数。
+
 ## v2.6.33.1 (2026-12-27)
 
 - **Windows 桌面端正式签名应用内自动更新**：

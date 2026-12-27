@@ -424,9 +424,15 @@ def launch_ui(port, data_dir, server=None):
 
         def _exit_from_tray():
             if server and server.updates:
-                server.updates.request_exit(_finish_window_exit, _balloon)
+                server.updates.request_exit(
+                    _finish_window_exit,
+                    lambda msg: _balloon("AgentChat 更新", msg),
+                )
             else:
                 _finish_window_exit()
+
+        if server is not None:
+            server.desktop_exit_fn = _exit_from_tray
 
         def _balloon(title, text):
             def _do():
@@ -649,6 +655,7 @@ def main():
     ap.add_argument("--update-apply", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--update-recover", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--update-rollback", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--relaunch", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     from agentchat_update_install import Installer, maintain
@@ -668,7 +675,22 @@ def main():
         try:
             installer = Installer(install)
             if not installer.lease.acquire():
-                activate_existing_window(data_dir)
+                updating = (installer.root / "apply.json").is_file() or stored(installer.journal).get("phase") in (
+                    "preparing", "backed-up", "switching", "old-moved", "candidate-moved"
+                )
+                if updating and policy.environment != "test":
+                    try:
+                        import ctypes
+                        ctypes.windll.user32.MessageBoxW(
+                            None,
+                            "AgentChat 正在后台安装更新，请稍候几秒，安装完成后会自动重新打开。",
+                            "AgentChat 正在更新",
+                            0x40 | 0x40000,
+                        )
+                    except Exception:
+                        pass
+                else:
+                    activate_existing_window(data_dir)
                 sys.exit(2)
             atexit.register(installer.lease.close)
             transaction = stored(installer.journal)
@@ -677,8 +699,12 @@ def main():
                 and transaction.get("sha256") == (request.get("manifest") or {}).get("sha256"))
             if recovery or request:
                 helper = installer.worker()
+                argv = [str(helper), "--update-recover" if recovery else "--update-apply"]
+                if policy.environment != "test":
+                    argv.append("--relaunch")
+                installer.lease.close()
                 subprocess.Popen(
-                    [str(helper), "--update-recover" if recovery else "--update-apply"],
+                    argv,
                     cwd=helper.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 return
             json_write(installer.root / "install.json", {"directory": str(install)})
@@ -795,7 +821,8 @@ def main():
         store.close()
         if server.updates.apply and clean_exit:
             installer.log(f"实例 {os.getpid()} 已收口，字库与托管进程已关闭")
-            server.updates.launch_worker()
+            installer.lease.close()
+            server.updates.launch_worker(relaunch=(policy.environment != "test"))
         elif server.updates.apply:
             installer.log("待退出的托管进程尚未回收，更新已推迟")
             (installer.root / "apply.json").unlink(missing_ok=True)

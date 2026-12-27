@@ -182,14 +182,28 @@ class Installer:
     def worker(self):
         stable = self.root / "worker"
         executable = stable / "AgentChat.exe"
+        need_refresh = True
         if executable.is_file():
             plain(stable)
             plain(executable)
-        else:
+            try:
+                if app_version(stable / "_internal") == app_version(self.install / "_internal"):
+                    need_refresh = False
+            except Exception:
+                need_refresh = True
+        if need_refresh:
             temp = self.root / ("worker-" + uuid4().hex)
-            temp.mkdir()
+            temp.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.install / "AgentChat.exe", temp / "AgentChat.exe")
             shutil.copytree(self.install / "_internal", temp / "_internal")
+            if stable.exists():
+                old_worker = self.root / ("worker-prev-" + uuid4().hex)
+                try:
+                    stable.rename(old_worker)
+                    shutil.rmtree(old_worker, ignore_errors=True)
+                except OSError:
+                    shutil.rmtree(temp, ignore_errors=True)
+                    return executable
             temp.rename(stable)
         (self.root / "恢复 AgentChat.cmd").write_text(
             '@echo off\n"%~dp0worker\\AgentChat.exe" --update-recover\n', encoding="ascii")
@@ -200,8 +214,16 @@ class Installer:
     def snapshot_size(self):
         return sum(file.stat().st_size for file in (self.install / "app-data").rglob("*") if file.is_file())
 
-    def install_release(self, package, selection, *, fault=""):
+    def install_release(self, package, selection, *, fault="", progress=None):
+        def _step(pct, text):
+            if progress:
+                try:
+                    progress(pct, text)
+                except Exception:
+                    pass
+
         manifest = selection["manifest"]
+        _step(25, f"正在核验安装包签名与指纹（v{manifest['version']}）…")
         check_package(package, manifest)
         with ZipFile(package) as archive:
             needed = min(sum(item.file_size for item in archive.infolist()), 768 * 1024**2)
@@ -213,14 +235,17 @@ class Installer:
         run, previous = self.run_paths(record)
         run.mkdir(parents=True)
         self.phase(record, "preparing")
+        _step(45, f"正在解压新版程序文件（v{manifest['version']}）…")
         unpack(package, run)
         candidate = run / "AgentChat"
         if app_version(candidate / "_internal") != manifest["version"]:
             raise UpdateError("ZIP 内程序版本与签名清单不符")
+        _step(62, "正在安全备份您的数据（app-data）…")
         record["backupInventory"] = copy_profile(self.install / "app-data", candidate / "app-data")
         self.phase(record, "backed-up")
         if fault == "after-backup":
             os._exit(82)
+        _step(78, "正在对新版程序执行启动健康检查…")
         health = run / "health.json"
         nonce = uuid4().hex
         executable = candidate / "AgentChat.exe"
@@ -232,6 +257,7 @@ class Installer:
                 or outcome.get("version") != manifest["version"]
                 or outcome.get("inventory") != record["backupInventory"]):
             raise UpdateError("新版维护模式健康检查失败")
+        _step(92, "正在无损切换新版程序目录…")
         self.phase(record, "switching")
         self.install.rename(previous)
         self.phase(record, "old-moved")
@@ -242,8 +268,9 @@ class Installer:
         if fault == "candidate-moved":
             os._exit(84)
         self.phase(record, "confirmed")
+        _step(100, f"已升级至 v{manifest['version']}，正在启动新版 AgentChat…")
 
-    def apply_requested(self):
+    def apply_requested(self, *, progress=None):
         request_file = self.root / "apply.json"
         request = stored(request_file)
         if not request:
@@ -251,6 +278,8 @@ class Installer:
         try:
             if not stored(self.root / "preferences.json").get("automatic"):
                 raise UpdateError("自动安装已关闭")
+            if progress:
+                progress(18, "正在连接校验最新官方签名清单…")
             policy = Policy(config=request.get("testConfig"), install=self.install)
             if not policy.root:
                 raise UpdateError("没有可信签名根")
@@ -261,10 +290,84 @@ class Installer:
             if selected.get("manifest") != request.get("manifest"):
                 raise UpdateError("安装前重新验签失败或发现更新内容已变化")
             fault = stored(policy.config).get("fault", "") if policy.environment == "test" else ""
-            self.install_release(self.root / "download.zip", selected, fault=fault)
+            self.install_release(self.root / "download.zip", selected, fault=fault, progress=progress)
         finally:
             request_file.unlink(missing_ok=True)
         return True
+
+
+class _UpdateProgressWindow:
+    """Lightweight topmost Tkinter progress window shown during production update apply."""
+
+    def __init__(self, enabled=False):
+        self.enabled = bool(enabled and sys.platform == "win32")
+        self._state = {"pct": 8, "text": "正在等待旧版 AgentChat 安全退出…", "closed": False}
+        self._thread = None
+        if self.enabled:
+            import threading
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        try:
+            import tkinter as tk
+            from tkinter import ttk
+            root = tk.Tk()
+            root.title("AgentChat 正在更新")
+            root.resizable(False, False)
+            root.attributes("-topmost", True)
+            w, h = 420, 150
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+            root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+            root.configure(bg="#FFFFFF")
+            root.protocol("WM_DELETE_WINDOW", lambda: None)
+
+            tk.Label(root, text="AgentChat 正在安装更新", font=("Microsoft YaHei UI", 12, "bold"),
+                     bg="#FFFFFF", fg="#111827").pack(anchor="w", padx=22, pady=(18, 6))
+            status_var = tk.StringVar(value=self._state["text"])
+            tk.Label(root, textvariable=status_var, font=("Microsoft YaHei UI", 9),
+                     bg="#FFFFFF", fg="#4B5563", wraplength=376, justify="left").pack(anchor="w", padx=22, pady=(0, 10))
+            bar = ttk.Progressbar(root, orient="horizontal", length=376, mode="determinate", maximum=100)
+            bar["value"] = self._state["pct"]
+            bar.pack(padx=22, pady=(0, 8))
+            pct_var = tk.StringVar(value=f"{self._state['pct']}% · 完成后将自动启动新版，请勿重复点击图标")
+            tk.Label(root, textvariable=pct_var, font=("Microsoft YaHei UI", 8),
+                     bg="#FFFFFF", fg="#6B7280").pack(anchor="w", padx=22)
+
+            def _tick():
+                if self._state["closed"]:
+                    root.destroy()
+                    return
+                pct = int(self._state["pct"])
+                status_var.set(self._state["text"])
+                bar["value"] = pct
+                pct_var.set(f"{pct}% · 完成后将自动启动新版，请勿重复点击图标")
+                root.after(120, _tick)
+
+            root.after(120, _tick)
+            root.mainloop()
+        except Exception:
+            pass
+
+    def update(self, pct, text):
+        self._state["pct"] = max(0, min(100, int(pct)))
+        self._state["text"] = str(text)
+
+    def close(self):
+        self._state["closed"] = True
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+
+
+def _show_win_notice(title, text, *, error=False):
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        flags = (0x10 if error else 0x40) | 0x40000  # MB_ICONERROR / MB_ICONINFORMATION | MB_TOPMOST
+        ctypes.windll.user32.MessageBoxW(None, str(text), str(title), flags)
+    except Exception:
+        pass
 
 
 def maintain(here, args):
@@ -285,8 +388,14 @@ def maintain(here, args):
     root = Path(sys.executable).resolve().parent.parent
     install = Path(stored(root / "install.json")["directory"]).absolute()
     installer = Installer(install)
+    relaunch = bool(getattr(args, "relaunch", False))
+    ui = _UpdateProgressWindow(enabled=relaunch and (args.update_apply or args.update_recover))
     if installer.root != root or not installer.lease.acquire(25 if args.update_apply or args.update_recover else 0):
+        ui.close()
+        if relaunch:
+            _show_win_notice("AgentChat 更新提示", "旧版 AgentChat 尚未完全退出，更新已暂停。请彻底退出后重新打开重试。", error=True)
         raise UpdateError("AgentChat 尚在运行或恢复入口与安装目录不匹配")
+    applied = False
     try:
         if args.update_rollback:
             installer.recover(manual=True)
@@ -294,14 +403,33 @@ def maintain(here, args):
             restored = installer.recover()
             if restored or args.update_recover:
                 (installer.root / "apply.json").unlink(missing_ok=True)
+                ui.update(100, "已自动恢复原版本，正在重新启动 AgentChat…")
+                applied = True
             elif args.update_apply:
-                installer.apply_requested()
+                applied = bool(installer.apply_requested(progress=ui.update))
     except (UpdateError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
         installer.log(f"更新停止：{exc}")
         installer.recover()
+        ui.close()
+        if relaunch:
+            _show_win_notice(
+                "AgentChat 更新未完成",
+                f"安装过程中遇到问题：{exc}\n\n已自动回滚到原版本，您的数据完整保留。可重新打开 AgentChat 后再试。",
+                error=True,
+            )
         return 5
     finally:
         installer.lease.close()
+    if relaunch:
+        exe = installer.install / "AgentChat.exe"
+        if exe.is_file():
+            try:
+                subprocess.Popen([str(exe)], cwd=str(installer.install))
+                if applied:
+                    time.sleep(1.2)
+            except Exception as exc:
+                installer.log(f"自动重启新版失败：{exc}")
+        ui.close()
     return 0
 
 

@@ -324,16 +324,23 @@ def check_package(path, manifest):
             raise UpdateError("更新包长度或 SHA-256 校验失败")
 
 
-def download(policy, url, destination, manifest):
+def download(policy, url, destination, manifest, on_progress=None):
     part = destination.with_suffix(".part")
     try:
+        total = int(manifest["size"])
+        downloaded = 0
+        if on_progress:
+            on_progress(0, total)
         with policy.open(url, asset=True) as source, part.open("wb") as output:
-            remaining = manifest["size"]
-            while block := source.read(min(1024 * 1024, remaining + 1)):
+            remaining = total
+            while block := source.read(min(256 * 1024, remaining + 1)):
                 remaining -= len(block)
                 if remaining < 0:
                     raise UpdateError("更新包超出清单长度")
                 output.write(block)
+                downloaded += len(block)
+                if on_progress:
+                    on_progress(downloaded, total)
         check_package(part, manifest)
         os.replace(part, destination)
     finally:

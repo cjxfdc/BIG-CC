@@ -37,7 +37,7 @@ LOCAL_AGENT_CATALOG = [
      "exe": [os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Programs\WorkBuddy\WorkBuddy.exe")],
      "process": "WorkBuddy.exe", "titleRe": r"(?i)workbuddy",
      "cli": "codebuddy -p", "tmKey": "workbuddy", "supportsDirArg": True,
-     "models": ["DeepSeek V4.1 Flash", "GLM-5.3-FlashX", "Claude Sonnet", "Claude Opus"]},
+     "models": ["hy4.1-flash", "deepseek-v4.1-flash", "glm-5.4", "minimax-m4", "kimi-k3.2-flash"]},
     {"id": "codex", "name": "Codex", "kind": "desktop",
      "exe": [],
      "process": "ChatGPT.exe", "titleRe": r"(?i)(chatgpt|codex)",
@@ -368,20 +368,41 @@ def detect_live_models(agent_id, fallback_models=None):
                     cur = str(d.get("model")).strip()
                 _add(d.get("model"))
         elif aid in ("workbuddy", "codebuddy"):
-            for fn in ("user-state.json", "settings.json", "config.json"):
-                d = _read_json(os.path.join(home, ".codebuddy", fn))
-                if not d:
-                    continue
-                for k in ("model", "currentModel", "defaultModel", "selectedModel"):
-                    if d.get(k):
-                        if not cur:
-                            cur = str(d.get(k)).strip()
-                        _add(d.get(k))
-                for m_item in (d.get("models") or d.get("availableModels") or [])[:20]:
-                    if isinstance(m_item, dict):
-                        _add(m_item.get("id") or m_item.get("name"))
-                    elif isinstance(m_item, str):
-                        _add(m_item)
+            home_p = Path(home)
+            cfg_def, cfg_models = _workbuddy_product_config_models(home_p)
+            if cfg_def:
+                cur = cfg_def["id"]
+                _add(cur)
+            for item in cfg_models:
+                _add(item["id"])
+            rec = _workbuddy_recent_model(home_p, ())
+            if rec:
+                if not cur:
+                    cur = rec["id"]
+                _add(rec["id"])
+            for folder_name in (".workbuddy", ".codebuddy"):
+                for fn in ("user-state.json", "settings.json", "config.json", "models.json"):
+                    fp = os.path.join(home, folder_name, fn)
+                    if not os.path.isfile(fp):
+                        continue
+                    try:
+                        raw = json.loads(open(fp, encoding="utf-8-sig").read())
+                    except Exception:
+                        continue
+                    if isinstance(raw, list):
+                        for m_item in raw[:50]:
+                            _add(_extract_model_value(m_item))
+                        continue
+                    if not isinstance(raw, dict):
+                        continue
+                    for k in ("model", "currentModel", "defaultModel", "selectedModel", "defaultModelId"):
+                        v = _extract_model_value(raw.get(k))
+                        if v:
+                            if not cur:
+                                cur = v.strip()
+                            _add(v)
+                    for m_item in (raw.get("models") or raw.get("availableModels") or [])[:50]:
+                        _add(_extract_model_value(m_item))
         elif aid in ("grok", "deepseek", "gemini"):
             sub_map = {"grok": ".grok", "deepseek": ".dsh", "gemini": ".gemini"}
             dp = os.path.join(home, sub_map[aid])
@@ -506,6 +527,132 @@ def _workbuddy_recent_model(home, dirs):
     return None
 
 
+_WB_ROUTING_PRESET_IDS = frozenset({"fast-model", "balanced-model", "deep-model"})
+_WB_INTERNAL_MODEL_PREFIXES = (
+    "hy4dev", "hy4preview", "hy4-preview", "hy4ctrl", "codewise-", "completion-",
+    "default-1.", "hunyuan-3b", "hunyuan-7b", "wb-lite", "quick-answer",
+)
+_WB_NON_CHAT_TAGS = frozenset({"text-to-image", "image-to-image", "text-to-video", "image-to-video"})
+
+
+def _extract_workbuddy_config_payload(path):
+    """Safely extract ONLY model catalog metadata (never auth/user/token fields) from a WorkBuddy/CodeBuddy cache file."""
+    try:
+        st = path.stat()
+        if st.st_size <= 2 or st.st_size > 8 * 1024 * 1024:
+            return None, 0.0
+        raw = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
+    except Exception:
+        return None, 0.0
+    mtime = float(st.st_mtime)
+    if isinstance(raw, dict) and isinstance(raw.get("models"), list) and raw["models"]:
+        return raw, mtime
+    if isinstance(raw, list):
+        best_payload, best_ts = None, -1.0
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            data = item.get("data")
+            if isinstance(data, dict) and isinstance(data.get("models"), list) and data["models"]:
+                ts = float(item.get("ts") or 0)
+                if ts >= best_ts:
+                    best_ts = ts
+                    best_payload = data
+        if best_payload is not None:
+            return best_payload, max(mtime, best_ts / 1000.0 if best_ts > 1e12 else best_ts)
+    return None, 0.0
+
+
+def _workbuddy_product_config_models(home):
+    """Read live cloud-synced model list & default model from WorkBuddy/CodeBuddy local product caches."""
+    home = Path(home)
+    candidates = []
+    scan_specs = (
+        (home / ".workbuddy" / "cache", "acc-product-config-v3-*.json", "WorkBuddy 本机实时缓存"),
+        (home / ".workbuddy" / "product-snapshots", "acc-product-config-v3-*.json", "WorkBuddy 本机实时缓存"),
+        (home / ".workbuddy" / "local_storage", "*.info", "WorkBuddy 本机实时缓存"),
+        (home / ".codebuddy" / "local_storage", "*.info", "CodeBuddy 本机实时缓存"),
+        (home / ".codebuddy" / "cache", "acc-product-config-*.json", "CodeBuddy 本机实时缓存"),
+    )
+    for folder, pattern, source in scan_specs:
+        if not folder.is_dir():
+            continue
+        try:
+            files = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)[:12]
+        except OSError:
+            continue
+        for fp in files:
+            payload, ts = _extract_workbuddy_config_payload(fp)
+            if payload is not None:
+                candidates.append((ts, source, payload))
+    if not candidates:
+        return None, []
+    candidates.sort(key=lambda item: item[0], reverse=True)
+
+    default_entry = None
+    out = []
+    seen = set()
+
+    def _add_model(mid, source):
+        entry = _model_metadata(mid, source, "available")
+        if not entry:
+            return
+        key = entry["id"].lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(entry)
+
+    for _ts, source, payload in candidates:
+        catalog = {}
+        default_ids = []
+        for item in payload.get("models") or []:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if not mid:
+                continue
+            catalog[mid] = item
+            if item.get("isDefault") is True:
+                default_ids.append(mid)
+
+        cli_ids = []
+        for ag in payload.get("agents") or []:
+            if isinstance(ag, dict) and str(ag.get("name") or "").strip().lower() == "cli":
+                for raw_id in ag.get("models") or []:
+                    mid = _extract_model_value(raw_id).strip()
+                    if mid and mid.lower() not in _WB_ROUTING_PRESET_IDS:
+                        cli_ids.append(mid)
+                break
+
+        if cli_ids:
+            for mid in cli_ids:
+                _add_model(mid, source)
+            if not default_entry:
+                cli_set = {m.lower() for m in cli_ids}
+                for did in default_ids:
+                    if did.lower() in cli_set:
+                        default_entry = _model_metadata(did, source + "默认", "configured")
+                        if default_entry:
+                            break
+        else:
+            for item in payload.get("models") or []:
+                if not isinstance(item, dict):
+                    continue
+                mid = str(item.get("id") or "").strip()
+                low = mid.lower()
+                if not mid or low in _WB_ROUTING_PRESET_IDS:
+                    continue
+                if any(low.startswith(pref) for pref in _WB_INTERNAL_MODEL_PREFIXES):
+                    continue
+                tags = {str(t).lower() for t in (item.get("tags") or []) if isinstance(t, str)}
+                if tags & _WB_NON_CHAT_TAGS:
+                    continue
+                _add_model(mid, source)
+                if item.get("isDefault") is True and not default_entry:
+                    default_entry = _model_metadata(mid, source + "默认", "configured")
+    return default_entry, out
+
+
 def _codebuddy_supported_models():
     from agentchat_winjob import build_child_env, resolve_cli_executable, wrap_cli_argv
     env = build_child_env()
@@ -515,14 +662,25 @@ def _codebuddy_supported_models():
     try:
         completed = subprocess.run(
             wrap_cli_argv(cli, "--help"), env=env, cwd=os.path.dirname(cli), capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=8,
+            text=True, encoding="utf-8", errors="replace", timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return []
     combined = (completed.stdout or "") + "\n" + (completed.stderr or "")
-    match = re.search(r"--model\s+<model>[\s\S]{0,600}?Currently supported:\s*\(([^)]+)\)",
-                      combined, re.IGNORECASE)
-    return [m for v in (match[1].split(",") if match else [])
+    raw_list = ""
+    for pat in (
+        r"--model\s+<[^>]+>[\s\S]{0,2000}?Currently supported:\s*\(([^)]+)\)",
+        r"--model[\s\S]{0,2000}?(?:supported|available)\s*models?\s*[:：]\s*\(?([^)\r\n]+)\)?",
+        r"--model[\s\S]{0,1200}?choices:\s*\[([^\]]+)\]",
+    ):
+        match = re.search(pat, combined, re.IGNORECASE)
+        if match:
+            raw_list = match.group(1)
+            break
+    if not raw_list:
+        return []
+    items = [v.strip().strip('"\'') for v in re.split(r"[,|]", raw_list) if v.strip()]
+    return [m for v in items
             if (m := _model_metadata(v, "本机 CodeBuddy CLI 支持列表", "supported"))]
 
 
@@ -593,6 +751,7 @@ def probe_local_models(client_id, dirs=(), *, runtime_model=""):
         recent = _workbuddy_recent_model(home, dirs)
         if dirs and not recent:
             recent = _workbuddy_recent_model(home, ())
+        cache_default, cache_models = _workbuddy_product_config_models(home)
         for folder, source in ((home / ".workbuddy", "WorkBuddy"), (home / ".codebuddy", "CodeBuddy CLI")):
             for name in ("settings.json", "user-state.json", "config.json", "models.json"):
                 fp = folder / name
@@ -618,7 +777,10 @@ def probe_local_models(client_id, dirs=(), *, runtime_model=""):
                     ident = _extract_model_value(item)
                     if entry := _model_metadata(ident, source + " 本机配置记录", "configured"):
                         models.append(entry)
-        models = _codebuddy_supported_models() + ([recent] if recent else []) + models
+        if not default and cache_default:
+            default = cache_default
+        # 优先级：WorkBuddy/CodeBuddy 云端最新本地缓存 > 最近使用 > 显式配置 > CLI --help 静态支持表
+        models = cache_models + ([recent] if recent else []) + models + _codebuddy_supported_models()
     elif known:
         current, candidates = detect_live_models(client)
         default = _model_metadata(current, "客户端本机配置默认", "configured")
@@ -627,10 +789,16 @@ def probe_local_models(client_id, dirs=(), *, runtime_model=""):
     if known and not models:
         models = [m for name in known.get("models", [])
                   if (m := _model_metadata(name, "内置参考，未验证", "reference"))]
-    unique = {m["id"]: m for m in reversed(models)}
+    deduped = []
+    seen_ids = set()
+    for item in models:
+        key = item["id"].lower()
+        if key not in seen_ids:
+            seen_ids.add(key)
+            deduped.append(item)
     return {"clientId": client,
             "runtime": _model_metadata(runtime_model, "当前成员运行回报", "runtime"),
-            "default": default, "recent": recent, "models": list(unique.values())[::-1],
+            "default": default, "recent": recent, "models": deduped,
             "checkedAt": int(time.time() * 1000), "accountVerified": False,
             "notice": "未读取到当前账号的实时模型权限清单" if known
                       else "此客户端没有受支持的本机模型读取方式"}
