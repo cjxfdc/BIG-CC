@@ -218,6 +218,18 @@ def post_rooms_start(self, server, store, p, q, body):
     return self._send(200, result)
 
 
+def post_local_agents_refresh(self, server, store, p, q, body):
+    from agentchat_integrations import discover_local_agents
+    agents = discover_local_agents(force=True)
+    if getattr(server, "monitor", None) is not None:
+        server.monitor.local = agents
+        try:
+            server.monitor.wake.set()
+        except Exception:
+            pass
+    return self._send(200, {"ok": True, "localAgents": agents, "checkedAt": now_ms()})
+
+
 def post_models_probe(self, server, store, p, q, body):
     from agentchat_integrations import probe_local_models
     rid, aid = body.get("roomId", ""), body.get("agentId", "")
@@ -1685,6 +1697,7 @@ GET_PREFIX = {
 }
 POST = {
     '/api/human/rooms/start': post_rooms_start,
+    '/api/human/local-agents/refresh': post_local_agents_refresh,
     '/api/human/models/probe': post_models_probe,
     '/api/human/members/edit': post_members_edit,
     '/api/human/prefs': post_prefs,

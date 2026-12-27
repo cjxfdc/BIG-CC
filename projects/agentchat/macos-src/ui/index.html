@@ -232,7 +232,10 @@
           </div>
         </div>
         <div class="field" style="margin-bottom:0">
-          <label for="invClientSel">绑定本机 Agent（可选）</label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
+            <label for="invClientSel" style="margin:0">绑定本机 Agent（可选）</label>
+            <button type="button" class="ghost" style="height:22px;padding:0 8px;font-size:11px" data-ac-click="refreshLocalClients" data-tip="重新扫描本机已安装的桌面与 CLI Agent（含最新环境变量 PATH）">🔄 刷新</button>
+          </div>
           <select id="invClientSel" data-ac-change="onInvClientChange" style="width:100%"></select>
         </div>
       </div>
@@ -758,7 +761,10 @@
             </div>
           </div>
           <div class="field" style="margin-bottom:0">
-            <label>绑定本机 Agent（可选）</label>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
+              <label for="wClientSel" style="margin:0">绑定本机 Agent（可选）</label>
+              <button type="button" class="ghost" style="height:22px;padding:0 8px;font-size:11px" data-ac-click="refreshLocalClients" data-tip="重新扫描本机已安装的桌面与 CLI Agent（含最新环境变量 PATH）">🔄 刷新</button>
+            </div>
             <select id="wClientSel" data-ac-change="onWizClientChange" style="width:100%"></select>
           </div>
         </div>

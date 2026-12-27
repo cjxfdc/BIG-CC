@@ -141,8 +141,9 @@ def get_state(self, server, store, p, q, body):
         discover_local_agents, read_token_monitor)
     from agentchat_winjob import cli_model, cli_tool, configured_cli_model, split_cli_command
     cfgs = store.get_bridge_cfgs(rid or None)
-    if not compact:
+    if not compact or not local_agents:
         local_agents = discover_local_agents()
+    if not compact:
         monitor = read_token_monitor()
     local_models = {a["id"]: a["currentModel"] for a in local_agents}
     from agentchat_winjob import resolve_cli_executable

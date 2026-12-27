@@ -292,15 +292,21 @@ function openInvite() {
   renderInvRoleLibrary();
   onInvClientChange();
   $('#inviteMask').classList.add('show');
+  if (typeof refreshLocalClients === 'function') refreshLocalClients(true);
   setTimeout(() => { if ($('#inviteMask').classList.contains('show')) $('#customRole').focus(); }, 30);
 }
 
-function fillInvClientSelect() {
+function fillInvClientSelect(preserveValue = false) {
   const sel = $('#invClientSel');
   if (!sel) return;
+  const prev = preserveValue ? sel.value : null;
   const list = state.localAgents || [];
   sel.innerHTML = '<option value="">不绑定（纯邀请码 / 手动接入）</option>' +
-    list.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.running ? '（运行中）' : (a.installed ? '（已安装）' : '')}</option>`).join('');
+    list.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.running ? '（运行中）' : (a.installed ? '（已安装）' : '（未探测）')}</option>`).join('');
+  if (preserveValue && prev && [...sel.options].some((o) => o.value === prev)) {
+    sel.value = prev;
+    return;
+  }
   // 与新建向导一致：优先默认选中已安装/运行中的本机 CLI 客户端
   const prefer = list.find((a) => (a.running || a.installed) && ['workbuddy', 'codebuddy', 'codex', 'codexpp', 'claude', 'grok', 'deepseek'].includes(String(a.id || '').toLowerCase()))
     || list.find((a) => a.running || a.installed);

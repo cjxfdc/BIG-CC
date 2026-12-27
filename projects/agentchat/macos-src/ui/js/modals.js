@@ -672,6 +672,7 @@ async function openWizard() {
   }
   $('#wizardMask').classList.add('show');
   loadWorkPrompts();
+  refreshLocalClients(true);
   if (!restored) setTimeout(() => { if ($('#wizardMask').classList.contains('show')) $('#wName').focus(); }, 30);
 }
 
@@ -695,6 +696,7 @@ async function openWizardForCurrent(step = 2) {
   wizGoto(step);
   $('#wizardMask').classList.add('show');
   loadWorkPrompts();
+  refreshLocalClients(true);
 }
 
 async function loadWorkPrompts() {
@@ -778,14 +780,46 @@ function wizSavePromptAsTpl() {
   toast('已另存为自定义模板（归入「✨ 创作与自定义」）');
 }
 
-function fillLocalClientsSelect() {
+function fillLocalClientsSelect(preserveValue = false) {
   const sel = $('#wClientSel');
   if (!sel) return;
+  const prev = preserveValue ? sel.value : null;
   const list = state.localAgents || [];
   sel.innerHTML = list.map((a) =>
     `<option value="${esc(a.id)}">${esc(a.name)}${a.running ? '（运行中）' : (a.installed ? '（已安装）' : '（未探测）')}</option>`
   ).join('') + '<option value="">不绑定 / 仅复制邀请说明</option>';
+  if (preserveValue && prev !== null && [...sel.options].some((o) => o.value === prev)) {
+    sel.value = prev;
+  }
   renderWizRoleChips();
+}
+
+let _refreshLocalInFlight = false;
+async function refreshLocalClients(silent = false) {
+  if (_refreshLocalInFlight) return;
+  _refreshLocalInFlight = true;
+  try {
+    const r = await api('/api/human/local-agents/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (r && Array.isArray(r.localAgents)) {
+      state.localAgents = r.localAgents;
+      fillLocalClientsSelect(true);
+      if (typeof fillInvClientSelect === 'function') fillInvClientSelect(true);
+      if ($('#wizardMask') && $('#wizardMask').classList.contains('show') && typeof readWizardModels === 'function') {
+        readWizardModels();
+      }
+      if ($('#inviteMask') && $('#inviteMask').classList.contains('show') && typeof readInviteModels === 'function') {
+        readInviteModels();
+      }
+      if (!silent) {
+        const found = r.localAgents.filter((a) => a.installed || a.running).length;
+        toast(`已重新扫描本机 Agent（发现 ${found} 个可用）`);
+      }
+    }
+  } catch (e) {
+    if (!silent) toast('刷新本机 Agent 失败：' + (e.message || '请稍后重试'));
+  } finally {
+    _refreshLocalInFlight = false;
+  }
 }
 
 let wizRoleSourceVal = 'cat:core';

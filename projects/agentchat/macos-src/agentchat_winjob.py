@@ -30,6 +30,33 @@ class JobAttachError(RuntimeError):
     """子进程未能成功纳入 Job Object 时抛出。"""
 
 
+def _read_windows_registry_path():
+    """实时读取 Windows 注册表用户/系统最新 Path（即使安装新 CLI 后未重启 AgentChat 也能立即可见）。"""
+    if sys.platform != "win32":
+        return []
+    dirs = []
+    try:
+        import winreg
+        targets = (
+            (winreg.HKEY_CURRENT_USER, r"Environment"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        )
+        for hive, sub in targets:
+            try:
+                with winreg.OpenKey(hive, sub) as key:
+                    val, _ = winreg.QueryValueEx(key, "Path")
+                    if isinstance(val, str) and val.strip():
+                        for entry in val.split(os.pathsep):
+                            expanded = os.path.expandvars(entry.strip().strip('"'))
+                            if expanded:
+                                dirs.append(expanded)
+            except OSError:
+                continue
+    except Exception:
+        _diagnostics.failure()
+    return dirs
+
+
 def build_child_env(extra_env=None):
     """构造注入受控 CLI 目录的子进程环境变量。"""
     env = dict(os.environ)
@@ -41,14 +68,20 @@ def build_child_env(extra_env=None):
     if custom_dirs:
         candidates.extend([p.strip() for p in custom_dirs.split(os.pathsep) if p.strip()])
     if sys.platform == "win32":
+        candidates.extend(_read_windows_registry_path())
         home = os.path.expanduser("~")
         local_app = os.environ.get("LOCALAPPDATA", "")
         app_data = os.environ.get("APPDATA", "")
         prog_files = os.environ.get("ProgramFiles", "")
+        nvm_sym = os.environ.get("NVM_SYMLINK", "")
         for p in (
             os.path.join(local_app, "codebuddy", "bin") if local_app else "",
             os.path.join(app_data, "npm") if app_data else "",
+            os.path.join(local_app, "pnpm") if local_app else "",
             os.path.join(home, ".local", "bin"),
+            os.path.join(home, ".volta", "bin"),
+            os.path.join(home, "scoop", "shims"),
+            nvm_sym,
             os.path.join(local_app, "Programs", "nodejs") if local_app else "",
             os.path.join(prog_files, "nodejs") if prog_files else "",
             os.path.join(home, ".bun", "bin"),

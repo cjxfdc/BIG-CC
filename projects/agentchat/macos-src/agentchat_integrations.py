@@ -411,13 +411,13 @@ def _model_metadata(value, source, kind):
     return {"id": value, "source": source, "kind": kind}
 
 
-def _find_windows_installed_exe(name_keyword, exe_filename):
+def _find_windows_installed_exe(name_keywords, exe_filename):
     """只读查询 Windows 注册表 Uninstall 项以自动发现已安装的桌面客户端（零硬编码个人路径）。"""
-    if sys.platform != "win32" or not name_keyword or not exe_filename:
+    if sys.platform != "win32" or not name_keywords or not exe_filename:
         return ""
     try:
         import winreg
-        kw = name_keyword.lower()
+        kws = [str(k).lower() for k in (name_keywords if isinstance(name_keywords, (list, tuple, set)) else [name_keywords]) if k]
         roots = (
             (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
             (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -443,7 +443,8 @@ def _find_windows_installed_exe(name_keyword, exe_filename):
                                 dn = str(winreg.QueryValueEx(sk, "DisplayName")[0] or "")
                             except OSError:
                                 pass
-                            if kw not in dn.lower() and kw not in sk_name.lower():
+                            hay = dn.lower() + " " + sk_name.lower()
+                            if not any(kw in hay for kw in kws):
                                 continue
                             for field in ("InstallLocation", "DisplayIcon"):
                                 try:
@@ -654,7 +655,8 @@ def discover_local_agents(force=False):
                 found_exe = p
                 break
         if not found_exe and sys.platform == "win32" and item.get("process"):
-            found_exe = _find_windows_installed_exe(item["name"], item["process"])
+            kws = [item["name"], item["id"], os.path.splitext(item["process"])[0]]
+            found_exe = _find_windows_installed_exe(kws, item["process"])
         cli_bin = (item.get("cli") or "").split()[0] if item.get("cli") else ""
         has_cli = bool(cli_bin and shutil.which(cli_bin, path=search_path))
         proc = (item.get("process") or "").lower()
@@ -666,6 +668,7 @@ def discover_local_agents(force=False):
             "kind": item["kind"],
             "exe": found_exe,
             "cli": item.get("cli") or "",
+            "cliFound": has_cli,
             "installed": bool(found_exe or has_cli or is_running),
             "running": is_running,
             "supportsDirArg": bool(item.get("supportsDirArg")),

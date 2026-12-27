@@ -65,6 +65,7 @@
     openCommandPalette() { openCommandPalette(); },
     openTokenMonitorApp() { openTokenMonitorApp(); },
     openWizard() { openWizard(); },
+    refreshLocalClients() { refreshLocalClients(false); },
     toggleGlobalPause() { toggleGlobalPause(); },
     openSettingsModal() { openSettingsModal(); },
     closeSideDrawer() { closeSideDrawer(); },
