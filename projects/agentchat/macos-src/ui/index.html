@@ -1,0 +1,1268 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="author" content="AgentChat">
+<meta name="copyright" content="Copyright (c) 2026 AgentChat. All Rights Reserved.">
+<title>AgentChat</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314b890' stroke-width='2'%3E%3Crect x='4' y='8' width='16' height='12' rx='3'/%3E%3Cpath d='M12 4v4M9 13v2M15 13v2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/ui/css/app.css">
+<link rel="stylesheet" href="/ui/collaboration.css">
+<link rel="stylesheet" href="/ui/workbench.css">
+<link rel="stylesheet" href="/ui/mobile-admin.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13v2M15 13v2M2 14h2M20 14h2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l1 7 3 3v2H5v-2l3-3z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 5 12 7-12 7z"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17"/></symbol>
+  <symbol id="i-userplus" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20a7 7 0 0 1 14 0M19 8v6M16 11h6"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="i-compose" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4z"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11 4.9M14 11a5 5 0 0 0-7.1 0L4.1 13.8a5 5 0 0 0 7.1 7.1L13 19.1"/></symbol>
+  <symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8M2 4h20v4H2zM10 12h4"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="1"/><circle cx="17.5" cy="10.5" r="1"/><circle cx="8.5" cy="7.5" r="1"/><circle cx="6.5" cy="12.5" r="1"/><path d="M12 2a10 10 0 1 0 0 20 2 2 0 0 0 2-2v-.5a2 2 0 0 1 2-2h1.5a4.5 4.5 0 0 0 4.5-4.5C22 6.5 17.5 2 12 2z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M8 15h8"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
+  <symbol id="i-award" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="5.5"/><path d="M8.5 13.5 7 21l5-2.5L17 21l-1.5-7.5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--panel2)"/><circle cx="15" cy="12" r="2" fill="var(--panel2)"/><circle cx="11" cy="18" r="2" fill="var(--panel2)"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-send-up" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4zM22 2 11 13"/></symbol>
+</svg>
+<aside>
+  <div class="brand">
+    <span class="logo"><svg class="ic"><use href="#i-bot"/></svg></span>
+    <b>AgentChat</b>
+    <button type="button" class="ghost newquick" aria-label="新建空白空间" data-ac-click="openNewRoom" data-tip="快速新建空白空间（Ctrl+N）"><svg class="ic sm"><use href="#i-compose"/></svg></button>
+  </div>
+  <nav class="side-nav" aria-label="工作台入口">
+    <button type="button" class="ghost" id="matrixBtn" data-ac-click="openMatrix" data-tip="跨空间协作中心与工作流模板（Ctrl+Shift+M）"><svg class="ic sm"><use href="#i-grid"/></svg>协作中心 · Matrix</button>
+    <button type="button" class="ghost" id="inboxBtn" data-ac-click="openInbox" data-tip="所有空间待拍板、待核实与代传事项（Ctrl+Shift+I）"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount" data-nonzero="0"></b></button>
+    <button type="button" class="ghost" id="mobileBtn" data-ac-click="openMobileAdmin" data-tip="配置私网 HTTPS 远程手机控制、扫码配对与分空间权限管理"><svg class="ic sm"><use href="#i-link"/></svg>远程手机控制 <b id="mobileStatusBadge" data-on="0"></b></button>
+  </nav>
+  <div class="sidefilter">
+    <svg class="ic sm sf-ic"><use href="#i-search"/></svg>
+    <input type="text" id="roomFilter" placeholder="搜索空间或分组…" data-ac-input="renderRooms">
+    <button type="button" class="cmd-trigger" id="cmdTrigger" data-ac-click="openCommandPalette" aria-label="打开快捷命令面板" data-tip="快捷命令与极速切群（Ctrl+P）">Ctrl+P</button>
+  </div>
+  <div class="rooms" id="rooms"></div>
+  <div class="archsec" id="archSec" style="display:none"></div>
+  <div class="side-tm" id="sideTmCard" data-ac-click="openTokenMonitorApp" data-tip="本机 Token Monitor 总体消耗统计（今日/近7日）。点击打开 Token Monitor 完整窗口；单个对话的消耗请看右上角「本群」。">
+    <span><svg class="ic sm"><use href="#i-chart"/></svg>Token Monitor</span><b id="sideTmVal">—</b>
+  </div>
+  <div class="sidefoot">
+    <button class="primary" data-ac-click="openWizard" data-tip="新建空间、准备任务、选配成员，再开始讨论或派发"><svg class="ic sm"><use href="#i-spark"/></svg>发起协作</button>
+    <div class="sidefoot-row tools">
+      <button class="ghost" data-ac-click="openNewRoom" data-tip="快速新建一个空白协作空间（快捷键 Ctrl+N）"><svg class="ic sm"><use href="#i-plus"/></svg>新建</button>
+      <button id="globalFuseBtn" class="ghost" data-ac-click="toggleGlobalPause" data-tip="全局总熔断：一键冻结所有空间的全部 Agent，立即终止后台进程并禁止发言，防止不知情烧 token"><svg class="ic sm"><use href="#i-shield"/></svg>总熔断</button>
+      <button class="ghost" id="themeBtn" data-ac-click="openSettingsModal" data-tip="打开对话框设置：外观主题与背景色、字号与抗锯齿渲染、仅@我闪烁提醒、发送快捷键、关闭收进托盘"><svg class="ic sm"><use href="#i-gear"/></svg>设置</button>
+    </div>
+  </div>
+</aside>
+<div class="sidebackdrop" id="sideBackdrop" data-ac-click="closeSideDrawer"></div>
+
+<main>
+  <header>
+    <div class="header-main">
+      <button type="button" class="ghost iconbtn" id="sideToggleBtn" aria-label="切换左侧空间栏" data-ac-click="toggleSidebar" data-tip="收起或展开左侧空间栏（小窗口下自动切换为抽屉模式）"><svg class="ic"><use href="#i-panel"/></svg></button>
+      <div class="titleblk">
+        <div style="display:flex;align-items:center;min-width:0">
+          <h1 id="roomName">—</h1>
+          <span class="modebadge" id="roomModeBadge" style="display:none" data-ac-click="openCurrentRoomEdit" data-tip="当前空间的协作模式（会自动约束群内所有 Agent 的回答风格与交付要求），点击可切换"></span>
+        </div>
+        <div class="subline">
+          <span class="topic" id="roomTopic"></span>
+        </div>
+      </div>
+      <div class="mempopwrap" id="memPopWrap">
+        <button type="button" class="ghost" id="membersBtn" aria-label="本群成员与唤醒菜单" data-ac-click="toggleMembersPop" data-tip="查看本群成员状态、唤醒或管理值守"><svg class="ic sm"><use href="#i-userplus"/></svg><span id="membersBtnCount">0</span></button>
+        <div class="morepop mempop" id="membersPop"></div>
+      </div>
+      <div class="hacts">
+        <button type="button" id="guardBtn" class="guardpill" aria-label="本群 Token 与进程监控" data-ac-click="openGuardModal" data-tip="查看当前对话的 Token 消耗、省 token 拦截统计，以及每个成员的后台监听进程监控"><svg class="ic sm"><use href="#i-bolt"/></svg><span>0次</span></button>
+        <button type="button" id="roomPauseBtn" class="ghost" aria-label="暂停或恢复当前对话" data-ac-click="toggleRoomPause" data-tip="仅暂停/熔断当前对话的参与对象（不影响其他空间），防止失控消耗"><svg class="ic sm"><use href="#i-pause"/></svg><span class="lbl">暂停</span></button>
+        <button type="button" id="taskBtn" class="ghost" aria-label="动态任务列表" data-ac-click="toggleDrawer" data-tip="打开动态任务列表（Ctrl+Shift+T）：可临时增删任务、指派负责人并一键派发到群聊"><svg class="ic sm"><use href="#i-tasks"/></svg><span class="lbl">任务</span><span id="taskCount"></span></button>
+        <button type="button" class="ghost" aria-label="跨空间任务总览" data-ac-click="openWorkboard" data-tip="跨空间任务总览与进度跟踪（Ctrl+Shift+W）"><svg class="ic sm"><use href="#i-grid"/></svg><span class="lbl">总览</span></button>
+        <button type="button" class="ghost" id="roomResults" data-ac-click="openArtifacts" data-tip="查看本空间已留存成果、版本对比与拍板记录"><svg class="ic sm"><use href="#i-award"/></svg><span class="lbl">成果</span><span class="hbadge">0</span></button>
+        <button type="button" id="inviteBtn" data-ac-click="openInvite" data-tip="邀请新的 Agent 加入当前对话，支持指定角色、生成专属 token 或配置自动值守"><svg class="ic sm"><use href="#i-userplus"/></svg><span class="lbl">邀请 Agent</span></button>
+        <div class="morewrap">
+          <button type="button" class="ghost iconbtn" id="moreBtn" aria-label="更多空间工具" data-ac-click="toggleMoreMenu" data-tip="更多工具：搜索历史、语音播报、导出 Markdown、管理目录、归档空间"><svg class="ic"><use href="#i-more"/></svg></button>
+          <div class="morepop" id="morePop">
+            <div class="ctxitem narrow-only" data-ac-click="moreMenu" data-ac-arg="invite"><span>邀请 Agent 进群</span></div>
+            <div class="ctxitem narrow-only" data-ac-click="moreMenu" data-ac-arg="tasks"><span>动态任务清单</span></div>
+            <div class="ctxitem narrow-only" data-ac-click="moreMenu" data-ac-arg="guard"><span>本群 Token 与进程监控</span></div>
+            <div class="ctxsep narrow-only"></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="workboard"><span>跨空间任务总览</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="artifacts"><span>本空间成果与拍板</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="finalAudit"><span>终稿锁群与取消复核</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="reenterDiscussion"><span>进入／切回讨论阶段</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="search"><span>搜索本群历史</span><span class="k">Ctrl+K</span></div>
+            <div class="ctxitem" id="moreTtsItem" data-ac-click="moreMenu" data-ac-arg="tts"><span>语音播报：关</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="export"><span>导出 Markdown</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="dirs"><span>管理映射目录</span></div>
+            <div class="ctxsep"></div>
+            <div class="ctxitem" id="moreDoneItem" data-ac-click="moreMenu" data-ac-arg="done"><span>标记本项目已完成</span></div>
+            <div class="ctxitem" id="morePinItem" data-ac-click="moreMenu" data-ac-arg="pin"><span>置顶到侧栏顶部</span></div>
+            <div class="ctxitem" data-ac-click="moreMenu" data-ac-arg="archive"><span>归档当前空间</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="header-sub" id="headerSub">
+      <div class="members-row" id="membersRow">
+        <div class="members-shell" id="membersShell">
+          <div class="members" id="members"></div>
+          <div class="members-resize-x" id="membersResizeX" title="左右拖拽调整角色状态栏长度（双击恢复全宽）" aria-label="调整角色状态栏宽度"></div>
+        </div>
+      </div>
+      <div class="header-sub-foot">
+        <button type="button" class="members-fold-btn" id="membersFoldBtn" data-ac-click="toggleMembersBarFold" title="折叠或展开角色状态栏">▴ 收起角色栏</button>
+        <span class="dirline" id="dirline" style="display:none" data-ac-click="openDirModal" data-tip="当前空间映射的本机工作目录，Agent 会在此目录下读写文件，点击可增删管理"></span>
+      </div>
+      <div class="members-resize-y" id="membersResizeY" title="上下拖拽调整角色状态栏高度（双击恢复默认）" aria-label="调整角色状态栏高度"></div>
+    </div>
+  </header>
+  <section id="collaborationBar" class="collaboration-bar" hidden aria-label="协作讨论与派单"></section>
+  <div class="pinbar" id="pinBar"></div>
+  <div class="banner" id="banner"></div>
+  <div class="banner" id="desktopUpdateBanner" style="display:none">
+    <span id="desktopUpdateBannerText"></span>
+    <button type="button" data-ac-click="openDesktopUpdates">查看更新</button>
+  </div>
+  <div class="banner" id="pushReminderBar" style="display:none;background:rgba(16,185,129,.08);border-bottom:1px solid var(--hairline);padding:7px 14px;font-size:12px"></div>
+  <div class="banner" id="unknownJobsBar" style="display:none;background:var(--warn-bg,rgba(245,158,11,.12));border-bottom:1px solid var(--hairline);padding:6px 14px;font-size:12px"></div>
+  <div class="mealert" id="meAlertBar"></div>
+  <div class="donebar" id="doneBar"></div>
+  <div class="draftbar" id="draftBar"></div>
+  <div class="pipebar" id="pipeBar"></div>
+  <div class="feedwrap" id="feed">
+    <button class="ghost more" id="loadEarlier" style="display:none" data-ac-click="loadEarlier">加载更早</button>
+    <div id="feedInner"></div>
+    <div id="liveProgressBox" class="live-prog-wrap"></div>
+  </div>
+  <div class="composer">
+    <div class="quickbar" id="quickAtBar"></div>
+    <div class="tplbar" id="tplBar"></div>
+    <div class="replybar" id="replyBar"><span class="rt" id="replyText"></span><button type="button" class="ghost iconbtn" aria-label="取消引用回复" style="width:22px;height:22px" data-ac-click="clearReply">✕</button></div>
+    <div class="inputwrap inputcard" id="chatInputCard">
+      <div class="atpop" id="atPop"></div>
+      <div class="attach-bar" id="chatAttachBar"></div>
+      <textarea id="input" aria-label="消息输入框" placeholder="输入消息… 输入 @ 点名成员，支持直接粘贴截图或拖拽文件/图片"></textarea>
+      <div class="inputtools">
+        <button type="button" class="ghost" id="onceOptions" data-ac-click="selectOnceSettings" data-tip="设置下一条派单的模型、思考强度、上下文窗口与材料预算"><svg class="ic sm"><use href="#i-sliders"/></svg><span>强度与上下文</span></button>
+        <select id="as" aria-label="发言身份选择" data-tip="切换发言身份（默认以人类身份发言，也可模拟指定 Agent）"></select>
+        <button type="button" class="ghost qatbtn" id="quickAtBtn" aria-label="展开快捷点名与协作工具" data-ac-click="toggleQuickAtPop">@ 协作</button>
+        <span id="identityHint"></span>
+        <button type="button" class="ghost" id="chatAttachBtn" data-ac-click="pickAttachments" data-ac-arg="chat" data-tip="附加图片或本地文件（也支持直接在输入框 Ctrl+V 粘贴截图或拖拽文件进来），文件会自动存入工作目录供所有 Agent 读取"><svg class="ic sm"><use href="#i-clip"/></svg><span>附件/图片</span></button>
+        <button type="button" class="ghost" id="voiceBtn" data-ac-click="noopClick" data-tip="按住说话，松开自动识别上屏（微信输入法 Ctrl+Win）"><svg class="ic sm"><use href="#i-mic"/></svg>语音</button>
+        <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+        <button type="button" class="primary sendbtn" data-ac-click="send"><svg class="ic sm"><use href="#i-send"/></svg>发送</button>
+      </div>
+    </div>
+    <input type="file" id="attachFileInput" multiple style="display:none">
+  </div>
+</main>
+
+<!-- 任务抽屉 -->
+<div class="drawer" id="drawer">
+  <div class="dhead"><b><svg class="ic sm"><use href="#i-tasks"/></svg>动态任务</b>
+    <button type="button" class="ghost" data-ac-click="clearDoneTasks">清已完成</button>
+    <button type="button" class="ghost iconbtn" aria-label="关闭动态任务栏" data-ac-click="toggleDrawer">✕</button>
+  </div>
+  <div class="taskadd" id="taskAddBox">
+    <div class="attach-bar" id="taskAttachBar" style="padding:0 0 6px"></div>
+    <div class="taskadd-row" style="gap:6px;flex-wrap:nowrap">
+      <input type="text" id="taskInput" placeholder="输入新任务（支持 Ctrl+V 粘贴图片或拖拽文件），回车发布" style="flex:1;min-width:0">
+      <button type="button" class="ghost" style="padding:0 9px;white-space:nowrap" data-ac-click="pickAttachments" data-ac-arg="task" data-tip="为该任务附加图片、文档或其他参考资料"><svg class="ic sm"><use href="#i-clip"/></svg>附件</button>
+    </div>
+    <div class="taskadd-row" style="margin-top:4px">
+      <select id="taskAssignee"><option value="">负责人：全员认领(@all)</option></select>
+      <div class="taskadd-actions">
+        <button type="button" class="ghost" data-ac-click="addTaskOnly" data-tip="仅记录到右侧任务清单，暂不在群里 @ 提醒">仅记录</button>
+        <button type="button" class="primary" data-ac-click="addTaskAndDispatch" data-tip="添加到清单并立即在群里 @ 负责人（未指定则 @all）开工"><svg class="ic sm"><use href="#i-send-up"/></svg>发布并 @</button>
+      </div>
+    </div>
+  </div>
+  <div class="tasklist" id="taskList"></div>
+  <div class="taskfoot"><span id="taskStat"></span><span>未完成任务会自动注入 Agent 上下文</span></div>
+</div>
+
+<!-- 邀请弹窗（与新建向导第 3 步保持一致，支持模式 A 一键登记并自动拉起 CLI 入场） -->
+<div class="mask" id="inviteMask">
+  <div class="modal" style="max-width:680px">
+    <h2>邀请 Agent 进群</h2>
+    <p style="margin-top:0">与新建协作向导一致：选配角色、本机客户端与监听模式；选<b>模式 A</b> 点击「登记并拉起入场」会自动启动后台 CLI 挂机入场。</p>
+    <div class="field" style="margin-bottom:8px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+        <label style="margin:0;white-space:nowrap">团队 / 角色预设</label>
+        <select id="invRoleCatSel" data-ac-change="renderInvRoleLibrary" style="max-width:260px"></select>
+        <span id="invRoleCatDesc" style="font-size:11px;color:var(--ink3);flex:1;min-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+      </div>
+      <div class="role-pool" id="roleList" style="margin-bottom:7px"></div>
+      <div class="grid2" style="margin-bottom:6px">
+        <div class="field" style="margin-bottom:0">
+          <label for="customRole">角色名称</label>
+          <div style="display:flex;gap:6px;align-items:center" id="customWrap" class="show">
+            <input type="text" id="customRole" placeholder="点上方预设或自定义输入" style="flex:1" data-ac-input="updateInviteText">
+            <label id="savePresetWrap" class="show" for="savePreset" style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--ink2);margin:0;white-space:nowrap;cursor:pointer">
+              <input type="checkbox" id="savePreset"> 保存为预设
+            </label>
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="invClientSel">绑定本机 Agent（可选）</label>
+          <select id="invClientSel" data-ac-change="onInvClientChange" style="width:100%"></select>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:6px">
+        <label for="invName">成员名称（选填）</label>
+        <input type="text" id="invName" placeholder="留空自动按「角色-客户端」命名，同角色多人时用于区分" data-ac-input="updateInviteText">
+      </div>
+      <div class="grid2" style="margin-bottom:6px">
+        <div class="field" style="margin-bottom:0">
+          <label for="invListenMode">监听模式（A / B / C 模式）</label>
+          <select id="invListenMode" data-ac-change="onInvListenModeChange" style="width:100%">
+            <option value="headless_cli">模式 A · 后台无头 CLI 托管（自动入场：WorkBuddy/Codex/Grok/Claude）</option>
+            <option value="window_push">模式 B · 桌面窗口提醒（不轮询 · Antigravity/豆包/Gemini）</option>
+            <option value="long_poll">模式 C · 兼容长轮询（手动窗口）</option>
+          </select>
+        </div>
+        <div class="field" id="invPollWrap" style="margin-bottom:0;display:none">
+          <label for="invPollTimeout">长轮询超时档位（模式 C 生效）</label>
+          <select id="invPollTimeout" data-ac-change="updateInviteText" style="width:100%">
+            <option value="45">45s（极短超时宿主 · 客户端 52s）</option>
+            <option value="55" selected>55s（兼容档 · 客户端 65s）</option>
+            <option value="120">120s（客户端 130s）</option>
+            <option value="180">180s（长轮询省步数 · 客户端 190s）</option>
+            <option value="240">240s（客户端 250s）</option>
+            <option value="300">300s（客户端 310s）</option>
+          </select>
+        </div>
+        <div class="field" id="invModelWrap" style="margin-bottom:0">
+          <label for="invModel">本次指定模型</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input type="text" id="invModel" list="invModelList" placeholder="留空沿用客户端默认" style="flex:1" data-ac-input="updateInviteText">
+            <button type="button" id="invModelRefresh" class="ghost" style="white-space:nowrap;padding:0 8px;height:30px;font-size:11px" data-ac-click="readInviteModels">重读</button>
+          </div>
+          <datalist id="invModelList"></datalist>
+          <div id="invModelSource" class="collaboration-note" aria-live="polite" style="margin-top:3px"></div>
+        </div>
+        <div class="field" id="invHandoffWrap" style="margin-bottom:0" hidden>
+          <label for="invPushHandoff">窗口回传能力</label>
+          <select id="invPushHandoff" data-ac-change="updateInviteText" style="width:100%">
+            <option value="text">纯聊天 · 人工代传</option>
+            <option value="terminal">有终端 · 单次凭据回传</option>
+          </select>
+          <div id="invBrandWrap" style="margin-top:6px">
+            <label for="invBrand">客户端品牌（选填）</label>
+            <input id="invBrand" maxlength="64" placeholder="未绑定客户端时可自填">
+          </div>
+        </div>
+      </div>
+      <div id="invCliPermWrap" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--ink2);margin-top:4px">
+        <span style="color:var(--ink3)">模式 A 初始权限：</span>
+        <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" id="invAllowEdit"> 授权 CLI 文件编辑</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer"><input type="checkbox" id="invAllowExec"> 授权 CLI 任意命令</label>
+      </div>
+      <div class="grid2" style="margin-top:6px">
+        <div class="field" style="margin-bottom:0">
+          <label for="invEffort">思考强度（选填）</label>
+          <select id="invEffort" style="width:100%">
+            <option value="">跟随空间/客户端默认</option>
+            <option value="minimal">极简（minimal）</option>
+            <option value="low">低（low）</option>
+            <option value="medium">中（medium）</option>
+            <option value="high">高（high）</option>
+            <option value="xhigh">极高（xhigh）</option>
+            <option value="max">最高（max）</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="invContext">上下文长度 &amp; 模型窗口</label>
+          <div style="display:flex;gap:6px">
+            <select id="invContext" style="flex:1">
+              <option value="">材料预算：标准 3.2万字</option>
+              <option value="8000">精简 · 8千字</option>
+              <option value="32000">标准 · 3.2万字</option>
+              <option value="96000">深入 · 9.6万字</option>
+              <option value="200000">超长 · 20万字</option>
+              <option value="400000">极长 · 40万字</option>
+            </select>
+            <select id="invContextWindow" style="width:118px" title="CodeBuddy/WorkBuddy 模型上下文窗口 (--context-window)">
+              <option value="">窗口默认</option>
+              <option value="auto">窗口 auto</option>
+              <option value="max">窗口 max</option>
+              <option value="128000">窗口 128k</option>
+              <option value="200000">窗口 200k</option>
+              <option value="400000">窗口 400k</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="primary" id="invPrimaryBtn" data-ac-click="registerAgentAndConnect">🚀 登记并拉起入场</button>
+      <button type="button" data-ac-click="registerAgentOnly">📋 仅登记并复制说明</button>
+      <button type="button" class="ghost" id="invLaunchBtn" style="display:none" data-ac-click="launchRegisteredAgent">⚙ 调整值守与权限</button>
+    </div>
+    <div class="tokenline" id="tokenLine" style="display:none"></div>
+    <details id="invSnippetWrap" style="margin-top:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:var(--panel)">
+      <summary style="font-size:12px;color:var(--ink2);cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px">
+        <span>📋 邀请码：<b id="inviteCode" style="font-family:var(--mono);color:var(--accent)">----</b> · 查看/复制接入说明</span>
+      </summary>
+      <pre class="snippet" id="snippet" style="margin-top:8px;max-height:190px;overflow:auto"></pre>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button type="button" class="ghost" data-ac-click="rotateCode">换一个邀请码</button>
+        <button type="button" data-ac-click="copySnippet">复制说明</button>
+      </div>
+    </details>
+    <div class="acts" style="margin-top:10px">
+      <button type="button" class="primary" data-ac-click="closeAll">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- Agent 成员配置（分类页签：接入与模式 / 模型与上下文 / 触发与预算限额） -->
+<div class="mask" id="bridgeMask">
+  <div class="modal" style="max-width:680px">
+    <h2 id="brTitle">Agent 成员配置</h2>
+    <p id="brSub" class="br-status"></p>
+
+    <div class="set-tabs" id="brTabs" role="tablist" style="margin:6px 0 12px">
+      <button type="button" class="set-tab active" data-brtab="access" role="tab" aria-selected="true" data-ac-click="switchBridgeTab" data-ac-arg="access"><svg class="ic sm"><use href="#i-plug"/></svg>接入与模式</button>
+      <button type="button" class="set-tab" data-brtab="model" role="tab" aria-selected="false" data-ac-click="switchBridgeTab" data-ac-arg="model"><svg class="ic sm"><use href="#i-cpu"/></svg>模型与上下文</button>
+      <button type="button" class="set-tab" data-brtab="budget" role="tab" aria-selected="false" data-ac-click="switchBridgeTab" data-ac-arg="budget"><svg class="ic sm"><use href="#i-shield"/></svg>触发与预算限额</button>
+    </div>
+
+    <!-- 分类 1：接入与模式 -->
+    <div class="br-pane active" id="brPaneAccess" data-brpane="access">
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">监听模式与切换策略</span>
+          <span class="br-card-sub">成员级独立配置，修改后点底部「保存配置」生效</span>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brListenMode">监听模式</label>
+            <select id="brListenMode" style="width:100%" data-ac-change="syncBridgeModeUI">
+              <option value="unconfirmed">待确认（暂不自动派单）</option>
+              <option value="headless_cli">模式 A · 后台无头 CLI 托管</option>
+              <option value="window_push">模式 B · 桌面窗口提醒（不轮询）</option>
+              <option value="long_poll">模式 C · 兼容长轮询</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brSwitchStrategy">模式切换策略</label>
+            <select id="brSwitchStrategy" style="width:100%">
+              <option value="drain_then_switch">优雅排空（保留在途任务）</option>
+              <option value="force_abort_switch">强制中止切换</option>
+            </select>
+          </div>
+        </div>
+        <div class="field" id="brPushWrap" hidden>
+          <label for="brPushHandoff">窗口回传能力（模式 B）</label>
+          <select id="brPushHandoff" style="width:100%">
+            <option value="">沿用现有客户端配置</option>
+            <option value="text">纯聊天 · 人工代传</option>
+            <option value="terminal">有终端 · 单次凭据回传</option>
+          </select>
+        </div>
+        <div class="field" id="brPollWrap" hidden>
+          <label for="brPollTimeout">长轮询等待超时（模式 C）</label>
+          <select id="brPollTimeout" style="width:160px">
+            <option value="45">45s</option>
+            <option value="55">55s</option>
+            <option value="120">120s</option>
+            <option value="180">180s</option>
+            <option value="240">240s</option>
+            <option value="300">300s</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 模式 A 专属配置 -->
+      <div class="br-card" id="brModeABox">
+        <div class="br-card-head">
+          <span class="br-card-title">模式 A · CLI 托管与执行权限</span>
+          <span class="br-card-sub">从 stdin 读 prompt，stdout 自动回帖</span>
+        </div>
+        <div class="field">
+          <label>CLI 预设（点选填入命令，可在命令里用 --model 指定模型）</label>
+          <div class="presets" id="brPresets"></div>
+        </div>
+        <div class="field">
+          <label for="brCmd">启动命令</label>
+          <input type="text" id="brCmd" placeholder="例如：codex exec --skip-git-repo-check -">
+        </div>
+        <div class="br-checks">
+          <label title="允许创建和修改项目文件"><input type="checkbox" id="brAllowEdit"> 授权 CLI 文件编辑</label>
+          <label title="生成 Word 等需要执行脚本的任务时，与文件编辑一并启用"><input type="checkbox" id="brAllowExec"> 授权 CLI 任意命令</label>
+        </div>
+      </div>
+
+      <!-- 模式 B 专属配置 -->
+      <div class="br-card" id="brWinBindBox" hidden>
+        <div class="br-card-head">
+          <span class="br-card-title">模式 B · 桌面窗口绑定</span>
+          <span class="br-card-sub">零模拟按键，仅定位窗口供核对后手动粘贴</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <select id="brWinSelect" style="flex:1;min-width:180px">
+            <option value="">（点击右侧刷新枚举当前桌面窗口）</option>
+          </select>
+          <input type="text" id="brWinHint" placeholder="标题线索（窗口重启后兜底匹配）" style="width:170px">
+          <button type="button" class="ghost" style="height:32px;padding:0 10px;font-size:12px" data-ac-click="refreshWindowList">🔄 刷新窗口</button>
+          <button type="button" class="ghost" style="height:32px;padding:0 10px;font-size:12px" data-ac-click="bindMemberWindow">📌 绑定窗口</button>
+        </div>
+      </div>
+
+      <!-- 模式 C 提示卡 -->
+      <div class="br-card" id="brModeCBox" hidden>
+        <div class="br-card-head">
+          <span class="br-card-title">模式 C · 兼容长轮询</span>
+        </div>
+        <div class="br-mode-hint">
+          由外部客户端脚本主动长轮询 <code>/api/wait_mention</code> 领单并回帖。如需调整等待时长请在上方选择「长轮询等待超时」；若旧监听脚本残留，可点击左下角「更多 ▾ → 轮换本空间凭据」作废旧密钥。
+        </div>
+      </div>
+
+      <!-- 待确认提示卡 -->
+      <div class="br-card" id="brModeUnconfirmedBox" hidden>
+        <div class="br-card-head">
+          <span class="br-card-title">尚未确认接入模式</span>
+        </div>
+        <div class="br-mode-hint">
+          请在上方「监听模式」中为该成员选择 <b>模式 A（后台 CLI 托管）</b>、<b>模式 B（桌面窗口提醒）</b> 或 <b>模式 C（兼容长轮询）</b>，并保存后才会自动接收派单。
+        </div>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">空间角色权限</span>
+        </div>
+        <div class="br-checks">
+          <label><input type="checkbox" id="brIsLead"> 核心牵头角色（允许总结收口并提请终稿锁群）</label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 分类 2：模型与上下文 -->
+    <div class="br-pane" id="brPaneModel" data-brpane="model">
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">模型选择（新派单生效，不影响已排队/在途任务）</span>
+          <button type="button" class="ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-ac-click="refreshBridgeModelCandidates">🔄 刷新本机列表</button>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brModelSelect">选择模型（从本机探测列表点选）</label>
+            <select id="brModelSelect" style="width:100%" data-ac-change="onBridgeModelSelectChange">
+              <option value="">跟随空间/客户端默认</option>
+              <option value="__custom__">自定义手填模型 ID…</option>
+            </select>
+          </div>
+          <div class="field" id="brModelCustomWrap" hidden>
+            <label for="brModelCustom">自定义模型 ID（区分大小写）</label>
+            <input type="text" id="brModelCustom" maxlength="80" placeholder="例如：deepseek-v4.1-flash" data-ac-input="checkBridgeModelCmdConflict">
+          </div>
+        </div>
+        <p class="br-note" id="brModelWarn" style="color:var(--amber,#b45309)" hidden></p>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">思考强度与上下文预算</span>
+          <span class="br-card-sub">WorkBuddy / Codex / Claude 生效</span>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brEffort">思考强度</label>
+            <select id="brEffort" style="width:100%">
+              <option value="">跟随空间/客户端默认</option>
+              <option value="minimal">极简（minimal）</option>
+              <option value="low">低（low）</option>
+              <option value="medium">中（medium）</option>
+              <option value="high">高（high）</option>
+              <option value="xhigh">极高（xhigh）</option>
+              <option value="max">最高（max）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brContext">材料上下文预算</label>
+            <select id="brContext" style="width:100%">
+              <option value="">材料预算：标准 3.2万字</option>
+              <option value="8000">精简 · 8千字</option>
+              <option value="32000">标准 · 3.2万字</option>
+              <option value="96000">深入 · 9.6万字</option>
+              <option value="200000">超长 · 20万字</option>
+              <option value="400000">极长 · 40万字</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="brContextWindow">模型上下文窗口（CodeBuddy / WorkBuddy <code>--context-window</code>）</label>
+          <select id="brContextWindow" style="width:220px" title="CodeBuddy/WorkBuddy --context-window">
+            <option value="">窗口默认</option>
+            <option value="auto">窗口 auto</option>
+            <option value="max">窗口 max</option>
+            <option value="128000">窗口 128k</option>
+            <option value="200000">窗口 200k</option>
+            <option value="400000">窗口 400k</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">指定模型与高级运行偏好</span>
+        </div>
+        <p class="br-note">如需为该成员单独指定具体模型、输出风格（简答 / 摘要 / 详尽）或覆盖空间默认运行设置，请打开高级偏好面板。</p>
+        <div>
+          <button type="button" id="memberRun" data-ac-click="selectBridgeAgentSettings">⚙️ 打开成员模型、思考强度与上下文面板…</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 分类 3：触发与预算限额 -->
+    <div class="br-pane" id="brPaneBudget" data-brpane="budget">
+      <p class="br-note">
+        💡 <b>限额说明：</b>下列所有数值项默认均为 <code>0</code>（不设限制），有需要时再按需填写；每小时调用次数为<b>硬上限</b>，Token 上限在 CLI 无真实用量回调时为<b>估算软限/告警</b>。
+      </p>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">触发与防循环规则</span>
+          <button type="button" class="ghost" style="height:24px;padding:0 8px;font-size:11.5px" data-ac-click="resetBridgeLimitsToZero">一键全部清零（不限）</button>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brTrigger">触发方式</label>
+            <select id="brTrigger" style="width:100%">
+              <option value="mention">仅被 @ 时触发（推荐 · 省 token）</option>
+              <option value="all">回应全部消息（耗 token，慎用）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="brCooldown">Agent 间触发冷却（秒，0=不限）</label>
+            <input type="number" id="brCooldown" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="brHopLimit">Agent 间接力上限（0=不限，防乒乓跳数）</label>
+            <input type="number" id="brHopLimit" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="brMaxReply">单次回复字数上限（0=不限，超出自动落盘）</label>
+            <input type="number" id="brMaxReply" min="0" value="0">
+          </div>
+        </div>
+        <div class="br-checks">
+          <label><input type="checkbox" id="brResume"> 续接模式（仅发上次回复后的增量消息，需配合 CLI 续接参数）</label>
+        </div>
+      </div>
+
+      <div class="br-card">
+        <div class="br-card-head">
+          <span class="br-card-title">调用次数与 Token 限额</span>
+          <span class="br-card-sub">设为 0 表示不限制</span>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label for="brMaxCalls">每小时最多调用次数（0=不限）</label>
+            <input type="number" id="brMaxCalls" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="brMaxTokens">本群估算 token 上限（0=不限）</label>
+            <input type="number" id="brMaxTokens" min="0" step="10000" value="0">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <pre class="logbox" id="brLog"></pre>
+    <div class="acts">
+      <details class="actmore" id="brMoreActs">
+        <summary aria-label="更多成员管理操作">更多 ▾</summary>
+        <div class="actmore-pop">
+          <button type="button" data-ac-click="bridgeMoreMenu" data-ac-arg="probe">🔍 进程体检</button>
+          <button type="button" data-ac-click="bridgeMoreMenu" data-ac-arg="log">📜 查看日志</button>
+          <button type="button" data-ac-click="bridgeMoreMenu" data-ac-arg="rotateToken" data-tip="换发本空间门禁密钥：立即生成新 token 并作废旧 token，用于踢掉发错窗口或残留的旧监听脚本；仅影响当前空间，不影响同一 Agent 在其他空间的工作。">↻ 轮换本空间凭据</button>
+          <button type="button" class="danger" data-ac-click="bridgeMoreMenu" data-ac-arg="remove">🗑 移出本群</button>
+        </div>
+      </details>
+      <button type="button" class="ghost" data-ac-click="wakeCurrentBridgeAgent" data-tip="自动切到对应桌面客户端或重启挂机并复制唤醒指令"><svg class="ic sm"><use href="#i-bolt"/></svg>唤醒</button>
+      <button type="button" class="ghost" id="brPauseBtn" data-ac-click="toggleAgentPause"><svg class="ic sm"><use href="#i-pause"/></svg>暂停</button>
+      <button type="button" id="brSaveAllBtn" data-ac-click="saveAllBridgeConfig"><svg class="ic sm"><use href="#i-check"/></svg>保存配置</button>
+      <button type="button" class="danger" id="brStopBtn" data-ac-click="stopBridge" style="display:none"><svg class="ic sm"><use href="#i-stop"/></svg>停止自动值守</button>
+      <button type="button" class="primary" id="brStartBtn" data-ac-click="startBridge"><svg class="ic sm"><use href="#i-play"/></svg>启动挂机</button>
+    </div>
+  </div>
+</div>
+
+<!-- 成员托管运行日志独立弹窗（点击「查看日志」立即可见，避免被长弹窗滚动折叠遮挡） -->
+<div class="mask" id="bridgeLogMask" style="z-index:260" data-ac-click="closeBackdrop" data-ac-arg="bridgeLog">
+  <div class="modal" style="max-width:780px;width:92vw">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
+      <h2 id="brLogModalTitle" style="margin:0;font-size:16px">📜 成员运行日志</h2>
+      <button type="button" class="ghost" style="height:28px;padding:0 10px" data-ac-click="closeBridgeLogModal" aria-label="关闭日志弹窗">✕ 关闭</button>
+    </div>
+    <p id="brLogModalSub" style="margin:0 0 8px;font-size:12px;color:var(--ink3)"></p>
+    <pre id="brLogModalPre" class="logbox show" style="display:block;max-height:56vh;min-height:220px;margin-top:0;font-size:12px;line-height:1.55;user-select:text"></pre>
+    <div class="acts" style="margin-top:12px">
+      <button type="button" class="ghost" data-ac-click="viewBridgeLog">↻ 刷新日志</button>
+      <button type="button" class="ghost" data-ac-click="copyBridgeLogModal">📋 复制日志</button>
+      <button type="button" class="primary" data-ac-click="closeBridgeLogModal">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 当前对话 Token 消耗 & 后台监听进程监控面板 -->
+<div class="mask" id="guardMask" data-ac-click="closeBackdrop" data-ac-arg="all">
+  <div class="modal" style="max-width:780px">
+    <h2><svg class="ic" style="color:var(--accent);margin-right:6px"><use href="#i-bolt"/></svg>当前对话 Token 监控 & 后台监听进程</h2>
+    <p>专注监控<b>当前对话</b>的 Token 消耗、防失控拦截与每个 Agent 的后台监听进程（全局 Token Monitor 总消耗已放在左侧栏底部）。</p>
+    <div class="statcards" id="guardStats"></div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      <button id="guardRoomBtn" class="danger" data-ac-click="toggleRoomPause">⏸ 暂停当前对话</button>
+      <button class="primary" data-ac-click="startAllBridges" data-tip="批量启动当前对话中所有已配置 CLI 命令的自动值守进程">▶ 批量开启自动值守</button>
+      <button data-ac-click="stopAllBridges">⏹ 停止全部值守进程</button>
+      <button class="ghost" data-ac-click="refresh" style="margin-left:auto">↻ 刷新进程</button>
+    </div>
+    <table class="gtable">
+      <thead><tr><th>#</th><th>Agent / 角色</th><th>后台监听进程与状态</th><th>本群调用(1h/总)</th><th>本群 Token / 上限</th><th>PASS/拦截</th><th>操作</th></tr></thead>
+      <tbody id="guardBody"></tbody>
+    </table>
+    <div class="acts">
+      <button class="primary" data-ac-click="closeAll">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 四步协作工作流向导（点遮罩不误关，自动保留已填草稿） -->
+<div class="mask" id="wizardMask">
+  <div class="modal" style="max-width:740px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+      <h2 style="margin:0"><svg class="ic" style="color:var(--accent);margin-right:6px"><use href="#i-spark"/></svg>发起多 Agent 协作工作流</h2>
+      <div style="display:flex;gap:6px">
+        <button type="button" class="ghost" style="padding:3px 8px;font-size:12px" data-ac-click="resetWizardDraft" title="清空已填草稿重新开始">清空重填</button>
+        <button type="button" class="ghost" aria-label="关闭向导弹窗" style="padding:3px 8px;font-size:13px" data-ac-click="closeAll" title="收起窗口（已填内容会自动保留）">✕</button>
+      </div>
+    </div>
+    <div class="wiz-steps">
+      <div class="wiz-step active" id="ws1" data-ac-click="wizGoto" data-ac-arg="1">1. 新建空间</div>
+      <div class="wiz-step" id="ws2" data-ac-click="wizGoto" data-ac-arg="2">2. 预选任务 Prompt</div>
+      <div class="wiz-step" id="ws3" data-ac-click="wizGoto" data-ac-arg="3">3. 选配本机 Agent</div>
+      <div class="wiz-step" id="ws4" data-ac-click="wizGoto" data-ac-arg="4">4. 启动协作</div>
+    </div>
+
+    <!-- Step 1 -->
+    <div class="wiz-pane show" id="wp1">
+      <div class="field"><label>空间（对话）名称</label><input type="text" id="wName" placeholder="例如：项目方案协作" data-ac-input="saveWizDraft"></div>
+      <div class="field"><label>目标（可选）</label><input type="text" id="wTopic" placeholder="这次协作要解决什么问题" data-ac-input="saveWizDraft"></div>
+      <div class="grid2">
+        <div class="field"><label for="wMode">协作模式</label><select id="wMode" data-ac-change="setWizardCustomMode"></select></div>
+        <div class="field"><label>侧栏分组（可选）</label><input type="text" id="wGroup" list="groupList" placeholder="例如：日常工作" data-ac-input="saveWizDraft"></div>
+      </div>
+      <div class="field" id="wCustomMode" hidden>
+        <label for="wModeName">自定义模式名称</label><input id="wModeName" maxlength="40" data-ac-input="saveWizDraft">
+        <label for="wModeInstructions">工作要求</label><textarea id="wModeInstructions" maxlength="4000" data-ac-input="saveWizDraft"></textarea>
+        <label><input type="checkbox" id="wModeSave"> 保存为个人预设</label>
+      </div>
+      <div class="field">
+        <label for="wLaunchPath">启动方式</label>
+        <select id="wLaunchPath" data-ac-change="updateWizardPath">
+          <option value="discussion">先讨论 · 默认牵头回应，可 @成员 一起议</option>
+          <option value="direct">直接派发 · 已有明确任务</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>映射本机目录（选填；留空则用默认空间，后续 Agent 建新项目时自动带入）</label>
+        <div class="dirrow">
+          <input type="text" id="wDir" placeholder="选择本地项目文件夹（选填）" data-ac-input="saveWizDraft">
+          <button data-ac-click="pickDirTo" data-ac-arg="wDir">选择文件夹</button>
+        </div>
+      </div>
+      <div class="acts">
+        <button class="ghost" data-ac-click="closeAll">暂存收起</button>
+        <button class="primary" data-ac-click="wizStep1Next">下一步：预选任务 Prompt →</button>
+      </div>
+    </div>
+
+    <!-- Step 2 -->
+    <div class="wiz-pane" id="wp2">
+      <div class="field">
+        <label>按分类选择多角色常用任务 Prompt（高频使用会自动排到「🔥 高频常用」最前面）</label>
+        <div class="cat-tabs" id="wCatTabs"></div>
+        <div class="prompt-grid" id="wPromptGrid"><span style="font-size:12px;color:var(--ink3)">正在加载常用任务 Prompt…</span></div>
+        <div id="wTemplatePreview" hidden>
+          <p id="wTemplateText"></p>
+          <button type="button" data-ac-click="applyWorkPromptReplace">插入到正文</button>
+          <button type="button" data-ac-click="applyWorkPromptAppend">替换正文</button>
+          <button type="button" data-ac-click="hideTemplatePreview">关闭预览</button>
+        </div>
+      </div>
+      <div class="field">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
+          <label id="wPromptLabel" for="wPromptText" style="margin:0">工作任务 Prompt</label>
+          <button type="button" class="ghost" style="height:24px;padding:0 9px;font-size:11.5px" data-ac-click="pickAttachments" data-ac-arg="wizard" data-tip="上传图片、文档或其他资料并自动插入到下方任务 Prompt 中（也支持直接粘贴截图或拖拽文件）">📎 添加图片/资料</button>
+        </div>
+        <div class="attach-bar" id="wizAttachBar" style="padding:0 0 6px"></div>
+        <textarea id="wPromptText" style="min-height:130px" placeholder="在这里填写或修改本次多角色协作的任务指令…（支持直接 Ctrl+V 粘贴截图或拖拽文件）" data-ac-input="saveWizDraft"></textarea>
+      </div>
+      <div class="acts">
+        <button class="ghost" data-ac-click="wizGoto" data-ac-arg="1">← 上一步</button>
+        <button class="ghost" data-ac-click="wizSavePromptAsTpl">另存为自定义模板</button>
+        <button class="primary" data-ac-click="wizStep2Next">下一步：选配本机 Agent →</button>
+      </div>
+    </div>
+
+    <!-- Step 3 -->
+    <div class="wiz-pane" id="wp3">
+      <p style="margin-top:0">登记参与成员，并在清单中选定一名牵头。已登记的配置可在本页修改或移除。</p>
+      <div class="field" style="margin-bottom:8px">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+          <label style="margin:0;white-space:nowrap">团队 / 角色预设</label>
+          <select id="wRoleSource" data-ac-change="onWizRoleSourceChange" style="max-width:260px"></select>
+          <span id="wRoleSourceDesc" style="font-size:11px;color:var(--ink3);flex:1;min-width:140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+        </div>
+        <div class="role-pool" id="wRoleChips" style="margin-bottom:7px"></div>
+        <div class="grid2" style="margin-bottom:6px">
+          <div class="field" style="margin-bottom:0">
+            <label>角色名称</label>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="text" id="wRoleName" placeholder="点上方预设或自定义输入" style="flex:1">
+              <label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--ink2);margin:0;white-space:nowrap;cursor:pointer">
+                <input type="checkbox" id="wSaveRolePreset"> 存预设
+              </label>
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label>绑定本机 Agent（可选）</label>
+            <select id="wClientSel" data-ac-change="onWizClientChange" style="width:100%"></select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="wMemberName">成员名称（选填）</label>
+          <input id="wMemberName" maxlength="80" placeholder="同一角色有多名成员时，用名称区分">
+        </div>
+        <div class="grid2" style="margin-bottom:6px">
+          <div class="field" style="margin-bottom:0">
+            <label>监听模式（A / B / C 模式）</label>
+            <select id="wListenMode" data-ac-change="onWizListenModeChange" style="width:100%">
+              <option value="headless_cli">模式 A · 后台无头 CLI 托管（推荐：WorkBuddy/Codex/Grok/Claude）</option>
+              <option value="window_push">模式 B · 桌面窗口提醒（不轮询 · Antigravity/豆包/Gemini）</option>
+              <option value="long_poll">模式 C · 兼容长轮询（手动窗口）</option>
+            </select>
+          </div>
+          <div class="field" id="wPollWrap" style="margin-bottom:0;display:none">
+            <label>长轮询超时档位（模式 C 生效）</label>
+            <select id="wPollTimeout" style="width:100%">
+              <option value="45">45s（极短超时宿主 · 客户端 52s）</option>
+              <option value="55" selected>55s（兼容档 · 客户端 65s）</option>
+              <option value="120">120s（客户端 130s）</option>
+              <option value="180">180s（长轮询省步数 · 客户端 190s）</option>
+              <option value="240">240s（客户端 250s）</option>
+              <option value="300">300s（客户端 310s）</option>
+            </select>
+          </div>
+          <div class="field" id="wModelWrap" style="margin-bottom:0">
+            <label for="wModelInput">本次指定模型</label>
+            <input type="text" id="wModelInput" data-ac-focus="refreshModelsIfStale" list="wModelList" placeholder="留空沿用客户端默认" style="width:100%">
+            <datalist id="wModelList"></datalist>
+            <div id="wModelSource" class="collaboration-note" aria-live="polite"></div>
+            <button type="button" id="wModelRefresh" data-ac-click="readWizardModels">重新读取模型</button>
+          </div>
+          <div class="field" id="wPushWrap" hidden>
+            <label for="wPushHandoff">窗口回传能力</label>
+            <select id="wPushHandoff"><option value="text">纯聊天 · 人工代传</option><option value="terminal">有终端 · 单次凭据回传</option></select>
+            <label for="wBrand">客户端品牌（选填）</label><input id="wBrand" maxlength="64" placeholder="未绑定客户端时可自填">
+          </div>
+        </div>
+        <div class="grid2" style="margin-bottom:6px">
+          <div class="field" style="margin-bottom:0">
+            <label for="wEffort">思考强度（选填）</label>
+            <select id="wEffort" style="width:100%">
+              <option value="">跟随空间/客户端默认</option>
+              <option value="minimal">极简（minimal）</option>
+              <option value="low">低（low）</option>
+              <option value="medium">中（medium）</option>
+              <option value="high">高（high）</option>
+              <option value="xhigh">极高（xhigh）</option>
+              <option value="max">最高（max）</option>
+            </select>
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label for="wContext">上下文长度 &amp; 模型窗口</label>
+            <div style="display:flex;gap:6px">
+              <select id="wContext" style="flex:1">
+                <option value="">材料预算：标准 3.2万字</option>
+                <option value="8000">精简 · 8千字</option>
+                <option value="32000">标准 · 3.2万字</option>
+                <option value="96000">深入 · 9.6万字</option>
+                <option value="200000">超长 · 20万字</option>
+                <option value="400000">极长 · 40万字</option>
+              </select>
+              <select id="wContextWindow" style="width:118px" title="CodeBuddy/WorkBuddy --context-window">
+                <option value="">窗口默认</option>
+                <option value="auto">窗口 auto</option>
+                <option value="max">窗口 max</option>
+                <option value="128000">窗口 128k</option>
+                <option value="200000">窗口 200k</option>
+                <option value="400000">窗口 400k</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="wRegisterActions" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <button class="primary" data-ac-click="wizAddRoleAndKeep">🚀 登记并拉起该 Agent（复制唤醒引导词）</button>
+        <button data-ac-click="wizAddRoleDone">📋 仅登记并复制接入说明</button>
+      </div>
+      <div class="acts" id="wEditActions" hidden>
+        <button type="button" class="primary" data-ac-click="saveWizardMember">保存成员修改</button>
+        <button type="button" data-ac-click="cancelWizardEdit">取消修改</button>
+      </div>
+      <div id="wRoleList"></div>
+      <div class="acts">
+        <button class="ghost" data-ac-click="wizGoto" data-ac-arg="2">← 上一步</button>
+        <button class="primary" data-ac-click="wizGoto" data-ac-arg="4">下一步：确认并开始 →</button>
+      </div>
+    </div>
+
+    <!-- Step 4 -->
+    <div class="wiz-pane" id="wp4">
+      <div class="tm-box" id="wSummary"></div>
+      <label id="wSeqOption" style="align-items:center;gap:6px;font-size:13px;color:var(--ink2);margin-bottom:12px;cursor:pointer">
+        <input type="checkbox" id="wSeqMode"> 启用串行接力模式（1→2→3 依次执行，更省 token）
+      </label>
+      <div class="acts">
+        <button class="ghost" data-ac-click="wizGoto" data-ac-arg="3">← 上一步</button>
+        <button class="ghost" data-ac-click="closeAll">暂不开始（留在群顶待命）</button>
+        <button class="primary" id="wLaunchButton" data-ac-click="wizLaunchWork">唤醒成员并开始讨论</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新建空间弹窗 -->
+<div class="mask" id="newMask">
+  <div class="modal">
+    <h2>新建空间</h2>
+    <p>空间是多个 Agent 协作的群聊；可映射本机目录（创建后还能在「目录」里增删多个目录），挂进来的 Agent 会直接在里面读写文件。</p>
+    <div class="field">
+      <label>空间名称</label>
+      <input type="text" id="newName" placeholder="例如：新协作项目">
+    </div>
+    <div class="field">
+      <label>目标（可选）</label>
+      <input type="text" id="newTopic" placeholder="这个空间要解决什么">
+    </div>
+    <div class="grid2">
+      <div class="field">
+        <label>协作模式（自动约束所有 Agent 行为）</label>
+        <select id="newMode" data-ac-change="setNewRoomCustomMode"></select>
+      </div>
+      <div class="field">
+        <label>侧栏分组（可选，如：工作项目、日常研究）</label>
+        <input type="text" id="newGroup" list="groupList" placeholder="留空则不分组">
+      </div>
+    </div>
+    <div class="field" id="newCustomMode" hidden>
+      <label for="newModeName">自定义模式名称</label><input id="newModeName" maxlength="40">
+      <label for="newModeInstructions">工作要求</label><textarea id="newModeInstructions" maxlength="4000"></textarea>
+      <label><input type="checkbox" id="newModeSave"> 保存为个人预设</label>
+    </div>
+    <datalist id="groupList"></datalist>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="newMobilePrivate"> 🔒 仅限本机（从创建起即排除在所有手机远程同步之外，零推送）
+      </label>
+    </div>
+    <div class="field">
+      <label>映射本机目录（可选）</label>
+      <div class="dirrow">
+        <input type="text" id="newDir" placeholder="选择本地项目文件夹（选填）">
+        <button data-ac-click="pickDir">选择文件夹</button>
+      </div>
+    </div>
+    <div class="acts">
+      <button class="ghost" data-ac-click="closeAll">取消</button>
+      <button class="primary" data-ac-click="createRoom">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 目录管理弹窗 -->
+<div class="mask" id="dirMask" data-ac-click="closeBackdrop" data-ac-arg="all">
+  <div class="modal">
+    <h2>目录管理</h2>
+    <p>本空间的工作目录结构。Agent（bridge）以主目录（第一个）为工作目录；每次增删改都会发系统消息通知群内所有 Agent，它们下次拉取消息即拿到最新目录。系统会自动在每个映射目录下建立 <code>中间文件和成果/中间文件</code> 与 <code>中间文件和成果/成果</code>，工作中间文件与正式成果均统一存入其中，严禁散落到根目录干扰原文件。</p>
+    <div class="dirlist" id="dirList"></div>
+    <div class="field">
+      <label>新增目录</label>
+      <div class="dirrow" style="margin-bottom:6px">
+        <input type="text" id="newDirLabel" placeholder="名称（可选，如：参考资料）" style="flex:0 0 140px">
+        <input type="text" id="newDirPath" placeholder="选择或输入本地目录完整路径">
+        <button data-ac-click="pickDirTo" data-ac-arg="newDirPath">选择文件夹</button>
+      </div>
+      <button class="primary" data-ac-click="addDir">➕ 添加目录</button>
+    </div>
+    <div class="dirmeta" id="dirMeta"></div>
+    <div class="acts">
+      <button class="primary" data-ac-click="closeAll">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 串行接力弹窗（替代 @all，按顺序 1→2→3 协作省 token） -->
+<div class="mask" id="pipeMask">
+  <div class="modal">
+    <h2><svg class="ic" style="margin-right:6px"><use href="#i-link"/></svg>发起串行接力（顺序协作 · 省 token）</h2>
+    <p>按顺序点选成员。勾选「下一棒需要正文」后，系统收到有效正文才会推进。纯聊天成员在中间步骤默认需要人工代传正文。</p>
+    <div class="field">
+      <label>点击选择接力顺序（再次点击可取消）</label>
+      <div class="porder" id="pipeOrder"></div>
+      <div id="pipeBodyOrder"></div>
+    </div>
+    <div class="field">
+      <label>任务指令</label>
+      <input type="text" id="pipePrompt" placeholder="例如：核对报告核心数据与结论出处，只给问题清单，200 字以内">
+    </div>
+    <div class="acts">
+      <button class="ghost" data-ac-click="closeAll">取消</button>
+      <button class="primary" data-ac-click="launchPipeline">▶ 开始串行接力</button>
+    </div>
+  </div>
+</div>
+
+<!-- 阶段归档 / 上下文截断弹窗 -->
+<div class="mask" id="cpMask">
+  <div class="modal">
+    <h2><svg class="ic" style="margin-right:6px"><use href="#i-cut"/></svg>阶段归档（牵头起草 · 人工审核截断）</h2>
+    <p>建议先让<b>核心牵头角色</b>自动缩写整理本阶段结论，你审核确认后再点「确认截断归档」。截断后，后续 Agent 只读取这份确认摘要 + 新消息，大幅省 token。</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <button type="button" class="primary" data-ac-click="requestLeadCheckpointDraft" data-tip="在群里 @ 核心牵头角色（如主笔），让它把当前已拍板结论和待办浓缩成阶段摘要供你审核">✨ 让牵头角色起草阶段摘要</button>
+      <button type="button" class="ghost" data-ac-click="fillCpFromLead" data-tip="把核心牵头角色刚发出的最新回复一键填入下方审核框，无需手动复制">📥 从牵头最新回复填入审核</button>
+    </div>
+    <div class="field">
+      <label>阶段结论摘要（可在此审核、修改后确认归档）</label>
+      <textarea id="cpSummary" style="min-height:130px" placeholder="点上方「让牵头角色起草阶段摘要」，待其回复后点「从牵头最新回复填入审核」，确认无误再归档。"></textarea>
+    </div>
+    <div class="acts">
+      <button class="ghost" data-ac-click="closeAll">取消</button>
+      <button class="primary" data-ac-click="saveCheckpoint">📌 审核同意并截断旧上下文</button>
+    </div>
+  </div>
+</div>
+
+<!-- 全历史搜索弹窗 -->
+<div class="mask" id="searchMask" data-ac-click="closeBackdrop" data-ac-arg="all">
+  <div class="modal">
+    <h2><svg class="ic" style="margin-right:6px"><use href="#i-search"/></svg>搜索本群全部历史消息</h2>
+    <div class="dirrow">
+      <input type="text" id="searchInput" placeholder="输入关键词，回车搜索全库历史">
+      <button class="primary" data-ac-click="doSearch">搜索</button>
+    </div>
+    <div class="sres" id="searchRes"><div class="dirmeta" style="margin-top:10px">支持检索超过 300 条的完整历史记录。</div></div>
+    <div class="acts"><button class="primary" data-ac-click="closeAll">关闭</button></div>
+  </div>
+</div>
+
+<!-- 空间管理弹窗（改名/改目标/协作模式/分组/归档/删除） -->
+<div class="mask" id="roomEditMask">
+  <div class="modal">
+    <h2>空间设置</h2>
+    <div class="field"><label>空间名称</label><input type="text" id="editRoomName"></div>
+    <div class="field"><label>目标（可选）</label><input type="text" id="editRoomTopic"></div>
+    <div class="grid2">
+      <div class="field"><label>协作模式</label><select id="editRoomMode"></select></div>
+      <div class="field"><label>侧栏分组</label><input type="text" id="editRoomGroup" list="groupList" placeholder="留空则不分组"></div>
+    </div>
+    <div class="field">
+      <label>项目状态（侧栏显示）</label>
+      <select id="editRoomStatus" style="width:100%">
+        <option value="">自动判断（根据在线监听 / 暂停 / 结束 / 任务进度）</option>
+        <option value="done">✅ 已完成</option>
+        <option value="active">▶ 进行中</option>
+        <option value="ended">⏹ 已结束</option>
+      </select>
+    </div>
+    <div class="acts">
+      <button class="danger" data-ac-click="deleteEditRoom" style="margin-right:auto">删除空间</button>
+      <button class="ghost" id="editArchBtn" data-ac-click="toggleArchiveEditRoom">📦 归档</button>
+      <button class="ghost" data-ac-click="closeAll">取消</button>
+      <button class="primary" data-ac-click="saveEditRoom">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 对话框设置弹窗（外观与字体 / 提醒与通知 / 对话与窗口） -->
+<div class="mask" id="themeMask" data-ac-click="closeBackdrop" data-ac-arg="all">
+  <div class="modal" style="max-width:580px">
+    <h2>偏好设置</h2>
+    <p style="margin-bottom:6px">所有设置均持久化保存到本地数据库，重启后自动生效。</p>
+    <div class="set-tabs">
+      <button class="set-tab active" id="stTab1" data-ac-click="switchSetTab" data-ac-arg="1"><svg class="ic sm"><use href="#i-palette"/></svg>外观与字体</button>
+      <button class="set-tab" id="stTab2" data-ac-click="switchSetTab" data-ac-arg="2"><svg class="ic sm"><use href="#i-bell"/></svg>提醒与通知</button>
+      <button class="set-tab" id="stTab3" data-ac-click="switchSetTab" data-ac-arg="3"><svg class="ic sm"><use href="#i-kbd"/></svg>对话与窗口</button>
+      <button class="set-tab" id="stTab4" data-ac-click="switchSetTab" data-ac-arg="4"><svg class="ic sm"><use href="#i-info"/></svg>关于与更新</button>
+    </div>
+
+    <!-- Tab 1: 外观与字体 -->
+    <div class="set-pane show" id="stPane1">
+      <div class="field">
+        <label>预设主题</label>
+        <div class="swatches" id="themeSwatches"></div>
+      </div>
+      <div class="field">
+        <label>自定义背景色</label>
+        <div class="dirrow" style="align-items:center">
+          <input type="color" id="customBgPicker" value="#0e1013" aria-label="选择自定义背景颜色">
+          <input type="text" id="customBgHex" placeholder="#0e1013" style="max-width:130px;font-family:var(--mono)">
+          <button data-ac-click="applyCustomBg">应用自定义色</button>
+          <button class="ghost" data-ac-click="applyThemeDark">恢复默认</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>正文字号</label>
+        <div class="fsize-row" id="fontSizeRow">
+          <button data-ac-click="applyFontSize" data-ac-arg="13" data-fs="13">13px 紧凑</button>
+          <button data-ac-click="applyFontSize" data-ac-arg="14" data-fs="14">14px 标准</button>
+          <button data-ac-click="applyFontSize" data-ac-arg="16" data-fs="16">16px 舒适</button>
+          <button data-ac-click="applyFontSize" data-ac-arg="18" data-fs="18">18px 大字</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>界面整体缩放比例（支持 70% ~ 150%，快捷键 Ctrl+- / Ctrl+= / Ctrl+0）</label>
+        <div class="fsize-row" id="uiZoomRow" style="flex-wrap:wrap;margin-bottom:6px">
+          <button data-ac-click="applyUiZoom" data-ac-arg="75" data-zm="75">75%</button>
+          <button data-ac-click="applyUiZoom" data-ac-arg="85" data-zm="85">85%</button>
+          <button data-ac-click="applyUiZoom" data-ac-arg="90" data-zm="90">90%</button>
+          <button data-ac-click="applyUiZoom" data-ac-arg="100" data-zm="100">100%</button>
+          <button data-ac-click="applyUiZoom" data-ac-arg="110" data-zm="110">110%</button>
+          <button data-ac-click="applyUiZoom" data-ac-arg="125" data-zm="125">125%</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <input type="range" id="uiZoomSlider" min="70" max="150" step="5" value="100" style="flex:1;accent-color:var(--accent)" data-ac-input="applyUiZoom">
+          <span id="uiZoomVal" style="font-family:var(--mono);font-size:12px;min-width:42px;text-align:right">100%</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>消息气泡最大宽度</label>
+        <div class="fsize-row" id="bubbleWidthRow">
+          <button data-ac-click="applyBubbleWidth" data-ac-arg="560" data-bw="560">紧凑 560px</button>
+          <button data-ac-click="applyBubbleWidth" data-ac-arg="660" data-bw="660">标准 660px</button>
+          <button data-ac-click="applyBubbleWidth" data-ac-arg="880" data-bw="880">宽屏 880px</button>
+          <button data-ac-click="applyBubbleWidth" data-ac-arg="1400" data-bw="1400">铺满</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <b>高清均衡字体渲染（解决多屏缩放笔画粗细不均）</b>
+          <span>开启灰度抗锯齿与禁用伪粗体合成，跨 100%/125%/150% 屏幕笔画更均匀</span>
+        </div>
+        <input type="checkbox" id="setCrispFont" checked data-ac-change="setUiPref" data-ac-arg="crispFont">
+      </div>
+    </div>
+
+    <!-- Tab 2: 提醒与通知 -->
+    <div class="set-pane" id="stPane2">
+      <div class="set-row">
+        <div class="st-l">
+          <b>仅 @我 时闪烁任务栏图标</b>
+          <span>开启后只有 @我 / @人类 / @all 才会闪烁任务栏或弹托盘提醒；普通对话不打扰</span>
+        </div>
+        <input type="checkbox" id="setFlashMention" checked data-ac-change="setUiPref" data-ac-arg="flashOnMention">
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <b>@我 提示音</b>
+          <span>有人 @你 时播放轻提示音</span>
+        </div>
+        <input type="checkbox" id="setSoundMention" checked data-ac-change="setUiPref" data-ac-arg="soundOnMention">
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <b>群内顶部「已完成回复」静默提示条</b>
+          <span>Agent 完成回复时在对话顶部显示绿色提示条（不闪烁任务栏）</span>
+        </div>
+        <input type="checkbox" id="setShowDoneBar" checked data-ac-change="setUiPref" data-ac-arg="showDoneBar">
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <b>新消息语音播报（TTS 朗读）</b>
+          <span>收到新消息时自动语音朗读前 180 字</span>
+        </div>
+        <input type="checkbox" id="setTtsOn" data-ac-change="toggleTTSFromSettings">
+      </div>
+    </div>
+
+    <!-- Tab 3: 对话与窗口 -->
+    <div class="set-pane" id="stPane3">
+      <div class="set-row">
+        <div class="st-l">
+          <b>发送消息快捷键</b>
+          <span>选择习惯的发送方式</span>
+        </div>
+        <select id="setSendKey" data-ac-change="setUiPref" data-ac-arg="sendKey">
+          <option value="enter">Enter 发送 / Shift+Enter 换行</option>
+          <option value="ctrl_enter">Ctrl+Enter 发送 / Enter 换行</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <b>点击右上角「×」关闭窗口时</b>
+          <span>默认收进右下角系统托盘（像微信一样），右键托盘图标可彻底退出</span>
+        </div>
+        <select id="setCloseToTray" data-ac-change="setUiPref" data-ac-arg="closeToTray">
+          <option value="tray">最小化到右下角托盘（推荐）</option>
+          <option value="exit">直接彻底退出程序</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <label for="setMobileAutoStart"><b>启动时默认开启远程手机控制</b></label>
+          <span>开启后每次打开 AgentChat 自动恢复私网手机网关；取消勾选可改为手动开启</span>
+        </div>
+        <input type="checkbox" id="setMobileAutoStart" checked data-ac-change="toggleMobileAutoStart">
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <b>轮换历史全局凭据（升级空间级独立凭据）</b>
+          <span>一键作废迁移旧库的全局共享 token，为各空间成员重新签发独立空间凭据</span>
+        </div>
+        <button type="button" data-ac-click="rotateAllLegacyTokens">↻ 一键轮换</button>
+      </div>
+    </div>
+
+    <div class="set-pane" id="stPane4">
+      <div class="set-row">
+        <div class="st-l">
+          <b id="desktopUpdateVersion">AgentChat Desktop</b>
+          <span id="desktopUpdateStatus" role="status">正在读取更新状态</span>
+        </div>
+        <button type="button" id="desktopUpdateCheck" data-ac-click="checkDesktopUpdate">检查更新</button>
+      </div>
+      <div class="set-row">
+        <div class="st-l">
+          <label for="desktopUpdateAuto"><b>自动下载，退出后安装</b></label>
+          <span id="desktopUpdateAutoNote">开启后在任务收尾并真正退出时安装。</span>
+        </div>
+        <input type="checkbox" id="desktopUpdateAuto" disabled data-ac-change="toggleDesktopAutoUpdate">
+      </div>
+      <div class="acts">
+        <a href="https://github.com/cjxfdc/BIG-CC/releases" target="_blank" rel="noopener noreferrer">打开官方发布页</a>
+      </div>
+      <p id="desktopUpdateRecovery"></p>
+    </div>
+
+    <div class="acts" style="align-items:center">
+      <span style="margin-right:auto;font-size:11px;color:var(--ink3)">Copyright © 2026 AgentChat Desktop</span>
+      <button class="primary" data-ac-click="closeAll">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用确认弹窗 -->
+<div class="mask" id="askMask">
+  <div class="modal">
+    <h2 id="askTitle">确认</h2>
+    <p id="askText"></p>
+    <div class="acts">
+      <button class="ghost" id="askNo">取消</button>
+      <button class="primary" id="askYes">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 快捷命令面板（Ctrl+P） -->
+<div class="mask" id="cmdMask" data-ac-click="closeBackdrop" data-ac-arg="commandPalette">
+  <div class="modal cmd-modal" role="dialog" aria-label="快捷命令面板">
+    <div class="cmd-head">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input type="text" id="cmdInput" placeholder="跳转空间、@成员，或搜索操作（如：总览、接力、浅色主题）…" autocomplete="off">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="cmd-list" id="cmdList"></div>
+    <div class="cmd-foot">
+      <span>↑↓ 选择</span>
+      <span>Enter 执行</span>
+      <span>Alt+↑/↓ 快速切群</span>
+      <span>/ 聚焦输入框</span>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<div class="ctxmenu" id="ctxMenu"></div>
+<div class="tipbox" id="tipBox"></div>
+
+<div class="mask" id="collaborationEditorMask">
+  <div class="modal collaboration-editor">
+    <h2>派单草稿</h2>
+    <div class="field"><label for="collaborationGoal">任务目标</label><input id="collaborationGoal"></div>
+    <div class="grid2">
+      <div class="field"><label for="collaborationScope">范围与约束</label><textarea id="collaborationScope"></textarea></div>
+      <div class="field"><label for="collaborationAcceptance">验收条件</label><textarea id="collaborationAcceptance"></textarea></div>
+    </div>
+    <details id="verifyEditor" class="quote-box"><summary>独立核对 · 同一版本分别取数</summary>
+      <p>请选择两项以上无前置的任务，由不同成员提交。交齐前暂存答案。外部客户端历史和共享文件无法核实。</p>
+      <div class="field"><label for="verifyInput">共同留存版本</label><select id="verifyInput"></select></div>
+      <div class="field"><label for="verifyFields">核对字段</label><input id="verifyFields" placeholder="金额、税率、运费"></div>
+      <div id="verifyTasks"></div></details>
+    <div id="collaborationTasks" class="collaboration-tasks"></div>
+    <button type="button" data-ac-click="addCollaborationTask">添加一项任务</button>
+    <div id="collaborationError" class="collaboration-note" role="status"></div>
+    <div class="acts">
+      <button type="button" data-ac-click="closeAll">关闭</button>
+      <button type="button" data-ac-click="saveCollaborationDraft">保存草稿</button>
+      <button type="button" class="primary" data-ac-click="confirmCollaborationDispatch">确认派发</button>
+    </div>
+  </div>
+</div>
+<div class="mask" id="collaborationAssignmentsMask">
+  <div class="modal collaboration-editor">
+    <h2>已确认的任务与讨论来源</h2>
+    <div id="collaborationAssignmentList" class="collaboration-tasks"></div>
+    <div class="acts"><button type="button" data-ac-click="closeAll">关闭</button></div>
+  </div>
+</div>
+<script src="/ui/collaboration.js"></script>
+<script src="/ui/js/session.js"></script>
+<script src="/ui/js/state.js"></script>
+<script src="/ui/js/render.js"></script>
+<script src="/ui/js/markdown.js"></script>
+<script src="/ui/js/messages.js"></script>
+<script src="/ui/js/rooms.js"></script>
+<script src="/ui/js/modals.js"></script>
+<script src="/ui/js/command.js"></script>
+<script src="/ui/js/actions.js"></script>
+<script src="/ui/js/live.js"></script>
+<script src="/ui/workbench.js"></script>
+<script src="/ui/mobile-admin.js"></script>
+<script src="/ui/matrix.js"></script>
+<script src="/ui/verification.js"></script>
+<script src="/ui/updates.js"></script>
+</body>
+</html>

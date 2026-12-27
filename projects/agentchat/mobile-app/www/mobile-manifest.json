@@ -1,0 +1,10 @@
+{
+  "name": "AgentChat 手机工作台",
+  "short_name": "AgentChat",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1716",
+  "theme_color": "#0f1716",
+  "lang": "zh-CN",
+  "description": "AgentChat 桌面版远程续办、审稿拍板与同屏协同工作台"
+}

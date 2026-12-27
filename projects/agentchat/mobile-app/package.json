@@ -1,0 +1,26 @@
+{
+  "name": "agentchat-mobile-app",
+  "version": "2.6.33.0",
+  "private": true,
+  "description": "AgentChat 手机独立 App（Capacitor 原生壳，支持 Android 直板/折叠屏与 iOS TestFlight）",
+  "scripts": {
+    "sync:web": "node scripts/sync-web.mjs",
+    "check:web": "node scripts/sync-web.mjs --check",
+    "cap:sync": "npm run sync:web && npx cap sync && node scripts/prepare-android.mjs --if-present",
+    "android:add": "npm run sync:web && npx cap add android && node scripts/prepare-android.mjs",
+    "ios:add": "npm run sync:web && npx cap add ios",
+    "android:open": "npx cap open android",
+    "ios:open": "npx cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/app": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/network": "^6.0.0",
+    "@capacitor/preferences": "^6.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/ios": "^6.0.0"
+  }
+}

@@ -1,0 +1,108 @@
+name: AgentChat - Build macOS App (Manual Only)
+
+# 仅允许手动触发：日常更新 Windows 版与 Android APK 时不会自动运行本工作流。
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '将 macOS 安装包附加到指定 GitHub Release 标签（留空则仅上传 Workflow Artifact）'
+        required: false
+        default: 'v2.6.33.0'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            label: Apple Silicon (M1/M2/M3/M4)
+          - os: macos-15-intel
+            arch: x86_64
+            label: Intel Mac (x86_64)
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install macOS build dependencies
+        working-directory: projects/agentchat/macos-src
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary=cryptography -r macos-requirements.txt
+
+      - name: Generate native macOS .icns icon
+        working-directory: projects/agentchat/macos-src
+        run: python make_macos_icns.py assets/agentchat.ico agentchat.icns
+
+      - name: Build native AgentChat.app (Cocoa WKWebView)
+        working-directory: projects/agentchat/macos-src
+        env:
+          AGENTCHAT_MACOS_ICON: agentchat.icns
+        run: |
+          pyinstaller --noconfirm --clean AgentChat-macOS.spec
+          codesign --force --deep --sign - dist/AgentChat.app
+          codesign --verify --deep --strict dist/AgentChat.app
+
+      - name: Run isolated macOS smoke & functional tests on built AgentChat.app
+        working-directory: projects/agentchat/macos-src
+        run: |
+          python macos_smoke_test.py dist/AgentChat.app/Contents/MacOS/AgentChat
+
+      - name: Package drag-and-drop DMG & SHA-256
+        working-directory: projects/agentchat/macos-src
+        run: |
+          APP_VER="$(python -c "import re; print(re.search(r\"StringStruct\\('ProductVersion',\\s*'([^']+)'\\)\", open('version_info.txt', encoding='utf-8').read()).group(1))")"
+          OUT_DIR="$GITHUB_WORKSPACE/macos-release-out"
+          rm -rf "$OUT_DIR" dmg-stage
+          mkdir -p "$OUT_DIR" dmg-stage
+          touch dmg-stage/.metadata_never_index
+          ditto dist/AgentChat.app dmg-stage/AgentChat.app
+          ln -s /Applications dmg-stage/Applications
+          DMG_NAME="AgentChat-${APP_VER}-macOS-${{ matrix.arch }}.dmg"
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            echo "Creating DMG (attempt ${attempt}/5)..."
+            if hdiutil create -volname "AgentChat ${APP_VER}" -srcfolder dmg-stage -fs HFS+ -ov -format UDZO "$OUT_DIR/$DMG_NAME"; then
+              ok=1
+              break
+            fi
+            echo "hdiutil busy, retrying after sleep..."
+            sleep 5
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "Failed to create DMG after 5 attempts"
+            exit 1
+          fi
+          (cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
+          cat "$OUT_DIR/${DMG_NAME}.sha256"
+          ls -lh "$OUT_DIR"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-macOS-${{ matrix.arch }}
+          path: macos-release-out/*
+          retention-days: 90
+
+      - name: Attach macOS DMG to existing GitHub Release (without altering latest APK release)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" macos-release-out/*.dmg macos-release-out/*.sha256 --clobber
+          else
+            echo "Release $TAG does not exist; skipping release attachment (artifact uploaded)."
+          fi
