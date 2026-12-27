@@ -4,6 +4,18 @@
 
 > 说明：本目录同步维护 AgentChat Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建永久签名 Android Release APK）。
 
+## v2.6.33.1 (2026-12-27)
+
+- **Windows 桌面端正式签名应用内自动更新**：
+  - Release 正式附带离线根公钥可验证的 Ed25519 签名清单（`agentchat-keyring.json/.sig` 与 `agentchat-update.json/.sig`）；其他电脑运行的旧版 Windows 桌面端（`v2.6.20.0 – v2.6.33.0`）可直接在「设置 → 更新」检测、验签下载并在退出后自动无损升级，保留全部 `app-data/` 数据。
+- **修复跨电脑 WorkBuddy / CodeBuddy CLI 探测失败与未读到模型**：
+  - `wrap_cli_argv()` 在 Windows 上自动为 `.cmd` / `.bat` 入口补齐 `cmd.exe /c` 调用，`check_cli_start()` 超时放宽至 6 秒并支持 `--version → -V → --help` 逐级回退，前端探测超时同步放宽至 12 秒。
+  - 修复 `_codebuddy_supported_models()` 经 `resolve_cli_executable("codebuddy")` 定位可执行文件并使用多行正则解析模型列表；补充 Windows 注册表 Uninstall 路径扫描与 `session_model_switch_events` 默认模型回退，解决新机提示「CLI 版本检查失败」与读不到模型的问题。
+- **新增本机绑定 Agent 实时刷新（免重启桌面端）**：
+  - 新增 `POST /api/human/local-agents/refresh` 接口，刷新时主动重读 Windows 注册表最新用户/系统 `PATH` 与多关键词已安装应用目录，并在「新建协作」「邀请 Agent」和「成员配置」弹窗增加 **「🔄 刷新」** 按钮（打开弹窗时同步静默刷新），装好或配置好本机 CLI 后点击即可立即识别。
+- **全量隐私脱敏**：
+  - 清除所有历史个人默认项目标题、目录占位符、角色预设模板及硬编码本机路径，新电脑全新安装呈现纯净中性默认配置。
+
 ## v2.6.33.0 (2026-12-27)
 
 - **映射本机目录工作产出隔离规则（`中间文件和成果`）**：

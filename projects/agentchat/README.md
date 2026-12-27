@@ -2,8 +2,8 @@
 
 AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手机控制台，支持在同一协作空间内把讨论澄清、起草、独立核对、独立审计和汇总定稿分派给不同成员（覆盖 **A 后台 CLI、B 桌面窗口、C 长轮询** 三模式），统一追踪派单进度、结构化拍板、版本对比与成果归档，并通过手机端实现 4G/5G 远程全权协作、在线看稿、WPS 打开原件与结构化拍板。
 
-- **当前版本**：`v2.6.33.0`（2026-12-27）
-- **快捷入口**：[下载源码归档 v2.6.33.0](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.33.0.zip) · [Release 与 Android 正式签名 APK](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.0) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
+- **当前版本**：`v2.6.33.1`（2026-12-27）
+- **快捷入口**：[下载源码归档 v2.6.33.1](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.33.1.zip) · [Release 与桌面/Android 正式签名安装包](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.1) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
 
 ## 文档导航
 
@@ -13,7 +13,7 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手
 | **[AgentChat 专门操作指南（SOP）](docs/OPERATION_GUIDE.md)** | 照着步骤直接干活：三模式接入、先讨论/一键开干、`【待拍板】`、Matrix 独立审计、模板复用、成果对比与盲审核对、局部重做、中途拉人审计与无损升级 |
 | **[手机独立 App 工程说明](mobile-app/README.md)** | Android / iPhone（直板与折叠屏）远程同步、Capacitor 工程打包与云端 APK 构建说明 |
 | **[原生 macOS 版安装与使用说明](macos/README.md)** | Apple Silicon / Intel Mac 原生 `AgentChat.app` 安装、首次放行、数据目录与 Tailscale 远程操控说明（按需发布，不随日常 Windows/Android 更新） |
-| **[版本更新记录](CHANGELOG.md)** | 查看 `2.6.33.0` 及历史各版本的逐版详细变更清单 |
+| **[版本更新记录](CHANGELOG.md)** | 查看 `2.6.33.1` 及历史各版本的逐版详细变更清单 |
 
 ## 目录结构
 
@@ -27,15 +27,24 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手
 
 ## 安装与升级说明
 
-- **Windows 桌面版**：前往 [Release v2.6.33.0](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.0) 下载 `AgentChat-2.6.33.0-Windows-x64.zip` 解压后直接双击 `AgentChat.exe` 运行；老用户升级请先关闭正在运行的 `AgentChat.exe`（含托盘退出），仅用新版 `AgentChat.exe` 与 `_internal/` 覆盖原目录（切勿删除原有的 `app-data/` 数据目录）。
-- **Android 手机端**：前往 [Releases](https://github.com/cjxfdc/BIG-CC/releases) 下载 `AgentChat-2.6.33.0-android-release.apk`（永久密钥签名，可直接覆盖升级 `v2.6.31.0+` 保留登录态），或在手机端「我 → 检查应用更新」中经电脑私网代理一键更新。
+- **Windows 桌面版**：
+  - **已安装旧版（`v2.6.20.0 – v2.6.33.0`）直接应用内升级**：打开桌面端「设置 → 更新」，点击 **立即检查** 并勾选 **自动下载并在退出后安装**，校验 Ed25519 正式签名与 SHA-256 后，退出程序即可自动无损替换程序文件并保留全部 `app-data/` 数据。
+  - **全新安装或手动升级**：前往 [Release v2.6.33.1](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.1) 下载 `AgentChat-2.6.33.1-Windows-x64.zip` 解压后直接双击 `AgentChat.exe` 运行；手动覆盖升级请先关闭 `AgentChat.exe`（含托盘退出），保留 `app-data/` 目录。
+- **Android 手机端**：前往 [Releases](https://github.com/cjxfdc/BIG-CC/releases) 下载 `AgentChat-2.6.33.1-android-release.apk`（永久密钥签名，可直接覆盖升级 `v2.6.31.0+` 保留登录态），或在手机端「我 → 检查应用更新」中经电脑私网代理一键更新。
 - **macOS 原生版（按需发布）**：前往 [Release v2.6.33.0](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.0) 下载对应芯片架构的 `.dmg`（Apple Silicon 选 `arm64`，Intel 选 `x86_64`），详见 [原生 macOS 版说明](macos/README.md)。日常迭代仅更新 Windows 版与 Android APK，macOS 版按需单独更新。
 
 ---
 
 ## 版本演进脉络
 
-### 2.6.33.0 最新核心升级（成果文件夹直达 + 聊天/成果同步解耦 + 文件指纹防误登 + 产出隔离 + 全量时间戳）
+### 2.6.33.1 跨机兼容、隐私脱敏与桌面自动更新补丁
+
+- **桌面端正式签名应用内直更**：从 `v2.6.33.1` 起随 Release 附带 Ed25519 正式签名更新清单（`agentchat-keyring.json` + `agentchat-update.json`），其他电脑已安装的 Windows 版可直接在「设置 → 更新」中一键检测、下载校验并在退出后无损升级，免去手动重复下载解压。
+- **修复新电脑拉起 WorkBuddy / CodeBuddy 报错“CLI 版本检查失败”与未读到模型**：Windows 子进程统一用 `cmd.exe /c` 包装执行 `.cmd` / `.bat` 命令行，补齐常见全局目录与系统/用户注册表 PATH，拉长探测超时并增加 `--version → -V → --help` 回退、多行模型列表正则解析与注册表安装路径扫描，在未显式配置默认模型时回退读取最近会话切换记录，彻底解决跨机探测失败问题。
+- **支持本机绑定 Agent 实时刷新（免重启）**：新增 `POST /api/human/local-agents/refresh` 实时重扫接口，每次刷新自动同步 Windows 最新用户/系统环境变量 `PATH` 与注册表已安装程序目录，并在「新建协作」「邀请 Agent」及「成员配置」弹窗增加 **「🔄 刷新」** 按钮（打开弹窗时同步静默刷新），新装或刚配置好 CLI 后无需重启桌面端即可立即读出。
+- **全量隐私脱敏与通用中性默认模板**：清理向导默认标题、目录占位符、角色预设模板及全部构建产物中可能残留的个人项目名、本机路径与私有标记，确保在任何新电脑上全新安装均为纯净通用的默认配置。
+
+### 2.6.33.0 核心升级（成果文件夹直达 + 聊天/成果同步解耦 + 文件指纹防误登 + 产出隔离 + 全量时间戳）
 
 - **映射本机目录工作产出隔离规则（`中间文件和成果`）**：所有新建或追加映射的本机目录自动建置 `中间文件和成果/中间文件` 与 `中间文件和成果/成果` 双子目录；模式 A/B/C 派单提示词、超长回复落盘、空间协作模式与向导模板全面注入产出隔离铁律，确保工作过程草稿与交付成果不再污染项目根目录与原始文件。
 - **成果文件夹直达浏览（免依赖发言点名）**：新增有界只读扫描模块 `agentchat_outputs.py` 及桌面/手机双端 `/artifacts/outputs` 接口；桌面成果面板与手机「成果」页（新增「只看文件夹」筛选）可直接浏览 `中间文件和成果/成果/` 中的最新 Word、Excel、文本等原件并在线分页预览或手动核对登记；自动跳过符号链接/Windows Junction、隐藏/临时锁文件与超限大文件，跨空间共用目录默认隔离（仅桌面端可单空间显式开启），绝不暴露本机绝对路径或静默自动登记。
