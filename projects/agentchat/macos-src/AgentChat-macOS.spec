@@ -5,7 +5,7 @@ import os
 import re
 
 version_file = os.environ.get("AGENTCHAT_BUILD_VERSION_FILE", "version_info.txt")
-app_ver = "2.6.34.2"
+app_ver = "2.6.34.3"
 if os.path.isfile(version_file):
     try:
         m = re.search(r"StringStruct\('ProductVersion',\s*'([^']+)'\)", open(version_file, encoding="utf-8").read())
@@ -25,8 +25,9 @@ hiddenimports = [
     "agentchat_artifacts", "agentchat_auth", "agentchat_board_index", "agentchat_bridge", "agentchat_collaboration",
     "agentchat_comparison", "agentchat_compose", "agentchat_config", "agentchat_core", "agentchat_db",
     "agentchat_delivery", "agentchat_dispatch", "agentchat_events", "agentchat_files",
-    "agentchat_gate_migration", "agentchat_integrations", "agentchat_log", "agentchat_matrix",
-    "agentchat_mobile", "agentchat_mobile_ext", "agentchat_mobile_http", "agentchat_outputs", "agentchat_refresh",
+    "agentchat_gate_migration", "agentchat_integrations", "agentchat_lead_patrol", "agentchat_log", "agentchat_matrix",
+    "agentchat_mobile", "agentchat_mobile_ext", "agentchat_mobile_http", "agentchat_outputs", "agentchat_recovery",
+    "agentchat_refresh",
     "agentchat_routes_agent", "agentchat_routes_human", "agentchat_runner", "agentchat_state",
     "agentchat_store", "agentchat_tasks", "agentchat_ui", "agentchat_update_install",
     "agentchat_update_trust", "agentchat_updates", "agentchat_verification", "agentchat_voice",

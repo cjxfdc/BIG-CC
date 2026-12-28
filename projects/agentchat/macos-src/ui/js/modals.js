@@ -325,7 +325,9 @@ function renderUnknownJobsBar() {
 
 function _findLeadMember() {
   const ms = state.members || [];
-  return ms.find((m) => m.isLead)
+  const activeLead = typeof chatLead === 'function' ? chatLead(ms) : null;
+  return activeLead
+    || ms.find((m) => m.isLead)
     || ms.find((m) => /主笔|负责人|总负责人|协调人|牵头/.test((m.role || '') + (m.name || '')))
     || ms[0] || null;
 }

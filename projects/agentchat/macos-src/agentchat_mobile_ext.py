@@ -917,15 +917,24 @@ class MobileApkUpdater:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "AgentChat-Mobile-Updater/2.6.31",
+                "User-Agent": "AgentChat-Mobile-Updater/2.6.34",
                 "Accept": "application/vnd.github+json",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
             },
         )
         with self._open_github_url(req, timeout=timeout) as resp:
             return json.loads(resp.read(512 * 1024).decode("utf-8", "replace"))
 
     def _github_get_text(self, url, timeout=15):
-        req = urllib.request.Request(url, headers={"User-Agent": "AgentChat-Mobile-Updater/2.6.31"})
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "AgentChat-Mobile-Updater/2.6.34",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
+        )
         with self._open_github_url(req, timeout=timeout) as resp:
             return resp.read(4096).decode("utf-8", "replace").strip()
 

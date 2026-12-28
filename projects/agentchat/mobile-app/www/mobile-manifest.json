@@ -3,8 +3,8 @@
   "short_name": "AgentChat",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f1716",
-  "theme_color": "#0f1716",
+  "background_color": "#111111",
+  "theme_color": "#07c160",
   "lang": "zh-CN",
   "description": "AgentChat 桌面版远程续办、审稿拍板与同屏协同工作台"
 }

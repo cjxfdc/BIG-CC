@@ -211,7 +211,7 @@ def preview(store, rid, payload, *, mobile=False):
 
 
 def check_submission(store, rid, payload, parsed, members):
-    """On supported clients, leave an ambiguous @ in the composer before any side effect."""
+    """On supported clients, leave an ambiguous @ or unconfirmed lead in the composer before any side effect."""
     if not payload.get("checkMentions"):
         return
     stamp = payload.get("routeStamp")
@@ -219,7 +219,8 @@ def check_submission(store, rid, payload, parsed, members):
         if stamp == preview(store, rid, payload)["routeStamp"]:
             return
         raise ComposeError("派单对象或配置已变化，请重新确认。", 409, "review_mentions")
-    if parsed["unmatched"] or any(m["id"] in parsed["ids"] and m["listenMode"]=="unconfirmed"
+    targets = store.dispatch.authored_targets_in_tx(rid, parsed)
+    if parsed["unmatched"] or any(m["id"] in targets and m["listenMode"] == "unconfirmed"
                                   for m in members):
         raise ComposeError("有点名未识别或成员未接入，请先确认派单对象。", 409, "review_mentions")
 

@@ -234,6 +234,8 @@ class Store(ThreadDatabase):
             delivery.schema(c)
             compose.schema(c)
             board_index.schema(c)
+            from agentchat_lead_patrol import ensure_patrol_schema
+            ensure_patrol_schema(c)
             if not c.execute(
                 "SELECT 1 FROM meta WHERE key='guard_default_unlimited_v26272'"
             ).fetchone():

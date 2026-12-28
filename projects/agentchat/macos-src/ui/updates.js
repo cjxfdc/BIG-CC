@@ -1,4 +1,5 @@
 let desktopUpdateRequest = false;
+let desktopUpdateQueued = null;
 let desktopUpdateTimer = null;
 
 function _fmtUpdateMB(bytes) {
@@ -14,7 +15,10 @@ function _scheduleDesktopUpdatePoll(fast) {
 }
 
 async function desktopUpdateAction(action, value) {
-  if (desktopUpdateRequest) return;
+  if (desktopUpdateRequest) {
+    if (action !== 'status') desktopUpdateQueued = { action, value };
+    return;
+  }
   desktopUpdateRequest = true;
   let fastPoll = false;
   try {
@@ -41,6 +45,7 @@ async function desktopUpdateAction(action, value) {
     const label = installing ? '正在安全退出并启动安装进度窗，完成后将自动打开新版…'
       : downloading ? `正在下载 ${info.availableVersion || '新版本'}（${_fmtUpdateMB(info.downloadBytes)} / ${_fmtUpdateMB(info.downloadTotal)}，${pct}%）`
       : info.checking ? '正在检查更新…'
+      : info.stage === 'error' || info.status === 'error' ? '检查更新失败'
       : info.exitStatus === 'deferred' ? '仍有在途任务，安装已推迟（任务结束后可再次点击安装）'
       : info.prepared ? `${info.availableVersion} 已下载并校验通过，可立即重启安装`
       : info.availableVersion ? '可更新到 ' + info.availableVersion
@@ -83,7 +88,13 @@ async function desktopUpdateAction(action, value) {
     $('#desktopUpdateAuto').disabled = true;
   } finally {
     desktopUpdateRequest = false;
-    _scheduleDesktopUpdatePoll(fastPoll);
+    const next = desktopUpdateQueued;
+    desktopUpdateQueued = null;
+    if (next) {
+      desktopUpdateAction(next.action, next.value);
+    } else {
+      _scheduleDesktopUpdatePoll(fastPoll);
+    }
   }
 }
 

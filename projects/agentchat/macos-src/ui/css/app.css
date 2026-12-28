@@ -2,19 +2,19 @@
   /* =====================================================================
      AgentChat Unified Design System (v15 — macOS HIG + Linear Precision)
      - 唯一真相源：清除历史 v1-v12 堆叠覆盖，统一深/浅/暖色与自定义主题
-     - 保持默认深空黑 #0e1013、14px 正文、#067c62 主发送钮与离线零外部依赖
+     - 保持默认深空黑 #0e1013、14px 正文、#07c160 微信浅绿主发送钮与离线零外部依赖
      ===================================================================== */
   :root{
     --bg:#0e1013; --panel:#15181e; --panel2:#1c2027; --hover:#232831;
     --line:#252a33; --line2:#313845;
     --ink:#f2f4f8; --ink2:#b2bac7; --ink3:#8c96a6;
-    --accent:#14b890; --btn-primary:#067c62; --btn-primary-hover:#056b54;
-    --accent-soft:rgba(16,163,127,.14); --accent-bg:rgba(16,163,127,.14); --accent-line:rgba(16,163,127,.36);
+    --accent:#07c160; --btn-primary:#07c160; --btn-primary-hover:#06ad56; --btn-primary-ink:#0b1610;
+    --accent-soft:rgba(7,193,96,.15); --accent-bg:rgba(7,193,96,.15); --accent-line:rgba(7,193,96,.38);
     --warn:#d2a04a; --warn-soft:rgba(210,160,74,.13);
     --danger:#ff453a; --danger-ink:#ff6961; --danger-soft:rgba(255,69,58,.14);
     --amber:#ff9f0a; --amber-soft:rgba(255,159,10,.15);
     --info:#0a84ff;
-    --room-running:#bba7ff; --room-done:#54d59a;
+    --room-running:#bba7ff; --room-done:#07c160;
     --hairline:rgba(255,255,255,.075); --hairline-strong:rgba(255,255,255,.13);
     --glass-top:rgba(14,16,19,.74); --glass-bot:rgba(24,28,35,.82); --glass-pop:rgba(28,32,40,.92);
     --side-bg:linear-gradient(180deg,#161920 0%,#12151b 100%);
@@ -28,18 +28,19 @@
     --active:rgba(255,255,255,.065);
     --seg-bg:rgba(255,255,255,.055); --seg-knob:#2b313c;
     --code-bg:rgba(255,255,255,.068);
-    --me-bg:#067c62; --me-ink:#ffffff;
+    --me-bg:#20c96b; --me-ink:#08170e;
     --r-sm:7px; --r-md:11px; --r-lg:16px; --r-xl:20px;
     --mono:ui-monospace,"Cascadia Mono","SF Mono",Consolas,monospace;
     --ui-font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","PingFang SC","Segoe UI Variable Display","Microsoft YaHei UI",sans-serif;
     --bubble-max:660px; --col-max:900px;
   }
   html[data-kind=light],html[data-kind=warm]{
-    --accent:#067c62; --accent-soft:rgba(6,124,98,.11); --accent-bg:rgba(6,124,98,.11); --accent-line:rgba(6,124,98,.32);
+    --accent:#07a852; --accent-soft:rgba(7,193,96,.12); --accent-bg:rgba(7,193,96,.12); --accent-line:rgba(7,193,96,.34);
     --danger:#ff3b30; --danger-ink:#c91c1c; --danger-soft:rgba(255,59,48,.10);
     --amber:#b45309; --amber-soft:rgba(245,158,11,.13);
     --info:#007aff;
-    --room-running:#6340ae; --room-done:#0f7349;
+    --room-running:#6340ae; --room-done:#07a852;
+    --me-bg:#95ec69; --me-ink:#191919;
     --hairline:rgba(15,23,42,.075); --hairline-strong:rgba(15,23,42,.13);
     --glass-top:rgba(255,255,255,.78); --glass-bot:rgba(255,255,255,.88); --glass-pop:rgba(255,255,255,.94);
     --side-bg:linear-gradient(180deg,#f2f4f7 0%,#ebedf2 100%);
@@ -69,7 +70,7 @@
     text-rendering:geometricPrecision;font-synthesis-weight:none;
   }
   body.font-sys{-webkit-font-smoothing:auto;text-rendering:auto;font-synthesis-weight:auto}
-  ::selection{background:rgba(20,184,144,.32)}
+  ::selection{background:rgba(7,193,96,.30)}
   ::-webkit-scrollbar{width:7px;height:7px}
   ::-webkit-scrollbar-thumb{background:rgba(130,140,154,.24);border:2px solid transparent;background-clip:padding-box;border-radius:99px}
   ::-webkit-scrollbar-thumb:hover{background-color:rgba(130,140,154,.44)}
@@ -92,10 +93,10 @@
   button:active:not(:disabled){transform:scale(.975)}
   button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--accent-soft),0 0 0 1px var(--accent)}
   button.primary{
-    background:var(--btn-primary,#067c62);color:#fff;font-weight:550;
-    box-shadow:inset 0 .5px 0 rgba(255,255,255,.26),0 1px 3px rgba(6,124,98,.34);
+    background:var(--btn-primary,#07c160);color:var(--btn-primary-ink,#0b1610);font-weight:600;
+    box-shadow:inset 0 .5px 0 rgba(255,255,255,.35),0 1px 3px rgba(7,193,96,.32);
   }
-  button.primary:hover:not(:disabled){background:var(--btn-primary-hover,#056b54);filter:none}
+  button.primary:hover:not(:disabled){background:var(--btn-primary-hover,#06ad56);filter:none}
   button.ghost{background:transparent;box-shadow:none;color:var(--ink2)}
   button.ghost:hover:not(:disabled){background:var(--active);color:var(--ink);filter:none}
   button.toggled{color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 .5px var(--accent-line)}
@@ -132,7 +133,7 @@
   }
   .task input[type=checkbox]:checked::after,.br-checks input[type=checkbox]:checked::after,.wb-tools input[type=checkbox]:checked::after{
     content:"";position:absolute;left:4.5px;top:1.5px;width:4px;height:8px;
-    border:solid #fff;border-width:0 1.8px 1.8px 0;transform:rotate(42deg);
+    border:solid var(--btn-primary-ink,#0b1610);border-width:0 1.8px 1.8px 0;transform:rotate(42deg);
   }
 
   /* ---------- 左侧边栏（macOS Vibrancy + 语义分组） ---------- */
@@ -146,9 +147,9 @@
   .brand{padding:14px 12px 10px 14px;display:flex;align-items:center;gap:9px}
   .brand .logo{
     width:27px;height:27px;border-radius:7.5px;
-    background:linear-gradient(180deg,#19bd94 0%,#067c62 100%);
+    background:linear-gradient(180deg,#2ee07e 0%,#07c160 100%);
     display:inline-flex;align-items:center;justify-content:center;color:#fff;
-    box-shadow:inset 0 .5px 0 rgba(255,255,255,.35),0 2px 6px rgba(6,124,98,.30);
+    box-shadow:inset 0 .5px 0 rgba(255,255,255,.42),0 2px 6px rgba(7,193,96,.32);
   }
   .brand .logo .ic{width:15px;height:15px;stroke-width:2.1}
   .brand b{font-size:15px;font-weight:650;letter-spacing:-.02em}
@@ -412,7 +413,7 @@
   .msg.me .av{display:none}
   .mcol{display:flex;flex-direction:column;gap:4px;min-width:0;position:relative}
   .msg.me .mcol{align-items:flex-end}
-  .msg.flash .bubble{box-shadow:0 0 0 2px var(--accent),0 4px 18px rgba(20,184,144,.25)}
+  .msg.flash .bubble{box-shadow:0 0 0 2px var(--accent),0 4px 18px rgba(7,193,96,.28)}
 
   .av{
     width:29px;height:29px;flex:0 0 29px;border-radius:50%;
@@ -447,18 +448,18 @@
   .sim .bubble{border:1px dashed var(--line2);box-shadow:none}
   .msg.me .bubble{
     background:var(--me-bg);color:var(--me-ink);border-radius:17px 17px 5px 17px;
-    box-shadow:0 2px 10px rgba(6,124,98,.26),inset 0 .5px 0 rgba(255,255,255,.22);
+    box-shadow:0 2px 10px rgba(7,193,96,.24),inset 0 .5px 0 rgba(255,255,255,.35);
   }
-  .msg.me .bubble strong,.msg.me .bubble h3,.msg.me .bubble h4{color:#fff}
-  .msg.me .bubble code{background:rgba(255,255,255,.18);color:#fff}
-  .msg.me .bubble .mention{background:rgba(255,255,255,.22);color:#fff}
-  .msg.me .bubble .quote{background:rgba(0,0,0,.15);border-left-color:rgba(255,255,255,.65);color:rgba(255,255,255,.92)}
-  .msg.me:not(.long) .bubble a.md-ext-link{color:#fff;text-decoration-color:rgba(255,255,255,.78)}
-  .msg.me:not(.long) .bubble .md-file-link{background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.35)}
-  .msg.me:not(.long) .bubble .md-file-link:hover{background:rgba(255,255,255,.30);color:#fff}
+  .msg.me .bubble strong,.msg.me .bubble h3,.msg.me .bubble h4{color:var(--me-ink)}
+  .msg.me .bubble code{background:rgba(0,0,0,.10);color:var(--me-ink)}
+  .msg.me .bubble .mention{background:rgba(0,0,0,.12);color:var(--me-ink)}
+  .msg.me .bubble .quote{background:rgba(0,0,0,.09);border-left-color:rgba(0,0,0,.42);color:var(--me-ink)}
+  .msg.me:not(.long) .bubble a.md-ext-link{color:var(--me-ink);text-decoration-color:rgba(0,0,0,.55)}
+  .msg.me:not(.long) .bubble .md-file-link{background:rgba(0,0,0,.10);color:var(--me-ink);border-color:rgba(0,0,0,.22)}
+  .msg.me:not(.long) .bubble .md-file-link:hover{background:rgba(0,0,0,.18);color:var(--me-ink)}
   .msg.me.long .bubble{
-    background:linear-gradient(180deg,rgba(16,163,127,.14),rgba(16,163,127,.08)),var(--panel2);
-    color:var(--ink);box-shadow:0 0 0 .5px rgba(16,163,127,.30),0 2px 8px rgba(0,0,0,.08);
+    background:linear-gradient(180deg,rgba(7,193,96,.14),rgba(7,193,96,.07)),var(--panel2);
+    color:var(--ink);box-shadow:0 0 0 .5px rgba(7,193,96,.32),0 2px 8px rgba(0,0,0,.08);
   }
   .msg.me.long .bubble strong,.msg.me.long .bubble h3,.msg.me.long .bubble h4{color:var(--ink)}
   .msg.me.long .bubble code{background:var(--code-bg);color:var(--ink)}
@@ -516,7 +517,7 @@
   .sys-exp{height:18px;padding:0 7px;font-size:10.5px;border-radius:99px;background:var(--active);box-shadow:none;color:var(--ink2)}
   .sys-folded{display:none;flex-direction:column;gap:6px;margin-top:6px}
   .sys-folded.show{display:flex}
-  .mention{background:rgba(20,184,144,.12);color:var(--accent);border-radius:4px;padding:0 3.5px;font-weight:550}
+  .mention{background:rgba(7,193,96,.14);color:var(--accent);border-radius:4px;padding:0 3.5px;font-weight:550}
   .quote{font-size:12px;color:var(--ink2);border-left:2.5px solid var(--accent);background:var(--seg-bg);border-radius:6px;padding:4px 9px;margin-bottom:7px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .quote:hover{color:var(--ink)}
   .chat-begin {max-width:512px;margin:clamp(18px,9vh,88px) auto 0;padding:0 14px;text-align:center}
@@ -620,7 +621,7 @@
   .deliverable-bar .db-acts{display:flex;align-items:center;gap:5px;flex:0 0 auto}
   .deliverable-bar .db-btn{height:24px;padding:0 9px;border-radius:6px;font-size:11.5px;font-weight:500;border:1px solid var(--hairline-strong);background:var(--panel);color:var(--ink2);box-shadow:none}
   .deliverable-bar .db-btn:hover{color:var(--ink);border-color:var(--accent-line)}
-  .deliverable-bar .db-btn.pri{background:var(--btn-primary);color:#fff;border-color:transparent}
+  .deliverable-bar .db-btn.pri{background:var(--btn-primary);color:var(--btn-primary-ink,#0b1610);border-color:transparent;font-weight:600}
 
   /* ---------- 底部悬浮输入坞 ---------- */
   .composer{background:var(--bg);padding:8px 24px 15px;position:relative;z-index:20}
@@ -673,9 +674,9 @@
   #voiceBtn.recording{color:var(--danger-ink);background:var(--danger-soft);box-shadow:inset 0 0 0 1px var(--danger)}
   .inputtools .sendbtn{
     height:30px;padding:0 14px 0 12px;border-radius:99px;margin-left:auto;
-    background:var(--btn-primary,#067c62);color:#fff;font-size:12.5px;font-weight:550;
+    background:var(--btn-primary,#07c160);color:var(--btn-primary-ink,#0b1610);font-size:12.5px;font-weight:600;
   }
-  .inputtools .sendbtn:hover{background:var(--btn-primary-hover,#056b54);filter:none}
+  .inputtools .sendbtn:hover{background:var(--btn-primary-hover,#06ad56);filter:none}
   #identityHint{display:none}
 
   .atpop{
@@ -902,9 +903,9 @@
   .ctxmenu{position:fixed;min-width:190px;max-width:260px;background:var(--panel2);border-radius:11px;padding:5px;box-shadow:var(--shadow-lg);z-index:120;display:none;user-select:none}
   .ctxmenu.show{display:block}
   .ctxitem{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;font-size:12.5px;color:var(--ink);cursor:pointer;white-space:nowrap;transition:background .08s,color .08s}
-  .ctxitem:hover{background:var(--btn-primary);color:#ffffff}
+  .ctxitem:hover{background:var(--btn-primary);color:var(--btn-primary-ink,#0b1610)}
   .ctxitem .k{margin-left:auto;font-size:11px;color:var(--ink3);font-family:var(--mono)}
-  .ctxitem:hover .k{color:rgba(255,255,255,.82)}
+  .ctxitem:hover .k{color:rgba(11,22,16,.78)}
   .ctxitem.danger{color:var(--danger-ink)}
   .ctxitem.danger:hover{background:var(--danger);color:#ffffff}
   .ctxsep{height:1px;background:var(--hairline);margin:4px 8px}

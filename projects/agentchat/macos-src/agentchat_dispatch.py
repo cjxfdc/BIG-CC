@@ -504,6 +504,19 @@ class DispatchEngine:
             "SELECT agent_id FROM room_members WHERE room_id=? AND is_lead=1 LIMIT 2", (rid,)).fetchall()
         return flagged[0][0] if len(flagged) == 1 else ""
 
+    def is_lead_in_tx(self, rid, aid):
+        """Effective lead check: collaboration lead_id overrides legacy room_members.is_lead."""
+        if not aid:
+            return False
+        row = self.store.conn.execute(
+            "SELECT phase,lead_id FROM room_collaboration WHERE room_id=?", (rid,)).fetchone()
+        if row and (row[1] or row[0] != "setup"):
+            return row[1] == aid
+        r = self.store.conn.execute(
+            "SELECT COALESCE(is_lead,0) FROM room_members WHERE room_id=? AND agent_id=?",
+            (rid, aid)).fetchone()
+        return bool(r and r[0])
+
     def authored_targets_in_tx(self, rid, parsed):
         """Only human chat uses fallback. Preserve real mentions in message history."""
         if parsed["ids"] or parsed["unmatched"]:
@@ -1116,11 +1129,10 @@ class DispatchEngine:
                 from_lead = False
                 if job.get("triggerMsgId"):
                     lrow = c.execute(
-                        "SELECT COALESCE(rm.is_lead, 0) FROM messages m "
-                        "JOIN room_members rm ON rm.room_id=m.room_id AND rm.agent_id=m.author_id "
-                        "WHERE m.room_id=? AND m.msg_id=? AND m.author_type='agent'",
+                        "SELECT author_id FROM messages "
+                        "WHERE room_id=? AND msg_id=? AND author_type='agent'",
                         (rid, job["triggerMsgId"])).fetchone()
-                    from_lead = bool(lrow and lrow[0])
+                    from_lead = bool(lrow and self.is_lead_in_tx(rid, lrow[0]))
                 c.commit()
                 job["status"] = "active"
                 kind, _, prompt = self.store.collaboration.job_context(job["jobId"])
@@ -1610,7 +1622,8 @@ class DispatchEngine:
                     "WHERE room_id=? AND agent_id=?", (rid, aid)).fetchone()
                 if not mrow:
                     return 403, {"error": "not_a_member"}
-                is_lead, drain_to, cur_ver, cur_mode = bool(mrow[0]), mrow[1] or "", int(mrow[2] or 1), mrow[3] or ""
+                is_lead = self.is_lead_in_tx(rid, aid)
+                drain_to, cur_ver, cur_mode = mrow[1] or "", int(mrow[2] or 1), mrow[3] or ""
                 # 排空中的在途尝试保留原版本结单权；模式 B 同模式换窗亦不强杀在途尝试
                 if not drain_to and att["memberConfigVer"] != cur_ver and not (att["mode"] == "window_push" and cur_mode == "window_push"):
                     return 409, {"error": "stale_attempt"}
@@ -2863,8 +2876,7 @@ class DispatchEngine:
                 self.store.collaboration.completed(rid, job_id, msg, body_txt)
                 from agentchat_delivery import retain, route
                 retain(self.store, rid, job_id, aid, msg, body_txt)
-                if c.execute("SELECT 1 FROM room_members WHERE room_id=? AND agent_id=? AND is_lead=1",
-                             (rid,aid)).fetchone():
+                if self.is_lead_in_tx(rid, aid):
                     from agentchat_core import parse_mentions
                     targets, note, depth = route(self.store,rid,job_id,aid,body_txt,parse_mentions,jrow[3],p_sid)
                     if targets:

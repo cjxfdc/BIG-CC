@@ -428,6 +428,9 @@ class Collaboration(VerificationMixin, MatrixMixin):
         self.conn.execute(
             "UPDATE room_collaboration SET lead_id=?,epoch=epoch+1,revision=revision+1,"
             "plan_request='',draft='{}',draft_members='',plan_error='',plan_members='' WHERE room_id=?", (aid, rid))
+        self.conn.execute(
+            "UPDATE room_members SET is_lead=CASE WHEN agent_id=? THEN 1 ELSE 0 END WHERE room_id=?",
+            (aid or "", rid))
         if aid:
             for mid, seq in waiting:
                 self.route_discussion(rid, mid, seq, replay=True)
@@ -507,7 +510,7 @@ class Collaboration(VerificationMixin, MatrixMixin):
             lead_name = members[lead_id]["name"] if lead_id else ""
             custom_text = _text(body.get("kickoffText"), 2000)
             if lead_id:
-                text = custom_text or f"@{lead_name} 讨论锁定已解除，请立即按已定口径分工并 @相关成员 开展工作、产出成果。"
+                text = custom_text or f"@{lead_name} 讨论锁定已解除，请先核对当前在岗角色状态，按已定口径分工并 @相关成员 开展工作；若有关键角色未在线、未接入或迟迟未响应，请说明状态并 @我 协助唤醒。"
                 kickoff_msg = self.store._insert_message_in_tx(
                     rid, "human", "human", "我", text,
                     mentions=[lead_id], create_jobs=True)
@@ -660,8 +663,13 @@ class Collaboration(VerificationMixin, MatrixMixin):
             (row[5],)).fetchone():
             raise CollaborationError("上一条拟分工请求仍待处理", 409)
         members = self._members(rid)
-        member_list = [{"agentId": m["id"], "name": m["name"], "role": m["role"]}
-                       for m in members.values()]
+        member_list = [{
+            "agentId": m["id"],
+            "name": m["name"],
+            "role": m["role"],
+            "listenMode": m.get("listenMode") or "unconfirmed",
+            "paused": bool(self.store.get_agent_guard(rid, m["id"]).get("paused")),
+        } for m in members.values()]
         msg = self.store._insert_message_in_tx(
             rid, "system", "system", "系统", "用户请牵头根据本群讨论拟定分工草稿。",
             create_jobs=False)
@@ -670,8 +678,9 @@ class Collaboration(VerificationMixin, MatrixMixin):
             "请输出一个 JSON 对象。字段 goal、scope、acceptance 为字符串。"
             "tasks 为数组，每项字段 id、agentId、prompt、inputs、deliverable 为字符串，"
             "dependsOn 为前置任务 id 字符串数组（无依赖用 []）。仅可使用下列 agentId。"
+            "请核对各成员的 listenMode 与 paused 状态，优先为已配置且未暂停的成员安排任务；"
             "同角色可分工并行或独立复核。有交付依赖时明确写入 dependsOn。\n\n"
-            "可选成员\n" + _json(member_list) + "\n\n" + self._context(rid, row, msg["seq"]))
+            "可选成员（含当前接入与暂停状态）\n" + _json(member_list) + "\n\n" + self._context(rid, row, msg["seq"]))
         jid = self._enqueue(rid, row[1], msg, "plan", prompt, row[2], requires_body=True)
         self.conn.execute(
             "UPDATE room_collaboration SET plan_request=?,plan_members=?,revision=revision+1,"

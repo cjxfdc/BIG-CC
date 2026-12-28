@@ -1673,6 +1673,7 @@ class MobileGateway:
             ]
             global_paused = bool(self.store.global_paused())
             desktop_focus = self._visible_focus_in_tx(dev)
+            lead_ids = {m["id"] for m in members if self.store.dispatch.is_lead_in_tx(rid, m["id"])}
         # 严格在释放 store.lock 后再调用 probe_agent_liveness / bridge_stat / room_live_progress，
         # 彻底杜绝 store.lock <-> server.cond / runner.lock 的 AB-BA 死锁与阻塞！
         member_out = []
@@ -1683,7 +1684,7 @@ class MobileGateway:
             bcfg = bridge_cfgs.get(m["id"]) or {}
             member_out.append({
                 "id": m["id"], "name": m["name"], "role": m.get("role", ""),
-                "mode": m["listenMode"], "isLead": bool(m.get("isLead")),
+                "mode": m["listenMode"], "isLead": m["id"] in lead_ids,
                 "clientType": m.get("clientType", ""), "model": m.get("model", ""),
                 "online": lv["state"] in ("online", "working"),
                 "liveness": {"state": lv["state"], "label": lv["label"]},
@@ -2701,7 +2702,6 @@ class MobileGateway:
                     members_cur = self.store.members(rid)
                     in_disc = self.store.collaboration.discussing(rid)
                     parsed = parse_mentions_detailed(text, members_cur)
-                    compose.check_submission(self.store, rid, data, parsed, members_cur)
                     mentions = self.store.dispatch.authored_targets_in_tx(rid, parsed)
                     effects = self.store.dispatch.preview_message_effects_in_tx(
                         rid, "human", HUMAN_ID, mentions, simulated=False)
@@ -2714,6 +2714,7 @@ class MobileGateway:
                     else:
                         req_caps = ["write"]
                     self._access_in_tx(token, rid, req_caps, active=True)
+                    compose.check_submission(self.store, rid, data, parsed, members_cur)
                     if prefs.get("model"):
                         approved_models = self._approved_models_for_targets_in_tx(rid, effects.get("targets") or mentions)
                         if str(prefs["model"]).strip() not in approved_models:
@@ -2805,10 +2806,12 @@ class MobileGateway:
                         result = {"stage": "free", "jobIds": job_ids, "controlVersion": self._versions_in_tx(rid)[0]}
                     else:
                         if not crow[1]:
-                            mems = self.store.members(rid)
-                            lead_m = next((m for m in mems if m.get("isLead")), None) or (mems[0] if mems else None)
-                            if lead_m:
-                                conn.execute("UPDATE room_collaboration SET lead_id=? WHERE room_id=?", (lead_m["id"], rid))
+                            lead_id = self.store.dispatch.default_lead_in_tx(rid)
+                            if lead_id:
+                                conn.execute("UPDATE room_collaboration SET lead_id=? WHERE room_id=?", (lead_id, rid))
+                                conn.execute(
+                                    "UPDATE room_members SET is_lead=CASE WHEN agent_id=? THEN 1 ELSE 0 END WHERE room_id=?",
+                                    (lead_id, rid))
                                 crow = self.store.collaboration._row(rid)
                         res_c = self.store.collaboration._begin(rid, crow, {})
                         result = {"stage": "discussion", "leadId": res_c.get("leadId", ""), "controlVersion": self._versions_in_tx(rid)[0]}

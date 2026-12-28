@@ -185,8 +185,8 @@
     const host = $m("mobile-editor");
     const box = document.createElement("div");
     box.className = "acm-box";
-    box.style.borderColor = "var(--accent, #067c62)";
-    box.style.boxShadow = "0 0 0 2px rgba(6,124,98,.16)";
+    box.style.borderColor = "var(--accent, #07c160)";
+    box.style.boxShadow = "0 0 0 2px rgba(7,193,96,.18)";
     const h3 = document.createElement("h3");
     h3.textContent = isApproval
       ? `核对并授权设备：${item.label}（确认码 ${item.confirmation}）`
@@ -215,7 +215,7 @@
           <option value="2160">90 天（三个月）</option>
         </select>
       </label>
-      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;border:1px solid var(--accent,#067c62);background:rgba(6,124,98,.08)" title="一键授予与电脑一致的全权操控（查看/发言/派单/控场/拍板/WPS下载/上传/值守启停）；修改CLI命令与任意系统目录仍仅限电脑端">
+      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;border:1px solid var(--accent,#07c160);background:rgba(7,193,96,.10)" title="一键授予与电脑一致的全权操控（查看/发言/派单/控场/拍板/WPS下载/上传/值守启停）；修改CLI命令与任意系统目录仍仅限电脑端">
         <input type="checkbox" id="ed-full-control" ${curFullCtrl ? "checked" : ""}> <strong>⚡ 主力全权操控（与电脑功能同步）</strong>
       </label>
       <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px" title="开启后手机端可直接用 WPS 等外部应用打开空间文档原件（下载后无法远程收回）">
@@ -382,7 +382,7 @@
     for (const item of (state.approving || [])) {
       const card = document.createElement("div");
       card.className = "acm-request";
-      card.style.borderColor = "var(--accent, #067c62)";
+      card.style.borderColor = "var(--accent, #07c160)";
       const txt = document.createElement("span");
       txt.innerHTML = `✅ <strong>${esc(item.label)}</strong>（确认码 <code>${esc(item.confirmation)}</code>）已批准，正等待手机自动领取凭据（余 ${Number(item.expiresIn || 0)} 秒；若手机停在等待页，请在手机点「立即检查授权状态」）`;
       card.append(txt);

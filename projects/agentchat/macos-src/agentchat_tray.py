@@ -54,9 +54,9 @@ def create_menu(form, open_window, open_panel, open_logs, quit_app):
         fg = muted = accent = danger = Drawing.SystemColors.MenuText
     else:
         colors = (
-            (0x202329, 0xEBEEF2, 0xA9B4C1, 0x7EE0B7, 0xFF9694, 0x323841, 0x414954)
+            (0x202329, 0xEBEEF2, 0xA9B4C1, 0x07C160, 0xFF9694, 0x323841, 0x414954)
             if _system_dark() else
-            (0xFCFCFD, 0x20262E, 0x536172, 0x126345, 0xB42318, 0xEEF1F5, 0xDFE4EA)
+            (0xFCFCFD, 0x20262E, 0x536172, 0x07A852, 0xB42318, 0xEEF1F5, 0xDFE4EA)
         )
         bg, fg, muted, accent, danger, hover, line = (
             Drawing.Color.FromArgb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255)

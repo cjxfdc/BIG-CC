@@ -238,11 +238,11 @@ def get_wait_mention(self, server, store, p, q, body):
          "assignee": t.get("assignee", ""),
          "status": t.get("status", "todo")}
         for t in store.tasks(rid) if not t["done"]][:10]
-    roster = [
-        {"name": m["name"], "role": m["role"],
-         "online": server.is_online(m["id"], rid)}
-        for m in store.members(rid)
-    ]
+    from agentchat_lead_patrol import room_member_statuses
+    status_snap = room_member_statuses(server, store, rid)
+    roster = status_snap["members"]
+    with store.lock:
+        is_lead_me = store.dispatch.is_lead_in_tx(rid, aid_p)
     if claimed_info:
         with store.lock:
             if store.collaboration.sealed(claimed_info["job"]["jobId"]):
@@ -266,6 +266,7 @@ def get_wait_mention(self, server, store, p, q, body):
             "collaborationPrompt": claimed_info.get("collaborationPrompt"),
         } if claimed_info else {}),
         "role": role,
+        "isLead": is_lead_me,
         "room": rm_obj,
         "members": roster,
         "modePrompt": m_info["prompt"] if m_info else "",
@@ -378,15 +379,15 @@ def get_messages(self, server, store, p, q, body):
                    if ended_now else
                    (guard_info.get("reason") or "你已被人类暂停，请勿执行任务或发言。")
                    if is_paused else "")
-    roster = [
-        {"name": m["name"], "role": m["role"],
-         "online": server.is_online(m["id"], rid)}
-        for m in store.members(rid)
-    ]
+    from agentchat_lead_patrol import room_member_statuses
+    roster = room_member_statuses(server, store, rid)["members"]
+    with store.lock:
+        is_lead_me = store.dispatch.is_lead_in_tx(rid, ag["id"])
     return self._send(200, {
         "messages": _strip_thought(msgs), "lastSeq": last,
         "totalBefore": total_before, "earliestSeq": earliest_seq,
         "role": role,
+        "isLead": is_lead_me,
         "room": rm_obj,
         "members": roster,
         "modePrompt": m_info["prompt"] if m_info else "",
@@ -403,6 +404,27 @@ def get_messages(self, server, store, p, q, body):
         "stop": stop_now,
         "sessionEnded": ended_now,
         "notice": stop_notice})
+
+
+def get_room_status(self, server, store, p, q, body):
+    """Agent 只读实时成员在岗与任务卡单巡检接口（供牵头人发布任务前核对角色状态或排查未响应）。"""
+    rid = q.get("room", [""])[0]
+    ag = self._auth(q, rid=rid or None)
+    if not ag:
+        return
+    if not store.room(rid):
+        return self._send(404, {"error": "群不存在"})
+    member, _ = store.agent_room_role(ag["id"], rid)
+    if not member:
+        return self._send(403, {"error": "不在该群"})
+    server.touch(ag["id"], rid)
+    from agentchat_lead_patrol import room_member_statuses
+    snap = room_member_statuses(server, store, rid)
+    unresponsive = [
+        m for m in snap["members"]
+        if not m["ready"] or m["pendingCount"] > 0 or m["unknownCount"] > 0
+    ]
+    return self._send(200, {**snap, "unresponsive": unresponsive})
 
 
 def get_bridge_guard(self, server, store, p, q, body):
@@ -835,6 +857,7 @@ GET = {
     '/api/dispatch/receipt': get_dispatch_receipt,
     '/api/wait_mention': get_wait_mention,
     '/api/messages': get_messages,
+    '/api/room_status': get_room_status,
     '/api/bridge/guard': get_bridge_guard,
 }
 GET_PREFIX = {

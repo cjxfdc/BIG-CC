@@ -149,8 +149,18 @@ function checkMentionMeAlert() {
     const bar = $('#meAlertBar');
     if (bar) {
       const preview = String(latest.text || '').replace(/[*_`#]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 70);
+      const pendingSet = new Set((state.pendingMentions || []).map((x) => x.id));
+      const waitingA = (state.members || []).filter((m) =>
+        m.listenMode === 'headless_cli' && !m.bridge?.running && !m.bridge?.stopping
+        && state.bridgeCfgs?.[m.id]?.cmd && !m.guard?.paused
+        && (pendingSet.has(m.id) || /牵头人任务巡检提醒|唤醒/.test(latest.text || ''))
+      );
+      const wakeBtn = waitingA.length
+        ? `<button class="primary" style="padding:3px 10px;font-size:12px" data-ac-click="startWaitingBridges">启动待接单的 A 成员</button>`
+        : '';
       bar.innerHTML = `<span><b>🔔 【@你提醒】</b>${esc(latest.authorName)} (#${latest.seq})：${esc(preview)}</span>` +
         `<span style="display:inline-flex;gap:6px;flex:0 0 auto">` +
+        `${wakeBtn}` +
         `<button class="primary" style="padding:3px 10px;font-size:12px" data-ac-click="jumpToMsgDismissMe" data-ac-click-0="${esc(JSON.stringify(latest.id))}">定位查看</button>` +
         `<button class="ghost" style="padding:3px 8px;font-size:12px" data-ac-click="dismissMeAlert">知道了</button></span>`;
       bar.classList.add('show');

@@ -2386,6 +2386,8 @@
         if (rt) {
           if ((rt.dispatched || []).length) {
             rtSimple = `<div class="routing-note-inline">派单记录 ${rt.dispatched.map((x) => esc(AgentChatWorkspace.receipt(x))).join("、")}</div>`;
+          } else if (m.authorType === "human" && rt.note === "no_default_lead") {
+            rtSimple = `<div class="routing-note-inline">本条仅保存，未指定唯一牵头人（请在电脑端指定牵头或直接 @ 成员）</div>`;
           }
           const lines = [];
           // 拦截（如达到讨论/接力跳数上限）支持直接放行，绝不藏进长按！
@@ -3676,12 +3678,14 @@
     if (rp.selectedSeqs) prefs.selectedSeqs = rp.selectedSeqs;
 
     const myOpId = opId();
+    const leads = (r.info?.members || []).filter((m) => m.isLead);
+    const unconfirmedLead = leads.length === 1 && leads[0].mode === "unconfirmed";
     const body = {
       operationId: myOpId,
       round: r.info.room.round,
       text,
       ...(r.handoffVersion ? { handoffVersion:r.handoffVersion } : {}),
-      ...(kitReady(rid)&&!r.replyTo&&!r.pendingUploads?.length&&/[@＠]/.test(text)?{checkMentions:true}:{}),
+      ...(kitReady(rid)&&!r.replyTo&&!r.pendingUploads?.length&&(/[@＠]/.test(text)||unconfirmedLead)?{checkMentions:true}:{}),
       ...(typeof routeStamp==="string"&&routeStamp?{routeStamp,checkMentions:true}:{}),
       ...(r.replyTo ? { replyTo: r.replyTo.id } : {}),
       ...(Object.keys(prefs).length ? { preferences: prefs } : {}),

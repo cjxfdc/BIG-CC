@@ -21,7 +21,7 @@ RELEASE_PAGE = "https://github.com/cjxfdc/BIG-CC/releases"
 PRODUCTION_ROOT = "40be637bd25d75cf24849ea965b93c34f9e0475682416134fb26f04abf6e0c81"
 MAX_PACKAGE = 256 * 1024 * 1024
 MAX_EXTRACTED = 768 * 1024 * 1024
-MAX_METADATA = 256 * 1024
+MAX_METADATA = 1024 * 1024
 PROTOCOL = 1
 
 
@@ -122,7 +122,7 @@ def validate_manifest(policy, raw, signature, keyring, installed, now, ledger=No
             or not version(manifest.get("minInstalled")) <= version(installed) <= version(manifest.get("maxInstalled"))
             or candidate <= version(installed)
             or type(manifest.get("issued")) is not int or type(manifest.get("expires")) is not int
-            or not manifest["issued"] <= now < manifest["expires"]
+            or not manifest["issued"] <= now + 300 or not now < manifest["expires"]
             or type(manifest.get("sequence")) is not int or manifest["sequence"] < 1
             or manifest.get("asset") != f"AgentChat-{manifest['version']}-Windows-x64.zip"
             or type(manifest.get("size")) is not int or not 0 < manifest["size"] <= MAX_PACKAGE
@@ -146,6 +146,7 @@ class Policy:
         self.root = PRODUCTION_ROOT
         self.source = RELEASE_API
         self.config = None
+        self._working_proxy = None
         if config is not None:
             self.config = Path(config).resolve(strict=True)
             value = stored(self.config)
@@ -192,7 +193,20 @@ class Policy:
                 policy.allowed(newurl, asset=asset)
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-        req = Request(url, headers={"User-Agent": "AgentChat-Desktop-Update"})
+        headers = {
+            "User-Agent": "AgentChat-Desktop-Update",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+        }
+        if not asset:
+            headers["Accept"] = "application/vnd.github+json"
+        req = Request(url, headers=headers)
+        if self.environment == "production" and self._working_proxy:
+            from urllib.request import ProxyHandler
+            try:
+                return build_opener(ProxyHandler({"http": self._working_proxy, "https": self._working_proxy}), Redirect).open(req, timeout=10)
+            except OSError:
+                self._working_proxy = None
         try:
             return build_opener(Redirect).open(req, timeout=8)
         except OSError as first_exc:
@@ -206,7 +220,9 @@ class Policy:
                 if p_url and p_url not in tried:
                     tried.add(p_url)
                     try:
-                        return build_opener(ProxyHandler({"http": p_url, "https": p_url}), Redirect).open(req, timeout=10)
+                        resp = build_opener(ProxyHandler({"http": p_url, "https": p_url}), Redirect).open(req, timeout=10)
+                        self._working_proxy = p_url
+                        return resp
                     except OSError:
                         continue
             for port in (7890, 7897, 10809, 10808, 20171):
@@ -217,7 +233,9 @@ class Policy:
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                         pass
-                    return build_opener(ProxyHandler({"http": p_url, "https": p_url}), Redirect).open(req, timeout=10)
+                    resp = build_opener(ProxyHandler({"http": p_url, "https": p_url}), Redirect).open(req, timeout=10)
+                    self._working_proxy = p_url
+                    return resp
                 except OSError:
                     continue
             raise first_exc

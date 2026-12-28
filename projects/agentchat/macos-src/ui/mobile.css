@@ -15,10 +15,10 @@
   --link: #7fa8d9;
   --brand: #07c160;
   --brand-soft: rgba(7, 193, 96, .16);
-  /* 主按钮：亮绿配深黑字（>=8.5:1 AAA 对比度） */
-  --btn-primary-bg: #28b561;
+  /* 主按钮：微信浅绿配深黑字（>=8.5:1 AAA 对比度） */
+  --btn-primary-bg: #07c160;
   --btn-primary-ink: #0b1610;
-  --bubble-me: #28b561;
+  --bubble-me: #07c160;
   --bubble-me-ink: #0b1610;
   --bubble-other: #262626;
   --bubble-other-ink: #eaeaea;

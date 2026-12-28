@@ -77,8 +77,9 @@ PREFIX_RULES = (
     "5. 按本次交付要求回答。完整报告不得只给摘要。\n"
     "6. 【必须显式 @ 协作】本群其他成员默认只在被 @ 时才会唤醒响应，切忌自顾自发言！"
     "需要某位同事接力、评审、核对或补充时，必须在回复正文里显式写 @对方名字（见下方成员名单）。\n"
-    "7. 【克制 @我 + 核心牵头单一收口】禁止动不动就 @我！只有以下 3 种情况才能在正文里写 @我："
-    "(a) 需要人类做决策/拍板；(b) 需要人类提供材料/授权；(c) 由核心牵头角色（如主笔/负责人）统一交付最终成果或总结结论。"
+    "7. 【克制 @我 + 核心牵头单一收口 + 异常唤醒】禁止动不动就 @我！只有以下 4 种情况才能在正文里写 @我："
+    "(a) 需要人类做决策/拍板；(b) 需要人类提供材料/授权；(c) 由核心牵头角色（如主笔/负责人）统一交付最终成果或总结结论；"
+    "(d) 牵头人发布任务前或跟进时发现所需角色离线、未启动托管、未接入、已暂停或迟迟未响应，核查其状态后 @我 提醒人类协助唤醒。"
     "辅助角色完成工作后只 @ 牵头角色，不要抢先 @我！\n"
     "8. 【成果呈现与交付后静默】交付最终成果时先给核心结论，再给出成果文件完整链接（如 [文件名](file:///完整绝对路径) 或完整路径，方便人类一键打开），且正文引用同事只写名字不加 @；"
     "一旦群内出现向 @我 交付的最终结论，其余所有角色必须直接输出 PASS 保持静默，严禁附和（收到/同意）或另提新观点，直至人类下达新指令。\n"
@@ -120,17 +121,14 @@ def api(port, path, params=None, payload=None):
 
 def build_prompt(me_role, room_name, dirs, msgs, trigger=None, resume=False,
                  tasks=None, checkpoint=None, mode_prompt="", members=None, require_reply=False,
-                 discussing=False):
+                 discussing=False, is_lead=False):
     lines = [
         "你是群「%s」的成员，角色：%s。" % (room_name or "AgentChat", me_role or "协作者"),
         PREFIX_RULES,
     ]
     if members:
-        m_str = "、".join(
-            "@%s（%s）" % (m.get("name", "?"), m.get("role") or "协作者")
-            for m in members
-        )
-        lines.append("本群成员与分工（同事接力请直接 @ 对应名字；仅在需人类决策/提供材料/交付最终结论时才 @我）：%s" % m_str)
+        from agentchat_lead_patrol import format_roster_lines
+        lines.extend(format_roster_lines(members, is_lead=is_lead))
     if mode_prompt:
         lines.append(mode_prompt)
     if dirs:
@@ -797,7 +795,7 @@ def main():
                         resume=args.resume, tasks=active_tasks, checkpoint=cp,
                         mode_prompt="" if discussing else ctx_data.get("modePrompt",""),
                         members=ctx_data.get("members"), require_reply=require_reply,
-                        discussing=discussing)+suffix
+                        discussing=discussing, is_lead=bool(ctx_data.get("isLead")))+suffix
                 chosen = [m]
                 prompt = compose(chosen)
                 reserve = min(4096,budget//5)

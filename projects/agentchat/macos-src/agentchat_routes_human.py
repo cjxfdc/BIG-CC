@@ -653,6 +653,22 @@ def post_rooms_mobile_private(self, server, store, p, q, body):
     return self._send(200, {"ok": True, "room": room})
 
 
+def post_rooms_patrol(self, server, store, p, q, body):
+    rid = (body.get("roomId") or body.get("room") or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    timeout_sec = body.get("timeoutSec")
+    if timeout_sec is not None:
+        try:
+            timeout_sec = max(0.0, float(timeout_sec))
+        except (TypeError, ValueError):
+            return self._send(400, {"error": "timeoutSec 无效"})
+    from agentchat_lead_patrol import room_member_statuses
+    snap = room_member_statuses(server, store, rid)
+    alert = server.lead_patrol.check_room_now(rid, timeout_sec=timeout_sec) if getattr(server, "lead_patrol", None) else None
+    return self._send(200, {"ok": True, "status": snap, "alert": alert})
+
+
 def post_rooms_pause(self, server, store, p, q, body):
     rid = body.get("roomId", "")
     if not store.room(rid):
@@ -832,7 +848,7 @@ def post_agents_wake(self, server, store, p, q, body):
         "   POST %s/api/messages {\"token\":\"%s\",\"room\":\"%s\",\"jobId\":\"<jobId>\",\"attemptId\":\"<attemptId>\",\"text\":\"结论与依据...\",\"thought\":\"完整思考与核查过程...\"}\n"
         "5) 每次回帖完毕（或返回 triggered=false 超时）后，立刻用最新的 lastSeq 再执行 1 次上面的 /api/wait_mention 保持待命。\n"
         "【重要红线】\n"
-        "- ❌ 严禁滥用 @我！除「需要人类拍板决策 / 需要人类提供材料或授权 / 由核心牵头角色正式交付最终成果或结论」3 种情况外，严禁在正文里写 @我！\n"
+        "- ❌ 严禁滥用 @我！除「需要人类拍板决策 / 需要人类提供材料或授权 / 由核心牵头角色正式交付最终成果或结论 / 牵头人核查发现被派单角色离线、未启动、已暂停或迟迟未响应需人类协助唤醒」4 种情况外，严禁在正文里写 @我！\n"
         "- 📄 交付最终成果时必须按标准格式输出：先给核心结论，再给出完整成果文件路径链接（如 `[文件名](file:///完整路径)`）方便人类一键打开，且正文引用同事不加 @。\n"
         "- 🤫 一旦核心牵头角色已向 @我 交付最终结论，其余所有角色必须保持静默，严禁再附和（收到/同意）或另提新观点，直至人类发出新指令！\n"
         "- ❌ 禁止写后台 while(true) 死循环脚本把 @ 消息吞进本地文件！\n"
@@ -1750,6 +1766,11 @@ def post_messages(self, server, store, p, q, body):
                     "SELECT 1 FROM message_requests WHERE room_id=? AND author_id=? AND client_request_id=?",
                     (rid, HUMAN_ID, req_id)).fetchone()
                 if not duplicate:
+                    if body.get("routeStamp") and not in_discussion and not using_handoff:
+                        rinfo = store.dispatch.room_round_info(rid)
+                        if rinfo and (rinfo["status"] == "ended" or rinfo["finalDeliverySeq"]):
+                            raise compose.ComposeError(
+                                "本轮已收尾，请先重开新一轮再核对派单。", 409, "review_mentions")
                     compose.check_submission(store, rid, body, parsed_h, members_cur)
                     if not in_discussion and not using_handoff:
                         server.clear_final_delivery(rid)
@@ -1897,6 +1918,7 @@ POST = {
     '/api/human/rooms/quick-team': post_rooms_quick_team,
     '/api/human/jobs/fix-model-retry': post_jobs_fix_model_retry,
     '/api/human/rooms/mobile-private': post_rooms_mobile_private,
+    '/api/human/rooms/patrol': post_rooms_patrol,
     '/api/human/rooms/pause': post_rooms_pause,
     '/api/human/rooms/draft': post_rooms_draft,
     '/api/human/members/meta': post_members_meta,

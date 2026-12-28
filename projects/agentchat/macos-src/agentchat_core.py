@@ -64,8 +64,9 @@ from agentchat_store import Store
 COLLAB_RULE = (
     "【多角色协作、成果呈现与单一收口铁律】"
     "1) 其他成员默认只在被 @ 时才会唤醒，需要某位同事接力/核对/配合时，请在正文里显式 @对方完整名字（单点）或 @角色名（同角色群发）。"
-    "2) 严禁滥用 @我！仅在「需要人类拍板决策」「需要人类提供材料/授权」「由核心牵头角色正式交付最终成果或最终结论」这 3 种场景才允许写 @我；"
+    "2) 严禁滥用 @我！仅在「需要人类拍板决策」「需要人类提供材料/授权」「由核心牵头角色正式交付最终成果或最终结论」「牵头人核查发现被派单角色离线、未启动、未接入、已暂停或迟迟未响应，需人类协助唤醒」这 4 种场景才允许写 @我；"
     "辅助角色（资料员/核对员/书记员等）完成本职工作后只 @ 牵头角色或下一棒，禁止抢先 @我。"
+    "牵头人在发布任务或分工前应先核对群内角色实时在岗状态（可查看 members 列表或调用 GET /api/room_status），若所需角色不在岗或派单后迟迟无响应，应立即核查其状态并 @我 提醒唤醒。"
     "3) 【成果呈现规范】交付最终结论或成果时，必须按常规 Agent 成果格式清晰呈现："
     "先给「核心结论」，紧接着必须给出「成果文件链接」（写完整绝对路径或 Markdown 链接如 `[文件名](file:///H:/完整路径/文件名.docx)`，方便人类一键直达打开），最后列关键变更或待拍板项。"
     "4) 【终稿单一收口与静默闭环】最终成果与结论由核心牵头角色（如主笔/负责人）统一收口并 @我 交付，正文引用同事时只写名字不加 @；"
@@ -342,11 +343,19 @@ class AgentChatServer:
                 store.dispatch.recover_on_startup()
             except Exception:
                 _diagnostics.failure()
+        from agentchat_lead_patrol import LeadPatrol
+        self.lead_patrol = LeadPatrol(self)
+        self.lead_patrol.start()
 
     def mark_closing(self):
         self.events.close()
         self.probes.close()
         self.closing = True
+        if getattr(self, "lead_patrol", None):
+            try:
+                self.lead_patrol.close()
+            except Exception:
+                _diagnostics.failure()
         with self.cond:
             self.cond.notify_all()
         if getattr(self, "mobile", None):

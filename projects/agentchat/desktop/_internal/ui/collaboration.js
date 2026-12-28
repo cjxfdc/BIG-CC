@@ -248,7 +248,7 @@ function toggleTeamPanel(open = $('#teamPanel').hidden) {
   $('#teamToggle').setAttribute('aria-expanded', String(open));
   if (open) {
     panel.scrollTop = 0;
-    panel.querySelector('button').focus({preventScroll:true});
+    panel.querySelector('button')?.focus({preventScroll:true});
   } else if (panel.contains(document.activeElement)) {
     $('#teamToggle').focus({preventScroll:true});
   }

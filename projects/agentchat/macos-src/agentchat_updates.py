@@ -182,6 +182,7 @@ class UpdateController:
                 self.prepared = None
                 self.install_now_pending = False
                 self.stage = "error"
+                self.selection = {"status": "error", "version": "", "verified": False}
                 self.message = _friendly_update_error(exc)
             if self.installer:
                 self.installer.log(self.message)

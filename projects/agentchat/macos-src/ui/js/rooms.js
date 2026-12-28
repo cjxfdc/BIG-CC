@@ -88,7 +88,8 @@ async function send(routeStamp) {
   if(taskOptions.has(sentRoom))body.preferences=taskOptions.get(sentRoom);
   if(handoffVersion)body.handoffVersion=handoffVersion;
   if(!attCopy.length&&!curReplyId&&(!asVal||asVal==='human')&&window.wtDesktop) {
-    if(/[@＠]/.test(rawText))body.checkMentions=true;
+    const leadMem = typeof chatLead === 'function' ? chatLead(state.members || []) : null;
+    if(/[@＠]/.test(rawText) || (leadMem && leadMem.listenMode === 'unconfirmed'))body.checkMentions=true;
     if(typeof routeStamp==='string'&&routeStamp){body.routeStamp=routeStamp;body.checkMentions=true;}
     else if(canReuse&&prevPending.routeStamp){body.routeStamp=prevPending.routeStamp;body.checkMentions=true;}
   }
@@ -974,7 +975,7 @@ function applyTheme(id, customHex, fromServer) {
     const inkHex = _ensureContrast(isLight ? '#121519' : '#f4f6fa', surfaces, isLight, 7.0);
     const ink2Hex = _ensureContrast(isLight ? '#2d333b' : '#c6ceda', surfaces, isLight, 5.4);
     const ink3Hex = _ensureContrast(isLight ? '#48505c' : '#96a0b0', surfaces, isLight, 4.55);
-    const accentHex = _ensureContrast(isLight ? '#067c62' : '#19c39a', surfaces, isLight, 4.55);
+    const accentHex = _ensureContrast(isLight ? '#07a852' : '#07c160', surfaces, isLight, 4.55);
     const pRgb = _hexRgb(panelHex), p2Rgb = _hexRgb(panel2Hex);
     const t = {
       bg: bgHex, panel: panelHex, panel2: panel2Hex,

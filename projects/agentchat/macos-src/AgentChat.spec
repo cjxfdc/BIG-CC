@@ -12,14 +12,16 @@ hiddenimports = [
     'agentchat_artifacts', 'agentchat_auth', 'agentchat_board_index', 'agentchat_bridge', 'agentchat_collaboration',
     'agentchat_comparison', 'agentchat_compose', 'agentchat_config', 'agentchat_core', 'agentchat_db',
     'agentchat_delivery', 'agentchat_dispatch', 'agentchat_events', 'agentchat_files',
-    'agentchat_gate_migration', 'agentchat_integrations', 'agentchat_log', 'agentchat_matrix',
-    'agentchat_mobile', 'agentchat_mobile_ext', 'agentchat_mobile_http', 'agentchat_outputs', 'agentchat_refresh',
+    'agentchat_gate_migration', 'agentchat_integrations', 'agentchat_lead_patrol', 'agentchat_log', 'agentchat_matrix',
+    'agentchat_mobile', 'agentchat_mobile_ext', 'agentchat_mobile_http', 'agentchat_outputs', 'agentchat_recovery',
+    'agentchat_refresh',
     'agentchat_routes_agent', 'agentchat_routes_human', 'agentchat_runner', 'agentchat_state',
     'agentchat_store', 'agentchat_tasks', 'agentchat_tray', 'agentchat_ui', 'agentchat_update_install',
     'agentchat_update_trust', 'agentchat_updates', 'agentchat_verification', 'agentchat_voice',
     'agentchat_winjob', 'agentchat_winpush', 'agentchat_workbench',
     'qrcode', 'qrcode.image.svg',
-    'cryptography', 'cryptography.exceptions', 'cryptography.hazmat.primitives.asymmetric.ed25519',
+    'cryptography', 'cryptography.fernet', 'cryptography.exceptions',
+    'cryptography.hazmat.primitives.asymmetric.ed25519',
 ]
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
