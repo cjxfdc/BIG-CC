@@ -192,7 +192,35 @@ class Policy:
                 policy.allowed(newurl, asset=asset)
                 return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-        return build_opener(Redirect).open(Request(url, headers={"User-Agent": "AgentChat-Desktop-Update"}), timeout=8)
+        req = Request(url, headers={"User-Agent": "AgentChat-Desktop-Update"})
+        try:
+            return build_opener(Redirect).open(req, timeout=8)
+        except OSError as first_exc:
+            if self.environment != "production":
+                raise
+            import socket
+            from urllib.request import ProxyHandler, getproxies
+            tried = set()
+            sys_proxies = getproxies()
+            for p_url in (sys_proxies.get("https"), sys_proxies.get("http")):
+                if p_url and p_url not in tried:
+                    tried.add(p_url)
+                    try:
+                        return build_opener(ProxyHandler({"http": p_url, "https": p_url}), Redirect).open(req, timeout=10)
+                    except OSError:
+                        continue
+            for port in (7890, 7897, 10809, 10808, 20171):
+                p_url = f"http://127.0.0.1:{port}"
+                if p_url in tried:
+                    continue
+                tried.add(p_url)
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                        pass
+                    return build_opener(ProxyHandler({"http": p_url, "https": p_url}), Redirect).open(req, timeout=10)
+                except OSError:
+                    continue
+            raise first_exc
 
     def bytes(self, url, *, asset=False):
         with self.open(url, asset=asset) as response:

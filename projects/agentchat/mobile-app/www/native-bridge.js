@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.33.2";
+  const FALLBACK_APP_VERSION = "2.6.34.2";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;
@@ -310,7 +310,14 @@
       if (res.status === 404) {
         throw new Error("电脑端 AgentChat 尚未升级到支持手机在线更新的版本（需 v2.6.29.4+），请先替换电脑端新版");
       }
-      throw new Error(data.error || `检查更新失败（HTTP ${res.status}）`);
+      const rawErr = String(data.error || "");
+      if (/getaddrinfo failed|Errno 11001/i.test(rawErr)) {
+        throw new Error("电脑端当前无法解析 GitHub 域名（网络未连接或代理未开启），请检查电脑网络后点「重新检查」");
+      }
+      if (/timed out|10060/i.test(rawErr)) {
+        throw new Error("电脑端连接 GitHub 超时，请检查电脑网络或代理状态后点「重新检查」");
+      }
+      throw new Error(rawErr || `检查更新失败（HTTP ${res.status}）`);
     }
     return data;
   }

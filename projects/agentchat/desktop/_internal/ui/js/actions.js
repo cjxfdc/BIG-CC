@@ -81,6 +81,7 @@
     toggleMembersPop(event) { toggleMembersPop(event); },
     openGuardModal() { openGuardModal(); },
     toggleRoomPause() { toggleRoomPause(); },
+    toggleTeamPanel() { toggleTeamPanel(); },
     toggleDrawer() { toggleDrawer(); },
     openWorkboard() { openWorkboard(); },
     openArtifacts() { openArtifacts(); },
@@ -124,7 +125,13 @@
     setReply() { setReply(arg(this, 'click', 0)); },
     togglePin() { togglePin(arg(this, 'click', 0)); },
     msgToTask() { msgToTask(arg(this, 'click', 0)); },
-    copyMsg() { copyMsg(this, arg(this, 'click', 0)); },
+    toggleReading(event) { toggleReading(this, event); },
+    copyMsg() {
+      const mid = arg(this, 'click', 0);
+      const msg = state.messages?.find(item => item.id === mid);
+      if (msg) copyMsg(this, msg.text);
+      else toast('消息已变化，请刷新后再试');
+    },
     recallMsg() { recallMsg(arg(this, 'click', 0)); },
     copyPinnedSummary() { copyPinnedSummary(); },
     releaseBlockedDispatch() { releaseBlockedDispatch(arg(this, 'click', 0)); },
@@ -177,6 +184,7 @@
     viewBridgeLog() { viewBridgeLog(true); },
     copyBridgeLogModal() { copyBridgeLogModal(); },
     startAllBridges() { startAllBridges(); },
+    startWaitingBridges() { startAllBridges(true); },
     stopAllBridges() { stopAllBridges(); },
     refresh() { refresh(); toast('已刷新进程与 Token 状态'); },
 
@@ -217,6 +225,28 @@
     editWizardMember() { editWizardMember(arg(this, 'click', 0)); },
     removeWizardMember() { removeWizardMember(arg(this, 'click', 0)); },
     copyTextRaw() { copyTextRaw(wizRoles[arg(this, 'click', 0)].setupPrompt, '已复制引导词'); },
+    wizQuickFillTeam() { wizQuickFillTeam(); },
+    autoFillNewRoomDir() { autoFillNewRoomDir(); },
+    createRoomWithTeam() { createRoomWithTeam('standard'); },
+    setupFirstMember() {
+      if ((state.members||[]).some(m=>m.id===this.dataset.id)) openBridgeModal(this.dataset.id);
+    },
+    composeFirstJob() {
+      const first=(state.members||[]).find(m=>m.id===this.dataset.id);
+      if (!first) return;
+      const field=$('#input');
+      const prefix='@'+first.name+' ';
+      if (!field.value.startsWith(prefix)) {
+        field.value=prefix+field.value;
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      field.focus();
+      field.setSelectionRange(field.value.length,field.value.length);
+    },
+    openFirstCards() { window.wtDesktop?.kit.compose(); },
+    quickSetupTeamStandard() { quickSetupTeam('standard'); },
+    quickSetupTeamDuo() { quickSetupTeam('duo'); },
+    fixInvalidModelJobs() { fixInvalidModelJobs(); },
     createRoom() { createRoom(); },
     addDir() { addDir(); },
     removeDir() { removeDir(arg(this, 'click', 0)); },

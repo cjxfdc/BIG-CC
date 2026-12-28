@@ -193,15 +193,18 @@ class Collaboration(VerificationMixin, MatrixMixin):
                 SELECT j.room_id,r.name,j.job_id,COALESCE(NULLIF(m.display_name,''),a.name,j.agent_id),
                        j.trigger_seq,substr(msg.text,1,140),j.status,x.sub_state,d.question,d.id,
                        CASE WHEN x.correction_required=1 THEN x.error_code ELSE '' END
-                FROM dispatch_jobs j JOIN rooms r ON r.id=j.room_id
+                FROM (SELECT job_id FROM dispatch_jobs INDEXED BY board_watch34
+                         WHERE status IN ('active','sent_unknown')
+                      UNION SELECT job_id FROM task_decisions WHERE answer='') pending
+                CROSS JOIN dispatch_jobs j ON j.job_id=pending.job_id
+                JOIN rooms r ON r.id=j.room_id
                 LEFT JOIN agents a ON a.id=j.agent_id
                 LEFT JOIN room_members m ON m.agent_id=j.agent_id AND m.room_id=j.room_id
                 LEFT JOIN messages msg ON msg.msg_id=j.trigger_msg_id
                 LEFT JOIN dispatch_attempts x ON x.rowid=(SELECT rowid FROM dispatch_attempts
                     WHERE job_id=j.job_id ORDER BY created_at DESC,rowid DESC LIMIT 1)
                 LEFT JOIN task_decisions d ON d.job_id=j.job_id AND d.answer=''
-                WHERE j.status IN ('active','completed','sent_unknown') AND (j.status IN ('sent_unknown','active') OR j.job_id IN
-                       (SELECT job_id FROM task_decisions WHERE answer='')) AND
+                WHERE j.status IN ('active','completed','sent_unknown') AND
                       (j.status='sent_unknown' OR d.id IS NOT NULL OR
                     (j.status='active' AND x.sub_state='awaiting_human_body'))
                 ORDER BY j.updated_at,d.rowid""")
@@ -414,6 +417,7 @@ class Collaboration(VerificationMixin, MatrixMixin):
         waiting = self.conn.execute(
             "SELECT m.msg_id,m.seq FROM messages m WHERE m.room_id=? AND m.seq>=? "
             "AND m.author_type='human' AND m.human_origin='authored' AND m.simulated=0 "
+            "AND m.dispatch_suspended=0 "
             "AND (COALESCE(m.mentions,'[]') IN ('','[]') OR EXISTS ("
             "  SELECT 1 FROM dispatch_jobs j2 WHERE j2.trigger_msg_id=m.msg_id "
             "  AND j2.agent_id=? AND j2.collaboration_kind='discussion')) "
@@ -494,7 +498,7 @@ class Collaboration(VerificationMixin, MatrixMixin):
             "plan_request='',plan_error='' WHERE room_id=?", (rid,))
         self.store._insert_message_in_tx(
             rid, "system", "system", "系统",
-            "✅ 已解除讨论锁定，进入自由执行阶段：现在可直接 @各成员 派单协同，牵头角色也可自由 @同事 分配任务并产出成果。",
+            "✅ 已解除讨论锁定，进入自由执行阶段：未点名时由牵头人接单，也可直接 @成员 派单。牵头角色也可自由 @同事 分配任务并产出成果。",
             create_jobs=False)
         kickoff_msg = None
         if body.get("kickoff"):
@@ -601,7 +605,7 @@ class Collaboration(VerificationMixin, MatrixMixin):
             return (opener +
                     "回答或提出最关键的澄清问题，严禁提前创建/修改项目文件、不提前执行任务、不派发正式任务或宣布终稿。"
                     "讨论阶段允许 @其他成员 互相讨论、头脑风暴或对账（均保持只讨论不改文件）；一旦意见收敛、达成共识或需人类拍板，请直接汇总结论并停止互 @。"
-                    "若用户明确要求立即启动、派单或开始出成果，请先简明确认五项口径已齐备，并直接提醒用户点击聊天区上方协作条的「请牵头拟分工」或「结束讨论 · 直接开干」按钮以解除讨论锁定，切勿继续空转追问。\n"
+                    "若用户明确要求立即启动、派单或开始出成果，请先简明确认五项口径已齐备，并直接提醒用户点击右上角「协作」侧栏中的「请牵头拟分工」或「结束讨论 · 直接开干」按钮以解除讨论锁定，切勿继续空转追问。\n"
                     + ctx_text + f"\n\n{msg_heading}\n" + question)
 
         def _participant_prompt(member_info):

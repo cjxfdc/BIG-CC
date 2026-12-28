@@ -25,6 +25,17 @@ CREATE_SUSPENDED = 0x00000004 if sys.platform == "win32" else 0
 # 可选额外 CLI 目录（通过环境变量 AGENTCHAT_CLI_DIRS 配置，不硬编码个人本机路径）
 KNOWN_LOCAL_CLI_DIRS = []
 
+_ENV_PATH_CACHE = {"key": None, "at": 0.0, "path": ""}
+_EXE_RESOLVE_CACHE = {}
+
+
+def clear_cli_env_cache():
+    """清空本机 CLI PATH 与可执行文件定位缓存（手动刷新本机 Agent 时调用）。"""
+    _ENV_PATH_CACHE["key"] = None
+    _ENV_PATH_CACHE["at"] = 0.0
+    _ENV_PATH_CACHE["path"] = ""
+    _EXE_RESOLVE_CACHE.clear()
+
 
 class JobAttachError(RuntimeError):
     """子进程未能成功纳入 Job Object 时抛出。"""
@@ -58,13 +69,21 @@ def _read_windows_registry_path():
 
 
 def build_child_env(extra_env=None):
-    """构造注入受控 CLI 目录的子进程环境变量。"""
+    """构造注入受控 CLI 目录的子进程环境变量（带 15s PATH 轻量缓存，避免高频轮询重复扫注册表与磁盘）。"""
+    import time
     env = dict(os.environ)
     cur_path = env.get("PATH", "")
+    custom_dirs = env.get("AGENTCHAT_CLI_DIRS", "").strip()
+    cache_key = (cur_path, custom_dirs)
+    now = time.monotonic()
+    if _ENV_PATH_CACHE["key"] == cache_key and (now - _ENV_PATH_CACHE["at"]) < 15.0 and _ENV_PATH_CACHE["path"]:
+        env["PATH"] = _ENV_PATH_CACHE["path"]
+        if extra_env:
+            env.update(extra_env)
+        return env
     parts = [p for p in cur_path.split(os.pathsep) if p]
     low_set = {p.lower().rstrip("\\/") for p in parts}
     candidates = list(KNOWN_LOCAL_CLI_DIRS)
-    custom_dirs = env.get("AGENTCHAT_CLI_DIRS", "").strip()
     if custom_dirs:
         candidates.extend([p.strip() for p in custom_dirs.split(os.pathsep) if p.strip()])
     if sys.platform == "win32":
@@ -118,6 +137,9 @@ def build_child_env(extra_env=None):
             low_set.add(d.lower().rstrip("\\/"))
     if suffix:
         env["PATH"] = os.pathsep.join(parts + suffix)
+    _ENV_PATH_CACHE["key"] = cache_key
+    _ENV_PATH_CACHE["at"] = now
+    _ENV_PATH_CACHE["path"] = env.get("PATH", "")
     if extra_env:
         env.update(extra_env)
     return env
@@ -134,16 +156,28 @@ def wrap_cli_argv(exe_path, *args):
 
 
 def resolve_cli_executable(exe_name, env=None):
-    """在受控 PATH 与已知目录中解析 CLI 可执行文件绝对路径。"""
+    """在受控 PATH 与已知目录中解析 CLI 可执行文件绝对路径（默认环境带 15s 缓存）。"""
     if not exe_name:
         return ""
-    if os.path.isabs(exe_name) and os.path.isfile(exe_name):
-        return os.path.normpath(exe_name)
+    if os.path.isabs(exe_name):
+        return os.path.normpath(exe_name) if os.path.isfile(exe_name) else ""
+    import time
+    now = time.monotonic()
+    cache_key = None
+    if env is None:
+        cache_key = (os.environ.get("PATH", ""), os.environ.get("AGENTCHAT_CLI_DIRS", ""), exe_name)
+        hit = _EXE_RESOLVE_CACHE.get(cache_key)
+        if hit and (now - hit[0]) < 15.0:
+            if not hit[1] or os.path.isfile(hit[1]):
+                return hit[1]
     search_env = env or build_child_env()
     found = shutil.which(exe_name, path=search_env.get("PATH", ""))
-    if found and os.path.isfile(found):
-        return os.path.normpath(found)
-    return ""
+    res = os.path.normpath(found) if (found and os.path.isfile(found)) else ""
+    if cache_key is not None:
+        if len(_EXE_RESOLVE_CACHE) > 128:
+            _EXE_RESOLVE_CACHE.clear()
+        _EXE_RESOLVE_CACHE[cache_key] = (now, res)
+    return res
 
 
 CLI_MODEL_FLAGS = {

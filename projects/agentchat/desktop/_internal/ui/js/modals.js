@@ -430,7 +430,9 @@ async function startBridge() {
   try {
     await _saveMemberRunOptionsInline();
     const selBtn = $('#brPresets button.sel');
-    const presetObj = selBtn ? (state.bridgePresets || []).find((x) => x.name === selBtn.textContent) : null;
+    const presetObj = selBtn
+      ? (state.bridgePresets || []).find((x) => x.id === selBtn.dataset.presetId || x.name === selBtn.textContent)
+      : null;
     await api('/api/human/bridge/start', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -628,6 +630,7 @@ function resetWizardDraft() {
 }
 
 async function openWizard() {
+  $('#wizTeamEdit').checked = false;
   rememberModalFocus();
   if (!state.roomModes) await refresh();
   fillModeSelect('wMode', 'deliverable');
@@ -680,6 +683,7 @@ async function openWizard() {
 }
 
 async function openWizardForCurrent(step = 2) {
+  $('#wizTeamEdit').checked = false;
   const rm = roomOf();
   if (!rm) return openWizard();
   wizRoomId = rm.id;
@@ -881,28 +885,6 @@ if ($('#wRoleChips')) {
   });
 }
 
-function onWizClientChange() {
-  const cid = $('#wClientSel') ? $('#wClientSel').value : '';
-  const obj = (state.localAgents || []).find((x) => x.id === cid);
-  const msel = $('#wModelSel');
-  if (!msel) return;
-  const models = (obj && obj.models) || [];
-  msel.innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('') +
-    '<option value="">默认模型</option><option value="__custom__">自定义模型…</option>';
-  onWizModelChange();
-}
-
-function onWizModelChange() {
-  const wrap = $('#wCustomModelWrap');
-  if (!wrap) return;
-  wrap.style.display = ($('#wModelSel') && $('#wModelSel').value === '__custom__') ? 'block' : 'none';
-}
-
-function getWizModel() {
-  const v = $('#wModelSel') ? $('#wModelSel').value : '';
-  return v === '__custom__' ? ($('#wCustomModel') ? $('#wCustomModel').value.trim() : '') : v;
-}
-
 function wizGoto(step) {
   if (step > 1 && !wizRoomId) { toast('请先保存空间'); return; }
   if (step === 4 && !state.collaboration?.leadId) { toast('请先选定一名牵头'); return; }
@@ -935,8 +917,7 @@ async function wizStep1Next() {
         }),
       });
       wizRoomId = r.room.id;
-      currentRoom = wizRoomId;
-      await refresh();
+      await switchRoom(wizRoomId);
     } else {
       await api('/api/human/rooms/update', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1071,12 +1052,35 @@ async function wizAddRole(autoLaunch) {
   } catch (e) { toast('添加角色失败：' + e.message); }
 }
 
+async function wizQuickFillTeam() {
+  if (!wizRoomId) { toast('请先完成第 1 步保存空间'); return; }
+  try {
+    const target = wizRoomId;
+    const needDir = !($('#wDir') && $('#wDir').value.trim());
+    const qt = await api('/api/human/rooms/quick-team', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: target, preset: 'standard', allowEdit: $('#wizTeamEdit').checked, autoDir: needDir }),
+    });
+    if (target!==wizRoomId || !$('#wizardMask').classList.contains('show')) return;
+    if (qt.dir && $('#wDir') && !$('#wDir').value.trim()) {
+      $('#wDir').value = qt.dir;
+    }
+    await refresh();
+    syncWizardMembers();
+    renderWizRoles();
+    saveWizDraft();
+    toast(qt.message || "团队配置已更新");
+  } catch (e) {
+    toast('一键配齐失败：' + e.message);
+  }
+}
+
 function renderWizRoles() {
   const box = $('#wRoleList');
   if (!box) return;
   const modeTag = (m, pt) => m === 'headless_cli' ? '模式A·CLI托管'
     : m === 'window_push' ? '模式B·窗口提醒'
-    : `模式C·${pt || 55}s轮询`;
+    : m === "long_poll" ? `模式C·${pt || 55}s轮询` : "待接入";
   box.innerHTML = wizRoles.length ? wizRoles.map((r, i) =>
     `<div class="wiz-role-row">
       <b style="color:var(--accent)">${esc(r.name)}</b>
@@ -1183,15 +1187,17 @@ async function stopAllBridges() {
   } catch (e) { toast('操作失败：' + e.message); }
 }
 
-async function startAllBridges() {
+async function startAllBridges(waitingOnly = false) {
   if (!currentRoom) return;
   try {
     const r = await api('/api/human/bridge/start-all', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: currentRoom }),
+      body: JSON.stringify({ roomId: currentRoom, waitingOnly }),
     });
     const n = (r.started || []).length;
-    toast(n ? `已启动 ${n} 个挂机：${r.started.join('、')}` : '没有待启动的已配置 Agent（请先在成员配置中保存命令）');
+    const notes = (r.skipped || []).map(x => x.name + ' ' + x.reason);
+    const summary = n ? '已启动 ' + r.started.join('、') : (r.running || []).length ? '已配置的成员正在值守' : '没有启动新成员';
+    toast([summary, ...notes].join('。'));
     refresh();
   } catch (e) { toast('批量启动失败：' + e.message); }
 }
@@ -1234,6 +1240,7 @@ function togglePipePick(aid) {
   renderPipeOrder();
 }
 async function launchPipeline() {
+  if(window.wtDesktop?.bound.has(currentRoom)){toast('当前是接力草稿。请在聊天框发送，或先清空本机接力。');return;}
   const prompt = $('#pipePrompt').value.trim();
   if (!pipePicked.length) { toast('请至少选择 1 个 Agent'); return; }
   if (!prompt) { toast('请填写任务指令'); return; }
@@ -1405,7 +1412,12 @@ $('#input').addEventListener('keydown', (e) => {
 });
 $('#input').addEventListener('input', (e) => { autoGrow(e.target); updateAtPop(); });
 $('#input').addEventListener('blur', () => setTimeout(hideAtPop, 150));
-$('#taskInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTask(true); });
+$('#taskInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    addTask(e.ctrlKey || e.metaKey);
+  }
+});
 $('#as').addEventListener('change', () => {
   const v = $('#as').value;
   $('#identityHint').textContent = v === 'human'

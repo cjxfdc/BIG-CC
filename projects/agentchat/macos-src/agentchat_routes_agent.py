@@ -725,14 +725,16 @@ def post_messages(self, server, store, p, q, body):
         if store.collaboration.sealed_member(rid, ag["id"]):
             return self._send(409, {"error": "独立核对须通过原任务提交，交齐后公开"})
         mem = parse_mentions(text, store.members(rid))
-        msg = store.append_message(rid, "agent", ag["id"],
-                                   ag["name"], text,
-                                   body.get("replyTo"), mem,
-                                   hop=body.get("hop"),
-                                   thought=thought_payload,
-                                   client_request_id=body.get("clientRequestId"),
-                                   create_jobs=True)
-    server.notify_new_message(rid)
+        from agentchat_compose import ComposeError
+        try:
+            msg = store.append_message(rid, "agent", ag["id"], ag["name"], text,
+                                       body.get("replyTo"), mem, hop=body.get("hop"),
+                                       thought=thought_payload, client_request_id=body.get("clientRequestId"),
+                                       create_jobs=True)
+        except ComposeError as exc:
+            return self._send(exc.status, {"error":str(exc),"code":exc.code})
+    if not msg.get("_dedup"):
+        server.notify_new_message(rid)
     return self._send(200, {"message": msg, "finalDelivery": False})
 
 

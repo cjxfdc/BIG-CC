@@ -229,7 +229,7 @@ class BridgeRunner:
     # ---------- 对外 ----------
     def start(self, room_id, agent_id, cmd, preset="", trigger="mention",
               cooldown=0, hop_limit=0, max_reply=0, resume=False,
-              cli_allow_edit=None, cli_allow_exec=None):
+              cli_allow_edit=None, cli_allow_exec=None, *, only_idle=False):
         token = self.store.agent_token(agent_id, room_id)
         name = ""
         model = ""
@@ -243,7 +243,13 @@ class BridgeRunner:
         key = (room_id, agent_id)
         old_rec = None
         with self.lock:
-            if key in self.procs:
+            if only_idle:
+                # Auto-wake must never terminate a live worker or change the
+                # listening mode on a concurrent manual start or switch.
+                running = self.procs.get(key)
+                if key in self.stopping or (running and running["p"].poll() is None):
+                    return {"unchanged": True}
+            elif key in self.procs:
                 old_rec = self._detach_for_stop_locked(key)
         if old_rec is not None:
             self._finish_stop(key, old_rec)
@@ -252,6 +258,10 @@ class BridgeRunner:
         allow_exec = False
         if hasattr(self.store, "dispatch"):
             mc = self.store.dispatch.member_config(room_id, agent_id) or {}
+            if only_idle:
+                if mc.get("listenMode") != "headless_cli" or mc.get("drainingToMode"):
+                    return {"unchanged": True}
+                trigger = mc["triggerPolicy"]
             if (mc.get("listenMode") != "headless_cli" or mc.get("triggerPolicy") != trigger
                     or cli_allow_edit is not None or cli_allow_exec is not None):
                 code, result = self.store.dispatch.configure_member_listen(

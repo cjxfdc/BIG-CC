@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const VERSION_CODE = 2063302;
-const VERSION_NAME = "2.6.33.2";
+const VERSION_NAME = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+if (!/^[1-9]\d{0,2}(?:\.(?:0|[1-9]\d?)){3}$/.test(VERSION_NAME)) {
+  throw new Error("Use four numeric version components. The last three must each be 0-99.");
+}
+const VERSION_CODE = VERSION_NAME.split(".").reduce((n, part)=>100*n+Number(part),0);
 const preview = process.argv.includes("--preview");
 if (preview && (process.env.ANDROID_KEYSTORE_BASE64 || "").trim()) {
   throw new Error("Use an isolated preview project without a persistent keystore.");

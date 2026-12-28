@@ -1,5 +1,5 @@
 """桌面工作总览：派单事实按一次 SQLite 读取投影。"""
-import hashlib
+import agentchat_board_index as board_index
 import json
 import time
 
@@ -36,10 +36,11 @@ def _group(row, as_of):
     return "ongoing", "排队"
 
 
-def read_jobs(server, room="", agent="", archived=False, cursor=None, limit=50, detail="", matrix=False):
+def read_jobs(server, room="", agent="", archived=False, cursor=None, limit=50, detail="", matrix=False,
+              *, permitted=None, roster=True, matrix_keys=None, snapshot_at=None):
     store = server.store
     options = [room, agent, archived, detail]
-    as_of = int(time.time() * 1000)
+    as_of = int(time.time() * 1000) if snapshot_at is None else snapshot_at
     offset, expected = 0, ""
     if cursor:
         try:
@@ -69,14 +70,20 @@ def read_jobs(server, room="", agent="", archived=False, cursor=None, limit=50, 
         "ELSE COALESCE(x.invalidation_reason,'') END,"
         "COALESCE(r.paused,0),COALESCE(r.status,''),COALESCE(r.final_delivery_seq,0),"
         "COALESCE(g.paused,0),COALESCE(x.correction_required,0) "
-        "FROM dispatch_jobs j JOIN rooms r ON r.id=j.room_id "
-        "LEFT JOIN agents a ON a.id=j.agent_id "
+        + (",COALESCE(substr(src.text,1,125),'来源已撤回') " if matrix else "")
+        + "FROM dispatch_jobs j JOIN rooms r ON r.id=j.room_id "
+        + ("LEFT JOIN messages src ON src.msg_id=j.trigger_msg_id AND src.room_id=j.room_id " if matrix else "")
+        + "LEFT JOIN agents a ON a.id=j.agent_id "
         "LEFT JOIN room_members m ON m.room_id=j.room_id AND m.agent_id=j.agent_id "
         "LEFT JOIN agent_guards g ON g.room_id=j.room_id AND g.agent_id=j.agent_id "
         "LEFT JOIN dispatch_attempts x ON x.rowid=(SELECT z.rowid FROM dispatch_attempts z "
         "WHERE z.job_id=j.job_id ORDER BY z.created_at DESC,z.rowid DESC LIMIT 1) "
         + ("WHERE 1=1" if detail else "WHERE j.collaboration_kind NOT IN ('discussion','plan')")
     )
+    if matrix:
+        # Only read titles for the displayed jobs, in the same snapshot as the
+        # execution state. No extra pass through job IDs or archived messages.
+        columns.append("matrixTitle")
     args = []
     for field, value in (("j.room_id", room), ("j.agent_id", agent), ("j.job_id", detail)):
         if value:
@@ -84,21 +91,12 @@ def read_jobs(server, room="", agent="", archived=False, cursor=None, limit=50, 
             args.append(value)
     if not archived and not detail:
         sql += " AND COALESCE(r.archived,0)=0"
-    with store.lock:
-        globally_paused = store.global_paused()
-        rows = store.conn.execute(sql, args).fetchall()
-        members = store.conn.execute(
-            "SELECT m.room_id,a.id,a.name FROM room_members m JOIN agents a ON a.id=m.agent_id "
-            "ORDER BY a.name,a.id").fetchall() if not detail else []
-
-    # 版本基于排序和分类的事实，租约按首页时间判断。普通心跳和步骤文本不使游标过期。
-    counts = {"attention": 0, "ongoing": 0, "recent": 0, "executing": 0}
-    output = []
     quiet_after = {}
-    for values in rows:
+    def classify(values):
         row = dict(zip(columns, values))
         row["correctionRequired"] = bool(row["correctionRequired"] and row["status"] in ("active", "sent_unknown"))
-        paused = globally_paused or row.pop("roomPaused") or row.pop("memberPaused")
+        room_paused, member_paused = row.pop("roomPaused"), row.pop("memberPaused")
+        paused = globally_paused or room_paused or member_paused
         ended = row.pop("roomStatus") == "ended"
         terminal = row.pop("terminal")
         row["blocked"] = "已暂停" if paused else "本轮已结束" if ended else "终稿已锁定" if terminal else ""
@@ -120,30 +118,48 @@ def read_jobs(server, room="", agent="", archived=False, cursor=None, limit=50, 
             quiet_after[row["jobId"]] = (last_step or row["executionAt"] or row["startedAt"]) + C_QUIET_MS
         group, label = _group(row, as_of)
         row.update(group=group, label=label)
-        counts[group] += 1
-        counts["executing"] += int(label in ("执行中", "CLI 已启动"))
-        output.append(row)
+        return row
+
+    # Keep all reads for one page in the same snapshot, including the cursor.
+    with board_index.snapshot(store) as (c, owner):
+        globally_paused = store.global_paused()
+        if matrix or detail:
+            if matrix and matrix_keys is not None:
+                sql = sql.replace("FROM dispatch_jobs j JOIN rooms",
+                    "FROM json_each(?) page CROSS JOIN dispatch_jobs j ON j.job_id=page.value JOIN rooms")
+                args.insert(0,json.dumps(matrix_keys))
+            rows = c.execute(sql, args).fetchall()
+            total = len(rows)
+            counts = None
+            revision = ""
+        else:
+            page = board_index.window(store, c, owner, sql, args, _group, globally_paused,
+                                      room, agent, archived, permitted, offset, limit, expected)
+            if page is None:
+                return 409, {"error": "workboard_snapshot_stale"}
+            rows, counts, total, revision = page
+        members = c.execute(
+            "SELECT m.room_id,a.id,a.name FROM room_members m JOIN agents a ON a.id=m.agent_id "
+            "ORDER BY a.name,a.id").fetchall() if roster and not detail and not matrix else []
+
+    items = [classify(row) for row in rows]
     order = {"attention": 0, "ongoing": 1, "recent": 2}
-    output.sort(key=lambda row: (order[row["group"]], -row["updatedAt"], row["jobId"]))
-    revision = hashlib.blake2s(json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-    if expected and expected != revision:
-        return 409, {"error": "workboard_snapshot_stale"}
-    items = output[offset:offset + limit]
-    progress = {}
-    for rid in {row["roomId"] for row in items}:
-        for step in server.room_live_progress(rid):
-            progress[(rid, step["agentId"], step["jobId"], step["attemptId"])] = step
+    items.sort(key=lambda row: (order[row["group"]], -row["updatedAt"], row["jobId"]))
+    if matrix:
+        return 200, {"items": items, "asOf": as_of}
+    if counts is None:
+        counts = {"attention": 0, "ongoing": 0, "recent": 0, "executing": 0}
+        for row in items:
+            counts[row["group"]] += 1
+            counts["executing"] += int(row["label"] in ("执行中", "CLI 已启动"))
+        items = items[offset:offset+limit]
+    if not matrix:
+        _apply_progress(server,items)
     for row in items:
         no_new_step_at = quiet_after.get(row["jobId"], 0)
         if no_new_step_at:
             row["noNewStepAt"] = no_new_step_at
             row["noNewSteps"] = as_of >= no_new_step_at
-        key = (row["roomId"], row["agentId"], row["jobId"], row["attemptId"])
-        step = progress.get(key) if row["status"] == "active" and row["attemptStatus"] == "started" else None
-        if step and not row["correctionRequired"]:
-            row.update(step=step["step"], progressAt=step["updatedAt"])
-            if row["label"] == "CLI 已启动" and not step["step"].startswith("CLI 已启动"):
-                row["label"] = "执行中"
         if detail:
             with store.lock:
                 from agentchat_delivery import explain
@@ -174,23 +190,58 @@ def read_jobs(server, room="", agent="", archived=False, cursor=None, limit=50, 
     if detail and not items:
         return 404, {"error": "job_not_found"}
     end = offset + len(items)
-    next_cursor = json.dumps([options, as_of, end, revision], ensure_ascii=False) if end < len(output) else ""
+    next_cursor = json.dumps([options, as_of, end, revision], ensure_ascii=False) if revision and end < total else ""
     roster = [{"roomId": rid, "id": aid, "name": name} for rid, aid, name in members]
     return 200, {"items": items, "counts": counts, "cursor": next_cursor, "asOf": as_of, "roster": roster}
 
 
-def matrix_snapshot(server):
-    """Reuse job labels and live steps, then include work with no dispatch job yet."""
+def _apply_progress(server, items):
+    # Never call a live runner while holding the SQLite snapshot.
+    progress = {}
+    current = [row for row in items if row["status"]=="active" and row["attemptStatus"]=="started"
+               and not row["correctionRequired"]]
+    for rid in {row["roomId"] for row in current}:
+        for step in server.room_live_progress(rid):
+            progress[(rid, step["agentId"], step["jobId"], step["attemptId"])] = step
+    for row in current:
+        step = progress.get((row["roomId"], row["agentId"], row["jobId"], row["attemptId"]))
+        if step:
+            row.update(step=step["step"], progressAt=step["updatedAt"])
+            if row["label"] == "CLI 已启动" and not step["step"].startswith("CLI 已启动"):
+                row["label"] = "执行中"
+
+
+MATRIX_TAGS = ("mine", "error", "quiet", "running", "waiting", "done")
+
+
+def _matrix_tags(job, in_inbox, stage, at):
+    if stage in ("paused", "stopped"):
+        return ["error"] + (["mine"] if stage=="paused" else [])
+    status = job["status"]
+    tags = []
+    if in_inbox or job["group"]=="attention":
+        tags.append("mine")
+    if status in ("failed", "cancelled", "sent_unknown") or job["correctionRequired"] or job["subState"]=="copy_failed":
+        tags.append("error")
+    if status=="completed" and not tags:
+        tags.append("done")
+    if status in ("pending","active") and "mine" not in tags:
+        if job["blocked"]:
+            tags.append("error")
+        else:
+            tags.append("running")
+            if at-job["lastStep"]>=C_QUIET_MS:
+                tags.append("quiet")
+    return tags
+
+
+def matrix_snapshot(server, room="", tag="all", offset=0, size=0):
+    """Full response for old clients, or a ranked window with exact filter counts."""
     store = server.store
-    _, board = read_jobs(server, limit=2**31, matrix=True)
-    with store.lock:
-        c = store.conn
+    with board_index.snapshot(store) as (c, owner):
         todo = {}
         for item in store.collaboration.inbox():
             todo.setdefault(item["jobId"], []).append(item["action"] + " " + item.get("question", ""))
-        titles = {j: title for j, title in c.execute(
-            "SELECT j.job_id,substr(m.text,1,125) FROM dispatch_jobs j "
-            "JOIN messages m ON m.msg_id=j.trigger_msg_id AND m.room_id=j.room_id")}
         stages = {job: (stage, n, state, reason, item) for job, stage, n, state, reason, item in c.execute("""
             SELECT j.job_id,k.collaboration_kind,json_extract(r.data,'$.round'),
                 CASE WHEN json_extract(r.data,'$.current')=j.job_id THEN r.state ELSE '' END,
@@ -200,15 +251,6 @@ def matrix_snapshot(server):
             SELECT a.room_id,a.agent_id,a.item_id,a.deliverable,a.dependencies,a.batch_id
             FROM collaboration_assignments a JOIN rooms r ON r.id=a.room_id
             WHERE a.job_id='' AND coalesce(r.archived,0)=0""").fetchall()
-        refs = {(b, i): (j, status, stage, current, questions) for b, i, j, status, stage, current, questions
-                in c.execute("""
-            SELECT a.batch_id,a.item_id,a.job_id,j.status,r.state,json_extract(r.data,'$.current'),
-              (SELECT json_group_array(target) FROM task_decisions WHERE job_id=a.job_id AND answer='')
-            FROM collaboration_assignments a LEFT JOIN dispatch_jobs j ON j.job_id=a.job_id
-            LEFT JOIN review_runs r ON r.root=a.job_id""")}
-        holds = {batch: (root,job,state,reason) for batch,root,job,state,reason in c.execute("""
-            SELECT batch_id,json_extract(data,'$.root'),json_extract(data,'$.jobId'),json_extract(data,'$.state'),
-                   json_extract(data,'$.reason') FROM evidence_rounds WHERE json_extract(data,'$.state') IN ('review','paused')""")}
         serial = c.execute("""
             SELECT p.room_id,s.agent_id,s.step_order,p.total_steps,substr(p.prompt,1,90),
               (SELECT t.job_id FROM pipeline_steps t WHERE t.pipeline_id=p.pipeline_id AND t.job_id!=''
@@ -220,35 +262,49 @@ def matrix_snapshot(server):
                   for r, a, name, member, mode in c.execute("""
             SELECT r.id,a.id,r.name,coalesce(nullif(m.display_name,''),a.name),m.listen_mode
             FROM room_members m JOIN agents a ON a.id=m.agent_id JOIN rooms r ON r.id=m.room_id
-            WHERE coalesce(r.archived,0)=0""")}
+            WHERE coalesce(r.archived,0)=0""") if not room or r==room} if waiting or serial else {}
+        at = int(time.time()*1000)
+        selected = None
+        if size:
+            waiting = [a for a in waiting if (a[0],a[1]) in roster]
+            serial = [a for a in serial if (a[0],a[1]) in roster]
+            selected, span, counts = board_index.matrix_page(
+                store,c,owner,room,todo,stages,len(waiting)+len(serial),tag,offset,size,
+                at,C_QUIET_MS,_group,_matrix_tags,MATRIX_TAGS)
+            serial = serial[max(0,span.start-len(waiting)):max(0,span.stop-len(waiting))]
+            waiting = waiting[span]
+        _, board = read_jobs(server, room=room, limit=2**31, matrix=True, matrix_keys=selected, snapshot_at=at)
+        refs, holds = {}, {}
+        if waiting:
+            batches = json.dumps(sorted({a[5] for a in waiting}))
+            refs = {(b, i): (j, status, stage, current, questions)
+                    for b, i, j, status, stage, current, questions in c.execute("""
+                SELECT a.batch_id,a.item_id,a.job_id,j.status,r.state,json_extract(r.data,'$.current'),
+                  (SELECT json_group_array(target) FROM task_decisions WHERE job_id=a.job_id AND answer='')
+                FROM collaboration_assignments a LEFT JOIN dispatch_jobs j ON j.job_id=a.job_id
+                LEFT JOIN review_runs r ON r.root=a.job_id
+                WHERE a.batch_id IN (SELECT value FROM json_each(?))""", (batches,))}
+            holds = {batch:(root,job,state,reason) for batch,root,job,state,reason in c.execute("""
+                SELECT batch_id,json_extract(data,'$.root'),json_extract(data,'$.jobId'),json_extract(data,'$.state'),
+                       json_extract(data,'$.reason') FROM evidence_rounds
+                WHERE batch_id IN (SELECT value FROM json_each(?))
+                  AND json_extract(data,'$.state') IN ('review','paused')""",(batches,))}
+    _apply_progress(server, board["items"])
     rows = []
     for job in board["items"]:
         jid = job["jobId"]
-        tags = []
-        status = job["status"]
+        stage = stages[jid][2] if jid in stages else None
+        tags = _matrix_tags(job,jid in todo,stage,board["asOf"])
         reason = job["reason"] or ""
-        if jid in todo or job["group"] == "attention":
-            tags.append("mine")
+        if jid in todo or job["group"]=="attention":
             reason = " · ".join(todo.get(jid, [])) or reason
-        if status in ("failed", "cancelled", "sent_unknown") or job["correctionRequired"] or job["subState"] == "copy_failed":
-            tags.append("error")
-        if status == "completed" and not tags:
-            tags.append("done")
-        if status in ("pending", "active") and "mine" not in tags:
-            if job["blocked"]:
-                tags.append("error")
-                reason = job["blocked"]
-            else:
-                tags.append("running")
-                if board["asOf"] - job["lastStep"] >= C_QUIET_MS:
-                    tags.append("quiet")
-        title = titles.get(jid, "来源已撤回")
+        elif job["status"] in ("pending","active") and job["blocked"]:
+            reason = job["blocked"]
+        title = job["matrixTitle"]
         if jid in stages:
             kind, n, stage, why, item = stages[jid]
             kind = {"assignment": "执行", "revision": "整改", "review": "审计"}.get(kind, kind or "执行")
             title = f"{item} · {kind} · 流程已整改 {n} 轮"
-            if stage == "paused" or stage == "stopped":
-                tags = ["error"] + (["mine"] if stage == "paused" else [])
             if stage:
                 reason = why or reason
         info = {k: job[k] for k in ("roomId", "agentId", "roomName", "agentName", "mode", "label", "jobId", "updatedAt")}
@@ -282,4 +338,9 @@ def matrix_snapshot(server):
         add_wait(rid, aid, item + " " + name, " · ".join(reasons) or "请检查成员配置或前置原文", decision_target or target)
     for rid, aid, step, total, prompt, prev in serial:
         add_wait(rid, aid, f"串行 {step}/{total} · {prompt}", "上一棒尚未放行", prev)
-    return {"items": rows, "asOf": board["asOf"]}
+    if not size:
+        return {"items": rows, "asOf": board["asOf"]}
+    items=rows
+    items.sort(key=lambda i:next((k for k,t in enumerate(MATRIX_TAGS) if t in i["tags"]),-1))
+    return dict(items=items,asOf=board["asOf"],counts=counts,offset=offset,room=room,
+                tag=tag,more=offset+len(items)<counts[tag],pageSize=size)

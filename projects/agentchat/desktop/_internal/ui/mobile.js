@@ -209,10 +209,13 @@
       const uploads = Array.isArray(r.pendingUploads) ? r.pendingUploads.map((u) => ({ ...u })) : [];
       const payload = JSON.stringify({
         draft: r.draft || "",
+        handoffVersion: r.handoffVersion || "",
         draftRev: Number(r.draftRev || 0),
         prefs: normalizePrefs(r.prefs),
         replyTo: r.replyTo || null,
         pendingOp: persistedOp,
+        taskDraft: r.taskDraft || "",
+        pendingTask: r.pendingTask || null,
         pendingUploads: uploads,
         pendingUpload: uploads.length ? { ...uploads[uploads.length - 1] } : null,
         savedAt: Date.now(),
@@ -279,6 +282,59 @@
     } catch (_) {}
   }
 
+  function scrubSharedText(r) {
+    if (!r) return false;
+    let changed = false;
+    if (r.handoffVersion) {
+      r.handoffVersion = "";
+      r.draft = "";
+      r.draftRev = (r.draftRev || 0) + 1;
+      changed = true;
+    }
+    const pending = r.pendingOp;
+    if (pending?.body?.handoffVersion) {
+      // An uncertain operation still needs a receipt, even when its text is
+      // no longer accessible. Never retry a redacted request.
+      pending.body = {operationId:pending.body.operationId, round:pending.body.round, redacted:true};
+      pending.submittedText = "";
+      changed = true;
+    }
+    return changed;
+  }
+
+  function applyRoomGrants(spaces, allowed, force) {
+    const writable = new Set(spaces.filter(s => s.capabilities?.includes("write")).map(s => s.id));
+    const stamp = JSON.stringify([st.device.id, [...allowed], [...writable]]);
+    if (force || st.backupGrants !== stamp) {
+      const prefix = storageKey("");
+      try {
+        for (let i=localStorage.length-1; i>=0; i--) {
+          const key = localStorage.key(i);
+          if (!key?.startsWith(prefix)) continue;
+          const rid = key.slice(prefix.length);
+          if (!allowed.has(rid)) localStorage.removeItem(key);
+          else if (!writable.has(rid)) {
+            const bk = loadRoomBackup(rid);
+            if (scrubSharedText(bk)) {
+              try {localStorage.setItem(key,JSON.stringify(bk));} catch (_) {localStorage.removeItem(key);}
+            }
+          }
+        }
+        st.backupGrants = stamp;
+      } catch (_) {}
+    }
+    for (const [rid,r] of st.rooms) {
+      if (!allowed.has(rid) || writable.has(rid)) continue;
+      const hadShared = !!r.handoffVersion;
+      if (scrubSharedText(r)) {
+        if (hadShared && rid === st.selectedRoom) $("#entry").value="";
+        saveRoomBackup(rid);
+      }
+    }
+    if (st.sheetRoomId && $("#sheet-body [data-task-target]") && !getRoomCaps(st.sheetRoomId).has("dispatch"))
+      closeSheet(true);
+  }
+
   function clearAllBackups() {
     try {
       for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -342,8 +398,8 @@
 
   function getRoomCaps(rid) {
     const rCaps = st.rooms.get(rid)?.info?.capabilities;
-    if (Array.isArray(rCaps)) return new Set(rCaps);
     const spCaps = st.spaces.find((s) => s.id === rid)?.capabilities;
+    if (Array.isArray(rCaps)) return new Set(rCaps.filter(cap => spCaps?.includes(cap)));
     if (Array.isArray(spCaps)) return new Set(spCaps);
     return new Set();
   }
@@ -545,6 +601,7 @@
 
   // 跟随让位判定：凡用户正在输入、选文件、上传、看稿、查回执或看旧消息，绝不强行切走！
   function isUserBusyForFollow() {
+    if (mobileKit?.isOpen()) return true;
     if (st.entryComposing || st.roomLoading) return true;
     if (hasActivePickLock() || st.activeUploadCount > 0) return true;
     if ($("#sheet")?.open) return true;
@@ -581,6 +638,7 @@
 
   // 撤权瞬间立刻清空一切相关状态、缓存、弹窗、预览、对象 URL 与待传文件锁
   function purgeSpaceData(rid, reason = "") {
+    mobileKit?.close();
     st.authEpoch += 1;
     st.previewReqGen += 1;
     abortSheetRequest();
@@ -619,7 +677,13 @@
       setNav("spaces", false);
       if (reason) showNotice(reason);
     }
-    if (st.todoRoomId === rid) st.todoRoomId = "";
+    if (st.todoRoomId === rid) {
+      st.todoRoomId = "";
+      $("#task-new-text").value = "";
+      $("#task-new-text").dataset.rid = "";
+      $("#tasks-list").replaceChildren();
+      $("#task-add-row").hidden = true;
+    }
     if (st.desktopFocus?.roomId === rid) st.desktopFocus = null;
     if (st.deferredFocus?.roomId === rid) hideFollowHint();
     renderArtifactsTab();
@@ -793,6 +857,7 @@
         evType = String(d.type || "");
         evRid = String(d.roomId || "");
         if (evType === "rights_changed") {
+          mobileKit?.close();
           st.authEpoch += 1;
           clearRoomOutputs();
           renderArtifactsTab();
@@ -908,6 +973,7 @@
   }
 
   function signedOut(msg, wipeStorage = false) {
+    mobileKit?.close();
     st.sessionEpoch += 1;
     st.authEpoch += 1;
     st.previewReqGen += 1;
@@ -927,6 +993,10 @@
     st.todoRoomId = "";
     st.inFlightSubmitOps.clear();
     st.rooms.clear();
+    st.backupGrants = "";
+    $("#task-new-text").value = "";
+    $("#task-new-text").dataset.rid = "";
+    $("#todo-room-select").replaceChildren();
     st.artCache.clear();
     clearRoomOutputs();
     st.artRoomSeq.clear();
@@ -1225,10 +1295,22 @@
   }
 
   function renderTodoRoomTasks(rid) {
-    const r = rid ? st.rooms.get(rid) : null;
+    const r = rid && hasSpace(rid) ? ensureRoomState(rid) : null;
     const caps = getRoomCaps(rid);
-    if ($("#task-add-row")) $("#task-add-row").hidden = !(rid && caps.has("write"));
-    if ($("#task-dispatch-btn")) $("#task-dispatch-btn").hidden = !(rid && caps.has("dispatch"));
+    const field = $("#task-new-text"), pending = r?.pendingTask;
+    const editable = !!r && caps.has("write");
+    $("#task-add-row").hidden = !editable;
+    if (field.dataset.rid !== (editable ? rid : "")) {
+      field.dataset.rid = editable ? rid : "";
+      field.value = editable ? r.taskDraft : "";
+    }
+    field.readOnly = !!pending;
+    $("#task-add-btn").disabled = !!r?.taskBusy;
+    $("#task-add-btn").textContent = pending ? "核实取消" : "记待办";
+    const send = $("#task-dispatch-btn");
+    send.hidden = !(pending ? !pending.dispatch || caps.has("dispatch") : caps.has("dispatch"));
+    send.disabled = !!r?.taskBusy || !r?.info;
+    send.textContent = r?.taskBusy ? "核实中…" : pending ? "原单重试" : "派给…";
     const ul = $("#tasks-list");
     if (!ul) return;
     if (!rid) {
@@ -1239,6 +1321,9 @@
       ul.innerHTML = '<li class="wx-empty">正在读取该空间动态任务…</li>';
       fetchRoomTasksOnly(rid);
       return;
+    }
+    if (pending && !r.taskBusy && r.checkedTask !== pending.operationId && editable) {
+      queueMicrotask(() => settleTask(rid, r, "check"));
     }
     const tasks = r.info.tasks || [];
     ul.innerHTML = tasks.length ? tasks.map((t) =>
@@ -1254,19 +1339,23 @@
   async function fetchRoomTasksOnly(rid) {
     if (!rid || !st.device) return;
     const myEpoch = st.authEpoch;
+    const target = ensureRoomState(rid);
+    const seq = target.tasksFetch = (target.tasksFetch || 0) + 1;
     try {
       const info = await api(`/spaces/${rid}/sync?after=0&catalog=defer`, undefined, { roomId: rid });
       if (st.authEpoch !== myEpoch || !hasSpace(rid)) return;
-      const r = ensureRoomState(rid);
+      const r = st.rooms.get(rid);
+      if (r !== target || seq !== r.tasksFetch) return;
       // A background to-do response must not replace the foreground message cursor or catalog.
       if (r.info) {
         r.info.tasks = info.tasks;
+        r.info.members = info.members;
       } else {
         r.info = info;
       }
       if (st.todoRoomId === rid) renderTodoRoomTasks(rid);
     } catch (err) {
-      if (err.name !== "AbortError" && st.todoRoomId === rid && $("#tasks-list")) {
+      if (st.authEpoch === myEpoch && target.tasksFetch === seq && err.name !== "AbortError" && st.todoRoomId === rid && $("#tasks-list")) {
         $("#tasks-list").innerHTML = `<li class="wx-empty">加载失败：${esc(err.message)}</li>`;
       }
     }
@@ -1974,7 +2063,7 @@
     }
     const op = r.pendingOp;
     const room = r.info?.room;
-    const caps = new Set(r.info?.capabilities || []);
+    const caps = getRoomCaps(rid);
     const stillInFlight = isOpInFlight(rid, op.body?.operationId);
     const confirmedMissing = Boolean(!stillInFlight && op.checkedMissing && op.checkedInSession && !op.busy && op.phase === "missing");
     const phase = op.busy
@@ -2012,7 +2101,10 @@
       dropBtn.hidden = false;
       dropBtn.disabled = true;
     } else if (phase === "missing") {
-      if (staleRound || noCap) {
+      if (op.body?.redacted) {
+        $("#pending-op-msg").textContent = "共享稿已因权限变化清除，原单未送达，可放弃旧单后重新编辑。";
+        retBtn.hidden = retBtn.disabled = true;
+      } else if (staleRound || noCap) {
         $("#pending-op-msg").textContent = staleRound
           ? "已核实电脑未收到上次提交，但空间已进入新一轮，禁止按旧单号重试，可放弃旧单后重新发送。"
           : "已核实电脑未收到上次提交，且当前设备已失去发言权限。";
@@ -2071,7 +2163,7 @@
     if (!r || !r.info) return;
     const info = r.info;
     const room = info.room;
-    const caps = new Set(info.capabilities || []);
+    const caps = getRoomCaps(rid);
     $("#empty-stage").hidden = true;
     $("#room-stage").hidden = false;
 
@@ -2194,7 +2286,12 @@
     r.lastMsgSeq = Math.max(prevMaxSeq, newMaxSeq);
 
     setIfDiff($("#btn-older"), "hidden", !r.older);
+    const starter = (!r.messages.length || (r.messages[0].seq===1 && r.messages.every(m=>m.authorType==="system")))
+      && !r.older && !room.paused && !room.globalPaused && !room.locked && room.status!=="ended"
+      && caps.has("write") && caps.has("dispatch")
+      ? (mems.find(m=>m.isLead) || mems.find(m=>m.mode!=="unconfirmed")) : null;
     const msgSig = [
+      starter ? JSON.stringify([starter.id,starter.name,starter.mode,starter.isLead]) : "",
       rid, room.locked ? 1 : 0, caps.has("write") ? 1 : 0, caps.has("dispatch") ? 1 : 0, caps.has("decide") ? 1 : 0, caps.has("control") ? 1 : 0, caps.has("download") ? 1 : 0,
       r.epoch, r.history, r.messages.length, r._fileIndex.generation,
       r.messages.map((m) => `${m.id}:${m.seq}:${m.pinned ? 1 : 0}:${m.hasThought ? 1 : 0}:${m.text?.length || 0}:${m.routing ? JSON.stringify(m.routing) : ""}`).join("|"),
@@ -2288,7 +2385,7 @@
         let rtActionHtml = "";
         if (rt) {
           if ((rt.dispatched || []).length) {
-            rtSimple = `<div class="routing-note-inline">已派给 ${rt.dispatched.map((x) => esc(x.name)).join("、")}</div>`;
+            rtSimple = `<div class="routing-note-inline">派单记录 ${rt.dispatched.map((x) => esc(AgentChatWorkspace.receipt(x))).join("、")}</div>`;
           }
           const lines = [];
           // 拦截（如达到讨论/接力跳数上限）支持直接放行，绝不藏进长按！
@@ -2336,7 +2433,13 @@
             `</div>` +
             `${delivHtml}${rtSimple}${rtActionHtml}` +
           `</div></li>`;
-      }).join("") : '<li class="wx-empty">此空间暂无消息。</li>';
+      }).join("") : (starter ? "" : '<li class="wx-empty">此空间暂无消息。</li>');
+      if (starter) {
+        const hint = starter.mode==="unconfirmed" ? "请先在电脑端为成员选择接入方式" :
+          `<button type="button" class="sm-btn primary" data-first-job="${esc(starter.id)}" data-space-id="${esc(rid)}">点名${starter.isLead?"牵头人 ":""}${esc(starter.name)}</button>
+             <p>填好目标和交付要求，再点发送。</p>`;
+        $("#messages-list").insertAdjacentHTML("beforeend",'<li class="wx-empty wx-start-job">'+hint+'</li>');
+      }
 
       if (page === "before") {
         chatPane.scrollTop = oldTop + chatPane.scrollHeight - oldH;
@@ -2376,6 +2479,7 @@
     // 输入区（先判待核回执 -> 再判发送权限 -> 保留有字时加附件和调模型；IME 组合态绝不扰动输入属性）
     const blocked = st.roomLoading || room.paused || room.globalPaused || room.locked || room.status === "ended";
     const wantComposerHidden = !caps.has("write");
+    updateMobileKit();
     const wantReadOnly = st.roomLoading || Boolean(r.pendingOp?.busy);
     if (!st.entryComposing || wantComposerHidden || wantReadOnly) {
       setIfDiff($("#composer"), "hidden", wantComposerHidden);
@@ -2468,10 +2572,13 @@
       st.rooms.set(rid, {
         messages: [], older: false, epoch: "", history: 0, stateVersion: 0, info: null,
         draft: bk?.draft || "",
+        handoffVersion: bk?.handoffVersion || "",
         draftRev: Number(bk?.draftRev || 0),
         prefs: normalizePrefs(bk?.prefs),
         replyTo: bk?.replyTo || null,
         pendingOp: pending,
+        taskDraft: String(bk?.taskDraft || ""),
+        pendingTask: bk?.pendingTask?.operationId ? bk.pendingTask : null,
         pendingUploads: uploads,
         pendingUpload: uploads.length ? { ...uploads[uploads.length - 1] } : null,
         approvedModels: [],
@@ -2682,6 +2789,8 @@
     if (!r || !pending) return false;
     const submittedText = String(pending.submittedText ?? pending.body?.text ?? "").trim();
     const curDraft = String(r.draft ?? "").trim();
+    if (pending.body?.handoffVersion && r.handoffVersion===pending.body.handoffVersion &&
+        curDraft===submittedText) r.handoffVersion="";
     const sameRev = (pending.submittedDraftRev == null) || (Number(r.draftRev || 0) === Number(pending.submittedDraftRev));
     const unchanged = sameRev && curDraft === submittedText;
     if (!unchanged) {
@@ -2998,6 +3107,14 @@
     if (r.epoch) {
       q.set("epoch", r.epoch);
       q.set("history", String(r.history));
+      if (!older && kitSpace(rid)?.composeTools) {
+        const seqs=[];
+        for(let i=r.messages.length-1;i>=0&&seqs.length<32&&i>=r.messages.length-120;i--){
+          const m=r.messages[i];
+          if(m.seq&&(m.routing||m.authorType==="human"))seqs.push(m.seq);
+        }
+        if(seqs.length)q.set("receipts",seqs.join(","));
+      }
       q.set(older ? "before" : "after", String(older ? (r.messages[0]?.seq || 0) : (r.messages.at(-1)?.seq || 0)));
     }
     try {
@@ -3007,7 +3124,13 @@
       if (info.room?.id && info.room.id !== rid) return;
       if (info.serverTime) st.serverSkewMs = Number(info.serverTime) - Date.now();
       r.lastSyncLocal = Date.now();
+      r.tasksFetch = (r.tasksFetch || 0) + 1;
       r.info = info;
+      if (!getRoomCaps(rid).has("write") && scrubSharedText(r)) {
+        $("#entry").value = r.draft;
+        saveRoomBackup(rid);
+        updateMobileKit();
+      }
       if (Array.isArray(info.approvedModels)) r.approvedModels = info.approvedModels;
       r.epoch = info.epoch;
       r.history = info.history;
@@ -3018,6 +3141,9 @@
         r.older = info.more;
       } else {
         const merged = new Map(r.messages.map((m) => [m.id, m]));
+        for (const [mid,routing] of Object.entries(info.routingUpdates || {})) {
+          if (merged.has(mid)) merged.set(mid,{...merged.get(mid),routing});
+        }
         for (const m of info.messages) merged.set(m.id, m);
         r.messages = [...merged.values()].sort((a, b) => a.seq - b.seq);
         if (info.page === "before") r.older = info.more;
@@ -3068,6 +3194,7 @@
     const prevRid = st.selectedRoom;
     // 切换空间立即作废先前空间的文件选择锁与任何延迟预览请求！
     if (prevRid !== rid) {
+      mobileKit?.close();
       invalidateAllPickLocks();
       st.previewReqGen += 1;
       abortSheetRequest();
@@ -3142,6 +3269,11 @@
       st.spaceActivitySig.set(s.id, sig);
     }
     st.spaces = newSpaces;
+    applyRoomGrants(newSpaces, allowedSet, reason==="rights" || reason==="resume");
+    if (["resume","online","manual"].includes(reason)) {
+      for (const r of st.rooms.values()) if (!r.taskBusy) r.checkedTask = "";
+    }
+    updateMobileKit();
     st.inbox = ib.items || [];
     st.globalPaused = Boolean(sp.globalPaused);
     st.canGlobalPause = Boolean(sp.canGlobalPause);
@@ -3392,6 +3524,10 @@
     if (!r.pendingOp.checkedMissing || !r.pendingOp.checkedInSession) {
       return reconcilePendingOp(rid);
     }
+    if (r.pendingOp.body?.redacted) { showNotice("授权已变化，请放弃旧单后重新编辑"); return; }
+    if ((r.pendingOp.body?.handoffVersion || r.pendingOp.body?.checkMentions) && !kitReady(rid)) {
+      showNotice("请先同步支持本次操作的电脑端并核对权限"); return;
+    }
     if (r.info?.room && r.pendingOp.body?.round && r.pendingOp.body.round !== r.info.room.round) {
       showNotice("空间已进入新一轮，禁止按旧单号重试，请放弃旧单后重新发送。");
       return;
@@ -3468,8 +3604,12 @@
       if (err.status && err.status >= 400 && err.status < 500) {
         curR.pendingOp = null;
         saveRoomBackup(rid);
-        showNotice(err.message);
         if (rid === st.selectedRoom) renderRoom(rid);
+        if (err.code==="review_mentions"&&kitReady(rid)&&!mobileKit?.isOpen()&&
+            $("#entry").value.trim()===op.body.text.trim()){
+          mobileKit.review();return;
+        }
+        showNotice(err.message);
         handleError(err);
         if (rid === st.selectedRoom && hasSpace(rid)) await syncRoom(rid);
         return;
@@ -3492,7 +3632,7 @@
     }
   }
 
-  async function sendComposerMessage() {
+  async function sendComposerMessage(routeStamp) {
     const rid = st.selectedRoom;
     const r = st.rooms.get(rid);
     if (st.roomLoading || !r || !r.info || r.info.room?.id !== rid) {
@@ -3516,12 +3656,16 @@
 
     const text = $("#entry").value.trim();
     if (!text) return;
+    if (!getRoomCaps(rid).has("write")) { showNotice("发言权限已变化，请刷新后再试"); return; }
+    if (r.handoffVersion && !kitReady(rid)) {
+      showNotice("请先同步支持接力的电脑端，暂不发送共享稿"); return;
+    }
     // 若刚才已成功送达完全相同的内容，明确提示重复派单风险（不阻止用户有意重发）
     if (r.lastConfirmedText && r.lastConfirmedText === text && (Date.now() - (r.lastConfirmedAt || 0)) < 120000) {
       if (!confirm("刚才已成功向电脑送达完全相同的内容，确认再发送一份新指令？")) return;
     }
 
-    const caps = new Set(r.info.capabilities || []);
+    const caps = getRoomCaps(rid);
     const rp = normalizePrefs(r.prefs);
     const prefs = {};
     if (caps.has("control") && rp.model) prefs.model = rp.model;
@@ -3536,6 +3680,9 @@
       operationId: myOpId,
       round: r.info.room.round,
       text,
+      ...(r.handoffVersion ? { handoffVersion:r.handoffVersion } : {}),
+      ...(kitReady(rid)&&!r.replyTo&&!r.pendingUploads?.length&&/[@＠]/.test(text)?{checkMentions:true}:{}),
+      ...(typeof routeStamp==="string"&&routeStamp?{routeStamp,checkMentions:true}:{}),
       ...(r.replyTo ? { replyTo: r.replyTo.id } : {}),
       ...(Object.keys(prefs).length ? { preferences: prefs } : {}),
     };
@@ -3627,8 +3774,12 @@
         // 明确业务拒收（如 409 paused / stale_round / closed_round）：立即退出忙态、保留草稿并同步最新空间状态！
         curR.pendingOp = null;
         saveRoomBackup(rid);
-        showNotice(err.message);
         if (rid === st.selectedRoom) renderRoom(rid);
+        if (err.code==="review_mentions"&&kitReady(rid)&&!mobileKit?.isOpen()&&
+            $("#entry").value.trim()===op.body.text.trim()){
+          mobileKit.review();return;
+        }
+        showNotice(err.message);
         handleError(err);
         if (rid === st.selectedRoom && hasSpace(rid)) await syncRoom(rid);
         return;
@@ -3815,7 +3966,7 @@
     const r = st.rooms.get(rid);
     const m = r?.messages?.find((x) => x.id === mid);
     if (!m || m.authorType === "system") return;
-    const caps = new Set(r.info?.capabilities || []);
+    const caps = getRoomCaps(rid);
     const menu = $("#msg-ctx-menu");
     if (!menu) return;
     const items = [];
@@ -4341,7 +4492,7 @@
     const info = st.rooms.get(rid)?.info;
     const m = (info?.members || []).find((x) => x.id === aid);
     if (!m) return;
-    const caps = new Set(info?.capabilities || []);
+    const caps = getRoomCaps(rid);
     const opsBtns = caps.has("ops") && (m.hasBridgeCfg || m.bridgeRunning)
       ? `<div class="row-gap">` +
         (!m.bridgeRunning ? `<button type="button" class="sm-btn primary" id="mem-br-start">启动值守</button>` : "") +
@@ -4593,7 +4744,7 @@
     const info = st.rooms.get(rid)?.info;
     if (!info) return;
     const room = info.room;
-    const caps = new Set(info.capabilities || []);
+    const caps = getRoomCaps(rid);
     const mems = info.members || [];
     const hasOps = caps.has("ops") && mems.some((m) => m.hasBridgeCfg || m.bridgeRunning);
     const gs = info.guardSummary || {};
@@ -4989,6 +5140,77 @@
     $("#reply-preview").hidden = true;
   };
 
+  // All shared data is read on demand; rights and room generation are rechecked
+  // before a delayed response may touch a draft. No raw notes enter /sync.
+  const kitSpace=rid=>st.spaces.find(s=>s.id===rid);
+  const kitReady=rid=>!!st.device && st.selectedRoom===rid && !st.roomLoading &&
+    !!kitSpace(rid)?.composeTools && kitSpace(rid).capabilities?.includes("write") &&
+    st.rooms.get(rid)?.info?.room?.id===rid && st.rooms.get(rid).info.capabilities?.includes("write");
+  const kitCount=()=>st.spaces.reduce((n,s)=>n+(s.activity?.newResults||0),0);
+  const mobileKit=window.AgentChatWorkspace?.create({
+    context(feed) {
+      const rid=st.selectedRoom;
+      if(!feed&&!kitReady(rid)){showNotice("请先同步已获发言权限的空间");return null;}
+      return {rid,name:kitSpace(rid)?.name,gen:st.roomSwitchGen,device:st.device?.id,epoch:st.authEpoch,
+        count:kitCount(),spaces:st.spaces.map(s=>[s.id,s.capabilities?.includes("write")])};
+    },
+    valid:(c,feed)=>!!st.device && c.device===st.device.id && c.epoch===st.authEpoch &&
+      (feed?c.spaces.every(([id,write])=>kitSpace(id) && (!write||kitSpace(id).capabilities?.includes("write"))):
+        c.gen===st.roomSwitchGen&&kitReady(c.rid)),
+    spaces:()=>st.spaces, op:opId,
+    feed:q=>api("/returns?"+new URLSearchParams(q)),
+    forecast:(rid,body)=>api(`/spaces/${rid}/compose/preview`,body,{roomId:rid}),
+    read:rid=>api(`/spaces/${rid}/compose`,undefined,{roomId:rid}),
+    change:(rid,body)=>api(`/spaces/${rid}/compose`,body,{roomId:rid}),
+    refresh:()=>refresh("compose"),
+    submit:stamp=>sendComposerMessage(stamp),
+    error:err=>{
+      if(err.status===401) handleError(err);
+      else if(err.status===403) {mobileKit.close();showNotice(err.message);refresh("rights");}
+      else if(!mobileKit.isOpen())showNotice(err.message);
+    },
+    jump:i=>jumpToRoomMessage(i.roomId,i.id),
+    snapshot(c){
+      const r=st.rooms.get(c.rid);
+      const block=r?.pendingOp?"请先核实上一次发送。":r?.replyTo||r?.pendingUploads?.length?
+        "请先处理附件和引用。接力只共享文字。":"";
+      return {text:$("#entry").value,version:r?.handoffVersion||"",block};
+    },
+    set(c,text,version){
+      if(!kitReady(c.rid)) throw Error("空间已变化，请刷新后再试");
+      const r=st.rooms.get(c.rid);
+      if(r.pendingOp) throw Error("请先核实上一次发送。");
+      r.handoffVersion=version;
+      $("#entry").value=text;
+      $("#entry").dispatchEvent(new Event("input",{bubbles:true}));
+      if(!saveRoomBackup(c.rid)) showNotice("本机存储不可用，请保持页面打开，文字仍在输入框。");
+      updateMobileKit();
+    },
+    focus:()=>$("#entry").focus(),
+  });
+  function updateMobileKit(){
+    if(!mobileKit) return;
+    mobileKit.check();
+    const current=st.selectedRoom, s=kitSpace(current), r=st.rooms.get(current);
+    const available=st.spaces.some(x=>x.composeTools);
+    $("#wtDeliveryMobile").hidden=!available;
+    const n=kitCount();
+    $("#wtDeliveryMobile b").textContent=n?`${n} 未看`:"全部回帖";
+    $("#wtCards").hidden=!kitReady(current);
+    const flag=$("#wtHandoff");
+    flag.hidden=!kitReady(current)||!(r?.handoffVersion||s?.activity?.hasHandoff);
+    flag.textContent=r?.handoffVersion?"接力编辑中 · 查看或更新共享稿":"本空间有接力草稿 · 查看";
+  }
+  if(mobileKit){
+    $("#wtCards").onclick=()=>{
+      $("#composer-drawer").hidden=true;
+      $("#composer-more-btn").setAttribute("aria-expanded","false");
+      mobileKit.compose();
+    };
+    $("#wtDeliveryMobile").onclick=()=>mobileKit.feed();
+    $("#wtHandoff").onclick=()=>mobileKit.compose("draft");
+  }
+
   const entryEl = $("#entry");
   entryEl.addEventListener("compositionstart", () => { st.entryComposing = true; });
   entryEl.addEventListener("compositionend", () => {
@@ -5071,17 +5293,139 @@
     };
   }
 
-  const submitNewTask = async (dispatchFlag) => {
-    const rid = st.todoRoomId || st.selectedRoom;
-    const txt = $("#task-new-text").value.trim();
-    if (!rid || !txt) return;
+  // Keep a single durable request per room. A dropped reply is not evidence
+  // of a failed submission. Only an explicit tap can resend the original ID.
+  async function settleTask(rid, r, mode) {
+    const body = r.pendingTask;
+    if (!body || r.taskBusy || st.rooms.get(rid) !== r || !hasSpace(rid)) return;
+    const device = st.device?.id;
+    const same = () => device && st.device?.id === device && hasSpace(rid) &&
+      st.rooms.get(rid) === r && r.pendingTask === body;
+    const redraw = () => { if (st.todoRoomId === rid) renderTodoRoomTasks(rid); };
+    const note = msg => showNotice(st.todoRoomId === rid ? msg : `${kitSpace(rid)?.name || "原空间"} · ${msg}`);
+    const path = `/spaces/${rid}/operations/${encodeURIComponent(body.operationId)}`;
+    let result, refresh = false;
+    const canSubmit = () => getRoomCaps(rid).has("write") &&
+      (!body.dispatch || (kitSpace(rid)?.taskTargeting && getRoomCaps(rid).has("dispatch")));
+    r.taskBusy = true;
+    r.checkedTask = body.operationId;
+    redraw();
     try {
-      await api(`/spaces/${rid}/task`, { operationId: opId(), taskAction: "add", text: txt, dispatch: dispatchFlag }, { roomId: rid });
-      $("#task-new-text").value = "";
-      showNotice(dispatchFlag ? "已发布并派发动态任务" : "已添加动态任务");
-      if (rid === st.selectedRoom) await syncRoom(rid);
-      else await fetchRoomTasksOnly(rid);
-    } catch (err) { showNotice(err.message); }
+      if (mode !== "add") {
+        const cancel = mode === "cancel";
+        const state = await api(path + (cancel ? "/cancel" : ""), cancel ? {} : undefined, {roomId:rid});
+        if (!same()) return;
+        if (state.found && state.action === "task") result = state.receipt;
+        else if (state.cancelled) {
+          r.pendingTask = null;
+          note("原单已取消，任务文字已保留");
+          return;
+        } else if (mode !== "retry" || state.found !== false) {
+          note("暂未核到回执，已保留原单");
+          return;
+        }
+      }
+      if (!result) {
+        if (!canSubmit()) { note("请先核对电脑版本与派单权限，原单已保留"); return; }
+        try {
+          result = await api(`/spaces/${rid}/task`, body, {roomId:rid});
+        } catch (err) {
+          if (!same()) return;
+          if (err.code && [400,403,404,409,422,429].includes(err.status) && mode === "add") {
+            r.pendingTask = null;
+            refresh = err.code === "task_changed";
+            note(err.message || "未派出，文字已保留");
+            return;
+          }
+          // Resolve a lost response without automatically issuing a second POST.
+          const state = await api(path, undefined, {roomId:rid});
+          if (state.found && state.action === "task") result = state.receipt;
+        }
+      }
+      if (!same()) return;
+      if (!result?.taskId || !Array.isArray(result.jobIds)) {
+        note("暂未核到回执，已保留原单");
+        return;
+      }
+      r.pendingTask = null;
+      if (r.taskDraft.trim() === body.text) {
+        r.taskDraft = "";
+        const field = $("#task-new-text");
+        if (field.dataset.rid === rid && field.value.trim() === body.text) field.value = "";
+      }
+      note(body.dispatch && result.jobIds.length ? `已派出 ${result.jobIds.length} 单` :
+        body.dispatch ? "已记待办，未派出" : "已记待办");
+      refresh = true;
+    } catch (_) {
+      if (same()) note("连接中断，已保留原单，恢复后可核实");
+    } finally {
+      if (st.device?.id === device && st.rooms.get(rid) === r && hasSpace(rid)) {
+        r.taskBusy = false;
+        saveRoomBackup(rid);
+        redraw();
+        if (refresh) {
+          if (rid === st.selectedRoom) syncRoom(rid).catch(() => {});
+          else fetchRoomTasksOnly(rid);
+        }
+      }
+    }
+  }
+
+  function submitNewTask(dispatch) {
+    const field = $("#task-new-text");
+    const rid = field.dataset.rid, r = st.rooms.get(rid);
+    if (!r || r.taskBusy || rid !== st.todoRoomId || !getRoomCaps(rid).has("write")) return;
+    if (r.pendingTask) return settleTask(rid, r, dispatch ? "retry" : "cancel");
+    const text = field.value.trim();
+    if (!text) { field.focus(); showNotice("请先填写任务"); return; }
+    const members = r.info?.members || [];
+    const roster = members.map(m => [m.id, m.name, m.mode]);
+    const round = r.info?.room?.round;
+    const send = extra => {
+      if (r.taskBusy || r.pendingTask || st.rooms.get(rid) !== r || st.todoRoomId !== rid ||
+          field.dataset.rid !== rid || field.value.trim() !== text || !getRoomCaps(rid).has("write")) return;
+      if (dispatch && (!kitSpace(rid)?.taskTargeting || !getRoomCaps(rid).has("dispatch"))) {
+        showNotice("请更新电脑端或核对派单权限，也可先记待办"); return;
+      }
+      r.taskDraft = field.value;
+      r.pendingTask = {operationId:opId(), taskAction:"add", text, dispatch,
+        ...(dispatch ? {taskRoster:roster, taskRound:round} : {}), ...extra};
+      if (!saveRoomBackup(rid)) {
+        r.pendingTask = null;
+        showNotice("无法保存回执编号，请检查存储后再试");
+        return;
+      }
+      return settleTask(rid, r, "add");
+    };
+    if (!dispatch) return send({});
+    if (!kitSpace(rid)?.taskTargeting) { showNotice("请先更新电脑端再派单，也可只记待办"); return; }
+    if (!members.length) { showNotice("请先在电脑上接入执行成员，也可只记待办"); return; }
+    const all = /[@＠]\**(?:all|全体|所有人)/i.test(text);
+    if (!all && /(?:^|[^a-zA-Z0-9._%+-])[@＠]/.test(text)) return send({});
+    const available = m => m.mode && m.mode !== "unconfirmed";
+    const row = (index, label, hint, disabled) =>
+      `<button type="button" class="task-target" data-task-target="${index}" ${disabled ? "disabled" : ""}>` +
+      `<b>${esc(label)}</b><span>${esc(hint)}</span></button>`;
+    openSheet("选择执行人", `<p class="task-preview">${esc(kitSpace(rid)?.name || "")} · ${esc(text)}</p>` +
+      (!all ? members.map((m,i) => row(i, m.name, [m.isLead?"牵头":"", MODE_LBL[m.mode]||"待接入", m.role]
+        .filter(Boolean).join(" · "), !available(m))).join("") : "") +
+      row("team",`发给全部 ${members.length} 人`, members.every(available) ?
+        `每人 1 单，共 ${members.length} 单` : "仍有成员未接入", !members.every(available)),rid);
+    $("#sheet-body").querySelectorAll("[data-task-target]").forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.taskTarget;
+        closeSheet(true);
+        send(id === "team" ? {team:true} : {assignee:members[Number(id)].id});
+      };
+    });
+  }
+
+  $("#task-new-text").oninput = ev => {
+    const rid = ev.target.dataset.rid, r = st.rooms.get(rid);
+    if (r && rid === st.todoRoomId && !r.pendingTask) {
+      r.taskDraft = ev.target.value;
+      saveRoomBackup(rid);
+    }
   };
   $("#task-add-btn").onclick = () => submitNewTask(false);
   $("#task-dispatch-btn").onclick = () => submitNewTask(true);
@@ -5326,7 +5670,7 @@
     if (ev.isTrusted) touchActivity();
     const el = ev.target.closest(
       "[data-group-filter],[data-space],[data-open-job],[data-open-member],[data-bridge-all]," +
-      "[data-jump-msg],[data-jump-room-msg],[data-quick-at],[data-msg-menu]," +
+      "[data-jump-msg],[data-jump-room-msg],[data-quick-at],[data-first-job],[data-msg-menu]," +
       "[data-ctx-copy],[data-ctx-reply],[data-ctx-thought],[data-ctx-pin],[data-ctx-recall],[data-copy-text]," +
       "[data-delete-task],[data-register-ws],[data-preview-art],[data-preview-ws],[data-open-ws]," +
       "[data-download-art],[data-compare-pick],[data-supplement],[data-final-preview],[data-decide],[data-resolve]"
@@ -5410,7 +5754,9 @@
         showNotice(act === "start_all" ? "正在启动全员值守…" : "正在停止全员值守…");
         const res = await api(`/spaces/${rid}/members/bridge`, { action: act }, { roomId: rid });
         showNotice(act === "start_all"
-          ? ((res.started || []).length ? `已启动：${res.started.join("、")}` : "所有已配置成员均已在运行")
+          ? [(res.started || []).length ? "已启动 " + res.started.join("、") :
+                (res.running || []).length ? "已配置的成员正在值守" : "没有启动新成员",
+             ...(res.skipped || []).map(x => x.name + " " + x.reason)].join("。")
           : `已停止 ${res.stopped || 0} 个托管进程`);
         await syncRoom(rid);
       } catch (err) { showNotice(err.message); }
@@ -5424,6 +5770,20 @@
     if (el.dataset.jumpRoomMsg) {
       const [rid, mid] = el.dataset.jumpRoomMsg.split(":");
       await jumpToRoomMessage(rid, mid);
+      return;
+    }
+    if (el.dataset.firstJob) {
+      const rid=st.selectedRoom, entry=$("#entry");
+      const member=st.rooms.get(rid)?.info?.members?.find(m=>m.id===el.dataset.firstJob);
+      if (!member || rid!==el.dataset.spaceId || entry.disabled || st.roomLoading ||
+          !getRoomCaps(rid).has("dispatch") || !getRoomCaps(rid).has("write")) return;
+      const prefix="@"+member.name+" ";
+      if (!entry.value.startsWith(prefix)) {
+        entry.value=prefix+entry.value;
+        entry.dispatchEvent(new Event("input",{bubbles:true}));
+      }
+      entry.focus();
+      entry.setSelectionRange(entry.value.length,entry.value.length);
       return;
     }
     if (el.dataset.quickAt) {
@@ -5512,10 +5872,15 @@
     if (el.dataset.supplement) {
       const [mid, aid] = el.dataset.supplement.split(":");
       try {
-        const res = await api(`/spaces/${st.selectedRoom}/supplement`, {
+        const rid=st.selectedRoom,original=st.rooms.get(rid);
+        const res = await api(`/spaces/${rid}/supplement`, {
           operationId: opId(), msgId: mid, agentIds: [aid],
-        }, { roomId: st.selectedRoom });
-        showNotice(res.created?.length ? "已放行并补派" : "该成员已有有效任务，未重复派单");
+        }, { roomId: rid });
+        if (!original || st.rooms.get(rid)!==original || st.selectedRoom!==rid) return;
+        const item=original.messages.find(m=>m.id===mid);
+        if(item&&res.routing){item.routing=res.routing;renderRoom(rid);}
+        showNotice(res.created?.length ? "已放行并补派" : res.rejected?.[0]?.reason ||
+          (res.skippedExisting?.[0]?.status==="cancelled" ? "原任务已取消，本次未补派" : "已有任务记录，未重复派单"));
         await refresh();
       } catch (err) { showNotice(err.message); }
       return;
@@ -5563,6 +5928,7 @@
 
   // ==================== 分层返回栈（菜单 -> 抽屉 -> 预览/详情 -> 返回来源列表） ====================
   window.addEventListener("popstate", () => {
+    if(mobileKit?.isOpen()) { $("#workspaceTools").dispatchEvent(new Event("cancel"));return; }
     if ($("#msg-ctx-menu") && !$("#msg-ctx-menu").hidden) { closeMsgCtxMenu(); return; }
     if ($("#top-plus-menu") && !$("#top-plus-menu").hidden) { closePlusMenu(); return; }
     if ($("#composer-drawer") && !$("#composer-drawer").hidden) { $("#composer-drawer").hidden = true; return; }

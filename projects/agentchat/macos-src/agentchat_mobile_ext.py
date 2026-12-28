@@ -849,6 +849,19 @@ def _ver_is_newer(latest, current):
     return tuple(a) > tuple(b)
 
 
+def _friendly_github_error(exc):
+    raw = f"{type(exc).__name__}: {exc}".lower()
+    if any(k in raw for k in ("getaddrinfo failed", "11001", "name or service not known", "temporary failure in name resolution")):
+        return "电脑端当前无法解析 GitHub 域名（网络未连接或本机代理未开启），请检查电脑网络或开启代理后点「重新检查」"
+    if any(k in raw for k in ("timed out", "timeouterror", "10060")):
+        return "电脑端连接 GitHub 超时，请检查电脑网络或代理状态后点「重新检查」"
+    if any(k in raw for k in ("10054", "10061", "connectionreset", "connection refused", "eof occurred in violation")):
+        return "电脑端连接 GitHub 被重置或代理端口未就绪，请检查电脑网络后点「重新检查」"
+    if "http error 403" in raw or "rate limit" in raw:
+        return "GitHub API 访问频次受限（HTTP 403），请稍候几分钟再点「重新检查」"
+    return f"电脑端暂时无法连接 GitHub Releases，请检查电脑网络后重试（{type(exc).__name__}）"
+
+
 class MobileApkUpdater:
     """由电脑端代手机检查 GitHub Release 最新 APK、校验 SHA-256 并缓存分发，免去手机开 VPN 或手动传包。"""
 
@@ -869,19 +882,35 @@ class MobileApkUpdater:
             except Exception as exc:
                 last_err = exc
                 if attempt == 0:
-                    # 若系统代理未开导致 GitHub 域名直连失败，尝试本机常见代理端口（如 Clash 7890/7897）
-                    for port in (7890, 7897, 10809):
+                    tried = set()
+                    sys_proxies = urllib.request.getproxies()
+                    for p_url in (sys_proxies.get("https"), sys_proxies.get("http")):
+                        if p_url and p_url not in tried:
+                            tried.add(p_url)
+                            try:
+                                op = urllib.request.build_opener(urllib.request.ProxyHandler({
+                                    "http": p_url, "https": p_url,
+                                }))
+                                return op.open(req, timeout=timeout)
+                            except Exception:
+                                continue
+                    # 若系统代理未开导致 GitHub 域名直连失败，尝试本机常见代理端口（如 Clash/Mihomo/v2rayN）
+                    for port in (7890, 7897, 10809, 10808, 20171):
+                        p_url = f"http://127.0.0.1:{port}"
+                        if p_url in tried:
+                            continue
+                        tried.add(p_url)
                         try:
-                            with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                                 pass
                             op = urllib.request.build_opener(urllib.request.ProxyHandler({
-                                "http": f"http://127.0.0.1:{port}",
-                                "https": f"http://127.0.0.1:{port}",
+                                "http": p_url,
+                                "https": p_url,
                             }))
                             return op.open(req, timeout=timeout)
                         except Exception:
                             continue
-                    time.sleep(0.8)
+                    time.sleep(0.6)
         raise last_err
 
     def _github_get_json(self, url, timeout=15):
@@ -921,7 +950,7 @@ class MobileApkUpdater:
         try:
             rel = self._github_get_json(api_base, timeout=15)
         except Exception as exc:
-            raise RuntimeError(f"电脑端暂时无法访问 GitHub Releases：{str(exc)[:160]}") from exc
+            raise RuntimeError(_friendly_github_error(exc)) from exc
 
         tag = str(rel.get("tag_name") or "").strip()
         latest_ver = re.sub(r"^v", "", tag, flags=re.IGNORECASE)
@@ -943,7 +972,10 @@ class MobileApkUpdater:
         expected_sha = ""
         if sha_asset and sha_asset.get("browser_download_url"):
             sha_url = self._validate_download_url(sha_asset["browser_download_url"])
-            raw_sha = self._github_get_text(sha_url, timeout=15)
+            try:
+                raw_sha = self._github_get_text(sha_url, timeout=15)
+            except Exception as exc:
+                raise RuntimeError(_friendly_github_error(exc)) from exc
             tok = raw_sha.split()[0].lower() if raw_sha else ""
             if re.fullmatch(r"[0-9a-f]{64}", tok):
                 expected_sha = tok

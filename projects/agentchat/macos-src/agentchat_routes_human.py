@@ -1,5 +1,7 @@
 """Desktop API handlers. The server authenticates desktop routes before dispatch."""
 import agentchat_log as _diagnostics
+import agentchat_compose as compose
+import agentchat_tasks as tasks
 from agentchat_config import ensure_workspace_output_dirs, workspace_output_rule
 from agentchat_core import (
     ArtifactError,
@@ -42,11 +44,46 @@ def get_jobs(self, server, store, p, q, body):
         rid, status_filter=st_f, job_id=q.get("jobId", [""])[0] or None)})
 
 
+def get_compose(self, server, store, p, q, body):
+    try:
+        rid = q.get("room", [""])[0]
+        if p.endswith("/returns"):
+            with store.lock:
+                rooms = {r["id"]: (r["name"], True) for r in store.rooms() if not r["archived"]}
+                value = compose.returns(store, rooms, q.get("before", [""])[0],
+                                        q.get("new", [""])[0] == "1", rid)
+        else:
+            value = compose.read(store, rid)
+    except compose.ComposeError as exc:
+        return self._send(exc.status, {"error": str(exc), "code": exc.code})
+    return self._send(200, value)
+
+
+def post_compose(self, server, store, p, q, body):
+    rid = body.get("room")
+    try:
+        if p.endswith("/preview"):
+            return self._send(200, compose.preview(store, rid, body))
+        with store.write_transaction():
+            result = compose.change_in_tx(store, rid, body, "desktop")
+    except compose.ComposeError as exc:
+        return self._send(exc.status, {"error": str(exc), "code": exc.code})
+    server_notify_refresh(server, rid)
+    return self._send(200, result)
+
+
 def get_matrix(self, server, store, p, q, body):
     if p.endswith("workflows"):
         return self._send(200, store.collaboration.templates(q.get("room", [""])[0]))
-    from agentchat_workbench import matrix_snapshot
-    return self._send(200, matrix_snapshot(server))
+    from agentchat_workbench import matrix_snapshot, MATRIX_TAGS
+    if "pageSize" not in q:
+        return self._send(200, matrix_snapshot(server))
+    size, offset = q["pageSize"][0], q.get("offset",["0"])[0]
+    tag = q.get("filter",["all"])[0]
+    if (not re.fullmatch(r"[0-9]{1,3}",size) or not 1<=int(size)<=120 or
+            not re.fullmatch(r"[0-9]{1,8}",offset) or tag not in ("all", *MATRIX_TAGS)):
+        return self._send(400, {"error": "请检查协作中心的分页和筛选条件"})
+    return self._send(200, matrix_snapshot(server,q.get("room",[""])[0],tag,int(offset),int(size)))
 
 
 def get_workboard(self, server, store, p, q, body):
@@ -223,10 +260,13 @@ def post_rooms_start(self, server, store, p, q, body):
 def post_local_agents_refresh(self, server, store, p, q, body):
     from agentchat_integrations import discover_local_agents
     agents = discover_local_agents(force=True)
-    if getattr(server, "monitor", None) is not None:
-        server.monitor.local = agents
+    probes = getattr(server, "probes", None)
+    if probes is not None:
+        with probes.lock:
+            probes.local = agents
+            probes.version += 1
         try:
-            server.monitor.wake.set()
+            probes.wake.set()
         except Exception:
             pass
     return self._send(200, {"ok": True, "localAgents": agents, "checkedAt": now_ms()})
@@ -410,6 +450,32 @@ def post_prompts_hit(self, server, store, p, q, body):
     return self._send(200, {"ok": False})
 
 
+def _default_auto_workspace_dir(room_name, store):
+    from pathlib import Path
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (room_name or "协作空间").strip()).strip(". _")[:48] or "协作空间"
+    stamp = time.strftime("%Y%m%d")
+    # Reserve a brand-new directory. Reusing a previous project by date/name
+    # would also expose its files to new members and paired devices.
+    import secrets
+    folder_name = f"{stamp}_{safe}_{secrets.token_hex(4)}"
+    docs_base = Path.home() / "Documents" / "AgentChatSpaces"
+    fallback_base = Path(store.db_path).resolve().parent / "workspaces"
+    target = None
+    for base in (docs_base, fallback_base):
+        try:
+            cand = base / folder_name
+            cand.mkdir(parents=True, exist_ok=False)
+            if not ensure_workspace_output_dirs(str(cand)):
+                continue
+            target = cand
+            break
+        except OSError:
+            continue
+    if target is None:
+        raise OSError("无法自动创建工作目录")
+    return str(target)
+
+
 def post_rooms(self, server, store, p, q, body):
     name = (body.get("name") or "").strip()
     if not name:
@@ -418,9 +484,15 @@ def post_rooms(self, server, store, p, q, body):
         custom_mode = custom_mode_from_body(body)
     except CollaborationError as e:
         return self._send(e.status, {"error": str(e)})
+    dir_val = (body.get("dir") or "").strip()
+    if not dir_val and body.get("autoDir"):
+        try:
+            dir_val = _default_auto_workspace_dir(name, store)
+        except OSError as exc:
+            return self._send(409, {"error": str(exc)})
     room = store.create_room(
         name, body.get("topic", ""),
-        body.get("dir", ""),
+        dir_val,
         mode=body.get("mode", ""),
         group_name=body.get("groupName", ""),
         draft_prompt=body.get("draftPrompt", ""), custom_mode=custom_mode,
@@ -433,6 +505,139 @@ def post_rooms(self, server, store, p, q, body):
     if getattr(server, "mobile", None) and not room.get("mobilePrivate"):
         server.mobile.publish_event("catalog_changed", room_id="", force=True)
     return self._send(200, {"room": room})
+
+
+def post_rooms_auto_dir(self, server, store, p, q, body):
+    rid = (body.get("roomId") or "").strip()
+    if body.get("previewOnly") or not rid:
+        try:
+            path = _default_auto_workspace_dir(body.get("name") or "新协作项目", store)
+        except OSError as exc:
+            return self._send(409, {"error": str(exc)})
+        return self._send(200, {"ok": True, "path": path})
+    try:
+        with store.write_transaction():
+            room = store.room(rid)
+            if not room or room.get("archived"):
+                return self._send(404, {"error": "空间已归档或不存在"})
+            existing = store.dirs(rid)
+            if existing:
+                path = existing[0]["path"]
+            else:
+                path = _default_auto_workspace_dir(room["name"], store)
+                store.add_dir(rid, path, "主目录", commit=False)
+    except OSError as exc:
+        return self._send(409, {"error": str(exc)})
+    server_notify_refresh(server, rid)
+    return self._send(200, {"ok": True, "path": path, "dirs": store.dirs(rid)})
+
+
+def _quick_team_in_tx(store, rid, body, pool):
+    from agentchat_core import SYSTEM_ID
+    room = compose._room(store, rid)
+    allow_edit = body.get("allowEdit") is True
+    roles = {"single": ["主笔"], "duo": ["主笔", "挑刺者"],
+             "standard": ["主笔", "核对员", "挑刺者"]}.get(body.get("preset") or "standard")
+    if roles is None:
+        raise compose.ComposeError("团队类型无效")
+    dirs = store.dirs(rid)
+    if not dirs and body.get("autoDir", True):
+        directory = _default_auto_workspace_dir(room["name"], store)
+        store.add_dir(rid, directory, "主目录", commit=False)
+        dirs = store.dirs(rid)
+    existing = store.members(rid)
+    names = {m["name"].casefold() for m in existing}
+    saved = store.conn.execute("SELECT lead_id FROM room_collaboration WHERE room_id=?", (rid,)).fetchone()
+    current = (saved[0] if saved else "") or ""
+    lead = current or next((m["id"] for m in existing if m.get("isLead")), "")
+    added, setup = [], []
+    for idx, role in enumerate(roles):
+        same = next((m for m in existing if (m.get("role") or "").strip() == role), None)
+        if same:
+            if role == "主笔" and not lead:
+                lead = same["id"]
+            if same.get("listenMode") == "unconfirmed":
+                setup.append(same["name"])
+            continue
+        local = pool[idx % len(pool)] if pool else None
+        client = local["id"] if local else ""
+        base = f"{role}-{local['name']}" if local else role
+        name, seq = base, 1
+        while name.casefold() in names:
+            seq += 1
+            name = f"{base}-{seq}"
+        names.add(name.casefold())
+        person, _, new = store.upsert_agent(name, role, rid, commit=False)
+        if not new:
+            raise compose.ComposeError("成员已变化，请刷新后再试",409)
+        aid = person["id"]
+        store.set_member_client(rid, aid, client, f"{role}-{room['name']}", "", commit=False)
+        mode = "headless_cli" if local else "unconfirmed"
+        code, res = store.dispatch.configure_member_listen(
+            rid, aid, listen_mode=mode, trigger_policy="mention", is_lead=(role=="主笔" and not lead),
+            cli_allow_edit=bool(local and allow_edit and dirs), cli_allow_exec=False, commit=False)
+        if code != 200:
+            raise compose.ComposeError(res.get("error", "成员接入失败"),code)
+        if local:
+            preset, cmd = CLI_CLIENT_PRESETS[client]
+            store.save_bridge_cfg(aid, dict(preset=preset, cmd=cmd, trigger="mention", autoStart=True),
+                                  rid=rid, commit=False)
+        else:
+            setup.append(name)
+        if role == "主笔" and not lead:
+            lead = aid
+        added.append(dict(agentId=aid, name=name, role=role, clientType=client, pid=None, listenMode=mode))
+    # Choosing a new lead during an ongoing discussion can invalidate its draft
+    # or re-route earlier messages. A setup action must not do either.
+    if lead and not current and not store.collaboration.discussing(rid):
+        store.collaboration.operate(rid, "lead", dict(agentId=lead, operationId=f"quick_lead_{rid}_{lead}"))
+        current = lead
+    message = (f"已补齐 {len(added)} 名成员，收到任务时自动启动。" if added else "已有对应角色，原配置已保留。")
+    if setup:
+        message = "待接入：" + "、".join(setup) + "。请在成员设置中选择 A、B 或 C。"
+    if added:
+        store._insert_message_in_tx(rid,"system",SYSTEM_ID,"系统",
+                                    "团队成员：" + "、".join(m["name"] for m in added) + "。" + message,
+                                    create_jobs=False)
+    return dict(ok=True, added=added, leadId=current, needsSetup=setup,
+                dir=dirs[0]["path"] if dirs else "", message=message)
+
+
+def post_rooms_quick_team(self, server, store, p, q, body):
+    from agentchat_integrations import discover_local_agents
+    rid = (body.get("roomId") or "").strip()
+    order = ("workbuddy","codex","claude","gemini","grok","deepseek","codebuddy","codexpp")
+    found = {a["id"]:a for a in discover_local_agents() if a.get("cliFound")}
+    pool, commands = [], set()
+    for key in order:
+        if key in found and CLI_CLIENT_PRESETS[key][1] not in commands:
+            pool.append(found[key])
+            commands.add(CLI_CLIENT_PRESETS[key][1])
+    try:
+        with store.write_transaction():
+            data = _quick_team_in_tx(store, rid, body, pool)
+    except (compose.ComposeError, CollaborationError, OSError) as exc:
+        return self._send(getattr(exc, "status", 409), {"error": str(exc)})
+    if data["added"]:
+        server.notify_new_message(rid)
+    server_notify_refresh(server, rid)
+    return self._send(200, data)
+
+
+def post_jobs_fix_model_retry(self, server, store, p, q, body):
+    rid = (body.get("roomId") or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    from agentchat_recovery import reset_models
+    seen = body.get("attemptIds")
+    if seen is not None and (not isinstance(seen, list) or not all(isinstance(a, str) for a in seen)):
+        return self._send(400, {"error": "请刷新任务列表后重试"})
+    result = reset_models(store, rid, (body.get("jobId") or "").strip(),
+                          set(seen) if seen is not None else None, now_ms())
+    if result["retried"]:
+        server.notify_new_message(rid)
+        server_notify_refresh(server, rid)
+    return self._send(200, result)
 
 
 def post_rooms_mobile_private(self, server, store, p, q, body):
@@ -561,32 +766,22 @@ def post_agents_wake(self, server, store, p, q, body):
             "clientType": ct,
             "wakePrompt": wake_prompt,
             "message": res_w.get("message") or "模式 B 成员已提示窗口激活，未启动后台 CLI"})
+    c = (store.get_bridge_cfgs().get(rid + ":" + aid) or {})
+    cmd_w = (c.get("cmd") or "").strip()
+    preset_w = (c.get("preset") or "").strip()
+    if lmode_w == "headless_cli" and not cmd_w:
+        return self._send(409, {"error": "请先在本空间的成员设置中保存启动命令"})
     # 非模式 B：清除暂停与结束标记
     store.set_agent_guard(rid, aid, paused=False)
     store.set_room_paused(rid, False)
     server.resume_room_session(rid)
     # 1. 仅模式 A (headless_cli) 直接启动/重启本空间托管 bridge
-    cfgs = store.get_bridge_cfgs(rid)
-    c = cfgs.get(aid) or {}
-    cmd_w = (c.get("cmd") or "").strip()
-    preset_w = (c.get("preset") or "").strip()
-    if not cmd_w and lmode_w == "headless_cli":
-        # 按客户端类型或成员名自动匹配对应本机 CLI 预设
-        hint_s = ((m.get("clientType") or "") + " " + (m.get("name") or "")).lower()
-        if "workbuddy" in hint_s or "codebuddy" in hint_s:
-            preset_w, cmd_w = "workbuddy", "codebuddy -p"
-        elif "claude" in hint_s:
-            preset_w, cmd_w = "claude", "claude -p"
-        elif "grok" in hint_s:
-            preset_w, cmd_w = "grok", "grok -p"
-        elif "gemini" in hint_s:
-            preset_w, cmd_w = "gemini", "gemini -p"
-        else:
-            preset_w, cmd_w = "codex", "codex exec --skip-git-repo-check -"
+    if lmode_w == "headless_cli" and cmd_w:
         store.save_bridge_cfg(
             aid,
-            {"preset": preset_w, "cmd": cmd_w,
-             "trigger": mc_w.get("triggerPolicy") or "mention"},
+            {**c, "preset": preset_w, "cmd": cmd_w,
+             "trigger": c.get("trigger") or mc_w.get("triggerPolicy") or "mention",
+             "autoStart": True},
             rid=rid)
     if lmode_w == "headless_cli" and server.runner is not None and cmd_w:
         store.dispatch.expire_stale_claims(rid, aid)
@@ -602,7 +797,7 @@ def post_agents_wake(self, server, store, p, q, body):
         server.notify_new_message(rid)
         server_notify_refresh(server, rid)
         unk_n = len([x for x in store.dispatch.list_jobs(rid, status_filter="sent_unknown") if x["agentId"] == aid])
-        extra = "（检测到 %d 条未知态旧任务，如需重跑请点顶部黄条「重新派发」）" % unk_n if unk_n else ""
+        extra = "（检测到 %d 条发送状态未知的任务，请先在「待我处理」核实，避免重复执行）" % unk_n if unk_n else ""
         return self._send(200, {
             "ok": True, "action": "bridge_restarted",
             "readiness": "ready",
@@ -748,28 +943,22 @@ def post_rooms_dirs_update(self, server, store, p, q, body):
                             "dirs": store.dirs(rid)})
 
 
+def _task_submission(self, server, store, body, existing=False):
+    try:
+        result = tasks.desktop(store, body, existing=existing)
+    except compose.ComposeError as err:
+        return self._send(err.status, {"error": str(err), "code": err.code})
+    if not result.get("replayed"):
+        rid = result["task"]["roomId"]
+        server_notify_refresh(server, rid)
+        server.notify_new_message(rid)
+        if result["jobIds"]:
+            server.notify_push_pending(rid)
+    return self._send(200, result)
+
+
 def post_tasks(self, server, store, p, q, body):
-    rid = body.get("roomId", "")
-    if not store.room(rid):
-        return self._send(404, {"error": "群不存在"})
-    with store.lock:
-        if body.get("dispatch") and store.collaboration.discussing(rid):
-            return self._send(409, {"error": "讨论中请先确认派单草稿"})
-        assignee = (body.get("assignee") or "").strip()
-        t = store.add_task(rid, body.get("text", ""),
-                           body.get("createdBy", "human"), assignee=assignee)
-        if not t:
-            return self._send(400, {"error": "任务内容为空"})
-        who_s = (" · 负责：@%s" % assignee) if assignee else ""
-        store.add_system_message(
-            rid, "📋 新任务 #%d：%s%s（当前共 %d 个任务）"
-            % (t["id"], t["text"], who_s, len(store.tasks(rid))))
-        if body.get("dispatch"):
-            self._dispatch_dynamic_task(t, assignee)
-            t["status"] = "doing"
-    server_notify_refresh(server, rid)
-    server.notify_new_message(rid)
-    return self._send(200, {"task": t})
+    return _task_submission(self, server, store, body)
 
 
 def post_tasks_update(self, server, store, p, q, body):
@@ -784,18 +973,7 @@ def post_tasks_update(self, server, store, p, q, body):
 
 
 def post_tasks_dispatch(self, server, store, p, q, body):
-    with store.lock:
-        t = store.task_by_id(body.get("taskId", 0))
-        if not t:
-            return self._send(404, {"error": "任务不存在"})
-        rid2 = t["roomId"]
-        if store.collaboration.discussing(rid2):
-            return self._send(409, {"error": "讨论中请先确认派单草稿"})
-        who = (body.get("agentName") or t.get("assignee") or "").strip()
-        msg = self._dispatch_dynamic_task(t, who)
-    server_notify_refresh(server, rid2)
-    server.notify_new_message(rid2)
-    return self._send(200, {"ok": True, "message": msg})
+    return _task_submission(self, server, store, body, existing=True)
 
 
 def post_tasks_toggle(self, server, store, p, q, body):
@@ -832,6 +1010,8 @@ def post_guard_pause_all(self, server, store, p, q, body):
         server.runner.stop_async(
             on_done=(lambda: server_notify_refresh(server, rid2))
             if rid2 else None)
+    if not paused:
+        server.wake_pending_rooms()
     if rid2 and store.room(rid2):
         store.add_system_message(
             rid2, "🛑 全局已暂停：所有 Agent 已停止（保护 token）"
@@ -857,6 +1037,8 @@ def post_guard_agent(self, server, store, p, q, body):
         server.runner.stop_async(
             agent_id=aid, room_id=rid2,
             on_done=lambda: server_notify_refresh(server, rid2))
+    if not g.get("paused"):
+        server.request_wake(rid2)
     server_notify_refresh(server, rid2)
     return self._send(200, {"ok": True, "guard": g})
 
@@ -937,7 +1119,7 @@ def post_bridge_start(self, server, store, p, q, body):
     store.save_bridge_cfg(aid, {
         "cmd": cmd, "preset": preset, "trigger": trig,
         "cooldown": cd, "hopLimit": hl,
-        "maxReply": mr, "resume": res_f}, rid=rid)
+        "maxReply": mr, "resume": res_f, "autoStart": True}, rid=rid)
     r = server.runner.start(
         rid, aid, cmd, preset=preset, trigger=trig,
         cooldown=cd, hop_limit=hl, max_reply=mr,
@@ -954,6 +1136,9 @@ def post_bridge_stop(self, server, store, p, q, body):
     rid = body.get("roomId") or None
     if server.runner is None:
         return self._send(501, {"error": "未启用托管"})
+    if not aid:
+        return self._send(400, {"error": "请选择需要停止的成员"})
+    store.disable_bridge_wake(rid,aid)
     ok = server.runner.stop(aid, room_id=rid)
     return self._send(200, {"ok": ok,
                             "bridge":
@@ -964,6 +1149,7 @@ def post_bridge_stop_all(self, server, store, p, q, body):
     if server.runner is None:
         return self._send(501, {"error": "未启用托管"})
     rid = body.get("roomId") or None
+    store.disable_bridge_wake(rid)
     n = server.runner.stop_all(room_id=rid)
     return self._send(200, {"ok": True, "stopped": n})
 
@@ -974,26 +1160,9 @@ def post_bridge_start_all(self, server, store, p, q, body):
         return self._send(404, {"error": "群不存在"})
     if server.runner is None:
         return self._send(501, {"error": "未启用托管"})
-    cfgs = store.get_bridge_cfgs(rid)
-    started = []
-    for m in store.members(rid):
-        c = cfgs.get(m["id"])
-        if not c or not (c.get("cmd") or "").strip():
-            continue
-        st = server.runner.status(m["id"], room_id=rid)
-        if st and st.get("running"):
-            continue
-        server.runner.start(
-            rid, m["id"], c["cmd"],
-            preset=c.get("preset", ""),
-            trigger=c.get("trigger", "mention"),
-            cooldown=c.get("cooldown", 0),
-            hop_limit=c.get("hopLimit", 0),
-            max_reply=c.get("maxReply", 0),
-            resume=bool(c.get("resume")))
-        started.append(m["name"])
+    result = server.start_configured_bridges(rid,waiting_only=body.get("waitingOnly") is True)
     server_notify_refresh(server, rid)
-    return self._send(200, {"ok": True, "started": started})
+    return self._send(200, result)
 
 
 def post_pipeline(self, server, store, p, q, body):
@@ -1541,10 +1710,16 @@ def post_messages(self, server, store, p, q, body):
     text = (body.get("text") or "").strip()
     if not text:
         return self._send(400, {"error": "空文本"})
-    req_id = (body.get("clientRequestId") or "").strip()
+    try:
+        req_id = compose.message_request_id(body.get("clientRequestId"))
+    except compose.ComposeError as exc:
+        return self._send(exc.status, {"error":str(exc),"code":exc.code})
     # 先解析 as！只有真实人类发言（as 为空或 "human"）才可解锁终稿锁并开启新一轮
     as_id = (body.get("as") or "").strip()
+    using_handoff = "handoffVersion" in body
     if as_id and as_id != "human":
+        if using_handoff:
+            return self._send(400, {"error": "接力草稿仅供本人发言"})
         if store.collaboration.discussing(rid):
             return self._send(409, {"error": "讨论阶段由指定的牵头回应"})
         row = [a for a in store.agents()
@@ -1552,10 +1727,13 @@ def post_messages(self, server, store, p, q, body):
         if not row:
             return self._send(404, {"error": "无此 Agent"})
         mem = parse_mentions(text, store.members(rid))
-        msg = store.append_message(
-            rid, "agent", as_id, row[0]["name"], text,
-            body.get("replyTo"), mem, simulated=True,
-            client_request_id=req_id)
+        try:
+            msg = store.append_message(
+                rid, "agent", as_id, row[0]["name"], text,
+                body.get("replyTo"), mem, simulated=True,
+                client_request_id=req_id)
+        except compose.ComposeError as exc:
+            return self._send(exc.status, {"error":str(exc),"code":exc.code})
     else:
         # 仅在终稿锁激活时解锁并推进 round_id；普通补充说明保持原轮次不中断在途任务！
         with server.cond, store.lock:
@@ -1564,32 +1742,31 @@ def post_messages(self, server, store, p, q, body):
             except ValueError as exc:
                 return self._send(400,{"error":str(exc)})
             in_discussion = store.collaboration.discussing(rid)
-            if not in_discussion:
-                server.clear_final_delivery(rid)
-                server.resume_room_session(rid)
             members_cur = store.members(rid)
             parsed_h = parse_mentions_detailed(text, members_cur)
-            mem = parsed_h["ids"]
-            msg = store.append_message(
-                rid, "human", HUMAN_ID, "我", text,
-                body.get("replyTo"), mem,
-                client_request_id=req_id, settings=settings)
-            if parsed_h["matched"] or parsed_h["unmatched"]:
-                by_id_h = {x["id"]: x for x in members_cur}
-                disp_h, blk_h = [], []
-                for m_aid in mem:
-                    cfg_h = store.dispatch.member_config(rid, m_aid)
-                    nm_h = by_id_h.get(m_aid, {}).get("name", m_aid)
-                    if not cfg_h or cfg_h.get("listenMode") == "unconfirmed":
-                        blk_h.append({"agentId": m_aid, "name": nm_h, "reason": "成员未确认接入，请先配置监听"})
-                    else:
-                        disp_h.append({"agentId": m_aid, "name": nm_h})
-                delivery.save_message_routing(
-                    store, rid, msg["id"],
-                    dispatched=disp_h, blocked=blk_h,
-                    unmatched=parsed_h["unmatched"],
-                    is_lead=False)
-                store.conn.commit()
+            mem = store.dispatch.authored_targets_in_tx(rid, parsed_h)
+            try:
+                duplicate = req_id and store.conn.execute(
+                    "SELECT 1 FROM message_requests WHERE room_id=? AND author_id=? AND client_request_id=?",
+                    (rid, HUMAN_ID, req_id)).fetchone()
+                if not duplicate:
+                    compose.check_submission(store, rid, body, parsed_h, members_cur)
+                    if not in_discussion and not using_handoff:
+                        server.clear_final_delivery(rid)
+                        server.resume_room_session(rid)
+                with store.write_transaction():
+                    replay = using_handoff and compose.begin_desktop_in_tx(store, rid, req_id, body)
+                    msg = store.append_message(
+                        rid, "human", HUMAN_ID, "我", text,
+                        body.get("replyTo"), parsed_h["ids"], dispatch_targets=mem,
+                        client_request_id=req_id, settings=settings, handoff=body.get("handoffVersion",""))
+                    delivery.authored_receipt_in_tx(store, rid, msg, members_cur, parsed_h)
+                    if using_handoff and not replay:
+                        compose.finish_desktop_in_tx(store, rid, req_id, body, msg["id"])
+            except compose.ComposeError as exc:
+                return self._send(exc.status, {"error": str(exc), "code": exc.code})
+            if replay or msg.get("_dedup"):
+                return self._send(200, {"message": msg})
         for m_aid in mem:
             g_m = store.check_guard(rid, m_aid)
             if not g_m.get("allowed", True):
@@ -1603,7 +1780,7 @@ def post_messages(self, server, store, p, q, body):
                     store.record_usage(
                         rid, m_aid, msg_seq=msg["seq"],
                         status=b_code)
-    server.notify_new_message(rid)
+        server.notify_new_message(rid)
     server.notify_push_pending(rid)
     return self._send(200, {"message": msg})
 
@@ -1673,6 +1850,8 @@ def post_invite(self, server, store, p, q, body):
 
 
 GET = {
+    '/api/human/compose': get_compose,
+    '/api/human/returns': get_compose,
     '/api/human/attachment': get_attachment,
     '/api/human/windows': get_windows,
     '/api/human/jobs': get_jobs,
@@ -1698,6 +1877,8 @@ GET = {
 GET_PREFIX = {
 }
 POST = {
+    '/api/human/compose': post_compose,
+    '/api/human/compose/preview': post_compose,
     '/api/human/rooms/start': post_rooms_start,
     '/api/human/local-agents/refresh': post_local_agents_refresh,
     '/api/human/models/probe': post_models_probe,
@@ -1712,6 +1893,9 @@ POST = {
     '/api/human/artifacts/decide': post_artifacts_register,
     '/api/human/prompts/hit': post_prompts_hit,
     '/api/human/rooms': post_rooms,
+    '/api/human/rooms/auto-dir': post_rooms_auto_dir,
+    '/api/human/rooms/quick-team': post_rooms_quick_team,
+    '/api/human/jobs/fix-model-retry': post_jobs_fix_model_retry,
     '/api/human/rooms/mobile-private': post_rooms_mobile_private,
     '/api/human/rooms/pause': post_rooms_pause,
     '/api/human/rooms/draft': post_rooms_draft,

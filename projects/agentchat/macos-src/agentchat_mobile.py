@@ -9,6 +9,7 @@
 - 桌面端主动发布短时定位（desktop_focus），手机仅在有权限时可见且仅用户主动开启“跟随”才同步。
 """
 import agentchat_log as _diagnostics
+import agentchat_compose as compose
 from base64 import b64encode
 from collections import deque
 from dataclasses import dataclass
@@ -834,8 +835,9 @@ class MobileGateway:
             g["remainingMinutes"] = 0
         return g
 
-    def _check_remote_guard_in_tx(self, needs_dispatch):
-        if not needs_dispatch or not self.remote_guard.get("enabled"):
+    def _check_remote_guard_in_tx(self, count, *, preview=False):
+        """Direct mobile dispatches per configured runtime session, not model billing."""
+        if not count or not self.remote_guard.get("enabled"):
             return
         g = self.remote_guard
         if g.get("tripped"):
@@ -844,16 +846,22 @@ class MobileGateway:
         max_min = int(g.get("maxMinutes") or 0)
         max_calls = int(g.get("maxCalls") or 0)
         if max_min > 0 and g.get("startedAt") and (now - int(g["startedAt"])) >= max_min * 60000:
-            g["tripped"] = True
-            g["tripReason"] = f"远程值守已达定时上限（{max_min} 分钟），已自动停止新增派单"
-            raise MobileError(429, "remote_guard_tripped", g["tripReason"])
+            reason = f"远程值守已达定时上限（{max_min} 分钟），已自动停止新增派单"
+            if not preview:
+                g.update(tripped=True, tripReason=reason)
+            raise MobileError(429, "remote_guard_tripped", reason)
         if max_calls > 0 and int(g.get("usedCalls") or 0) >= max_calls:
-            g["tripped"] = True
-            g["tripReason"] = f"远程值守已达调用次数硬上限（{max_calls} 次），已自动停止新增派单"
-            raise MobileError(429, "remote_guard_tripped", g["tripReason"])
+            reason = f"远程值守已达派单上限（{max_calls} 单），请在电脑端恢复"
+            if not preview:
+                g.update(tripped=True, tripReason=reason)
+            raise MobileError(429, "remote_guard_tripped", reason)
+        remaining = max_calls - int(g.get("usedCalls") or 0)
+        if max_calls > 0 and count > remaining:
+            raise MobileError(429, "remote_guard_batch",
+                              f"远程值守剩余 {remaining} 单，本次需要 {count} 单。请减少派单人数，或在电脑端调整额度。")
 
     def configure_remote_guard(self, enabled, max_calls=0, max_minutes=0):
-        with self.lifecycle:
+        with self.lifecycle, self.store.lock:
             en = bool(enabled)
             self.remote_guard = {
                 "enabled": en,
@@ -1403,7 +1411,10 @@ class MobileGateway:
             self.store.conn.commit()
             inbox_all = self.store.collaboration.inbox()
             act = delivery.activity(self.server, inbox_all)
+            unseen, drafts = compose.badges(self.store)
             all_rooms = self.store.rooms()
+            versions = {rid:(sv, f"{self.epoch}:{history}:{av}") for rid,sv,history,av in self.store.conn.execute(
+                "SELECT room_id,state_version,history_version,artifact_version FROM mobile_room_versions")}
             room_caps = {}
             for r in all_rooms:
                 caps = self._effective_caps_in_tx(dev, r)
@@ -1420,7 +1431,7 @@ class MobileGateway:
                 if rid not in room_caps:
                     continue
                 info = act.get(rid) or {"executing": [], "queued": 0, "manual": 0, "exceptions": 0, "artifacts": 0}
-                _, _, sv, revision = self._versions_in_tx(rid, with_artifacts=True)
+                sv, revision = versions.get(rid, (0, f"{self.epoch}:0:0"))
                 mi = room_mode_info(r) or {}
                 out.append({
                     "id": rid,
@@ -1437,7 +1448,11 @@ class MobileGateway:
                     "stateVersion": sv,
                     "artifactRevision": revision,
                     "outputListing": True,
+                    "composeTools": 1,
+                    "taskTargeting": 1,
                     "activity": {
+                        "newResults": unseen.get(rid, 0),
+                        "hasHandoff": rid in drafts and "write" in room_caps[rid],
                         "executing": info.get("executing") or [],
                         "queued": int(info.get("queued") or 0),
                         "manual": int(info.get("manual") or 0),
@@ -1463,6 +1478,53 @@ class MobileGateway:
                 "desktopFocus": self._visible_focus_in_tx(dev),
                 "spaces": out,
             }
+
+    def list_returns(self, token, query):
+        with self.store.lock:
+            dev = self._load_device_in_tx(token)
+            spaces = {}
+            for room in self.store.rooms():
+                caps = self._effective_caps_in_tx(dev, room)
+                if "view" in caps:
+                    spaces[room["id"]] = (room["name"], "write" in caps)
+            data = compose.returns(self.store, spaces, query.get("before", ""),
+                                   query.get("new") == "1", query.get("room", ""))
+            return self._strip_host_paths(data)
+
+    def read_compose(self, token, rid):
+        with self.store.lock:
+            self._access_in_tx(token, rid, "write")
+            return self._strip_host_paths(compose.read(self.store, rid))
+
+    def preview_compose(self, token, rid, data):
+        with self.store.lock:
+            _, _, caps = self._access_in_tx(token, rid, "write")
+            info = compose.preview(self.store, rid, data, mobile=True)
+            count = len(info["targets"])
+            if count and "dispatch" not in caps:
+                info["warnings"].append("本机缺少派单权限。请先在电脑上授权。")
+            elif count:
+                try:
+                    self._check_remote_guard_in_tx(count, preview=True)
+                except MobileError as err:
+                    info["warnings"].append(str(err))
+            return self._strip_host_paths(info)
+
+    def change_compose(self, token, rid, data):
+        from agentchat_core import server_notify_refresh
+        with self.store.lock:
+            dev, _, _ = self._access_in_tx(token, rid, "write", active=True)
+            try:
+                result = compose.change_in_tx(self.store, rid, data, dev["id"])
+                if not result.get("replayed"):
+                    self._audit_in_tx(dev["id"], rid, "compose_" + data["action"],
+                                      result.get("id") or result.get("removed") or "results")
+                self.store.conn.commit()
+            except BaseException:
+                self.store.conn.rollback()
+                raise
+        server_notify_refresh(self.server, rid)
+        return result
 
     def inbox(self, token):
         """仅返回当前设备已获「查看」授权且非「仅限本机」空间内的待办事项。"""
@@ -1556,7 +1618,19 @@ class MobileGateway:
                 page = "before"
             more = len(messages) > PAGE_SIZE
             messages = messages[:PAGE_SIZE] if page == "after" else messages[-PAGE_SIZE:]
-            rmap = delivery.get_message_routing_map(self.store, rid, [m["id"] for m in messages]) if messages else {}
+            # A supplementary dispatch or a state transition need not add a message.
+            # Opt in to a bounded update for recent visible receipts on incremental sync.
+            previous = []
+            seqs = query.get("receipts", "")
+            if page == "after" and seqs:
+                if not re.fullmatch(r"[0-9]{1,18}(?:,[0-9]{1,18}){0,31}", seqs):
+                    raise MobileError(400, "bad_cursor", "请提供最多 32 条回执序号")
+                numbers = list(dict.fromkeys(int(s) for s in seqs.split(",") if int(s) <= after))
+                if numbers:
+                    args = ",".join("?" for _ in numbers)
+                    previous = [q[0] for q in self.store.conn.execute(
+                        f"SELECT msg_id FROM messages WHERE room_id=? AND seq IN ({args})", [rid, *numbers])]
+            rmap = delivery.get_message_routing_map(self.store, rid, previous + [m["id"] for m in messages])
             round_info = self.store.dispatch.room_round_info(rid)
             members = self.store.members(rid)
             collab = self.store.collaboration.state(rid)
@@ -1631,7 +1705,7 @@ class MobileGateway:
             for lp in self.server.room_live_progress(rid)
         ]
         # read_jobs 与 catalog 自管锁，避免重入死锁
-        _, work = read_jobs(self.server, room=rid, limit=60)
+        _, work = read_jobs(self.server, room=rid, limit=60, roster=False)
         jobs = []
         for item in work["items"]:
             jobs.append({
@@ -1668,6 +1742,7 @@ class MobileGateway:
             "page": page,
             "more": more,
             "messages": msg_out,
+            "routingUpdates": {mid: rmap.get(mid) for mid in previous},
             "liveProgress": live_prog,
             "room": {
                 "id": rid,
@@ -2130,7 +2205,7 @@ class MobileGateway:
                     "SELECT room_id, COUNT(*), COALESCE(SUM(est_tokens),0) FROM usage_log GROUP BY room_id"
                 ).fetchall()
             }
-        _, data = read_jobs(self.server, room="", limit=80)
+        _, data = read_jobs(self.server, room="", limit=80, permitted=set(allowed_rooms), roster=False)
         items = []
         for it in (data.get("items") or []):
             irid = it.get("roomId") or ""
@@ -2300,55 +2375,37 @@ class MobileGateway:
         with self.store.lock:
             dev, _, _ = self._access_in_tx(token, rid, "ops", active=True)
             members = {m["id"]: m for m in self.store.members(rid)}
-            cfgs = self.store.get_bridge_cfgs(rid)
-            if act in ("start", "stop", "restart") and agent_id not in members:
+            single = act in ("start", "stop", "restart")
+            if single and agent_id not in members:
                 raise MobileError(404, "no_member", "成员不存在于当前空间")
+            if act in ("start","restart"):
+                if members[agent_id].get("listenMode")!="headless_cli":
+                    raise MobileError(409,"wrong_mode","仅可启动本空间已配置的 A 模式成员")
+                cfg = self.store.get_bridge_cfgs().get(rid+":"+agent_id) or {}
+                if not (cfg.get("cmd") or "").strip():
+                    raise MobileError(400,"no_bridge_cfg","请先在电脑端为本空间配置启动命令")
+                guard = self.store.check_guard(rid,agent_id)
+                if not guard["allowed"]:
+                    raise MobileError(409,"member_paused",guard["reason"])
             with self.store.conn:
                 self._audit_in_tx(dev["id"], rid, "bridge_" + act, agent_id or rid, "")
         runner = self.server.runner
-        if act == "stop_all":
-            n = runner.stop_all(room_id=rid)
-            server_notify_refresh(self.server, rid)
-            self.publish_event("update", room_id=rid, force=True)
-            return {"ok": True, "stopped": n}
-        if act == "start_all":
-            started = []
-            for aid, m in members.items():
-                c = cfgs.get(aid) or {}
-                if not (c.get("cmd") or "").strip():
-                    continue
-                st_r = runner.status(aid, room_id=rid)
-                if st_r and st_r.get("running"):
-                    continue
-                runner.start(
-                    rid, aid, c["cmd"], preset=c.get("preset", ""),
-                    trigger=c.get("trigger", "mention"), cooldown=c.get("cooldown", 0),
-                    hop_limit=c.get("hopLimit", 0), max_reply=c.get("maxReply", 0),
-                    resume=bool(c.get("resume")),
-                )
-                started.append(m["name"])
-            server_notify_refresh(self.server, rid)
-            self.publish_event("update", room_id=rid, force=True)
-            return {"ok": True, "started": started}
-        if act == "stop":
-            ok = runner.stop(agent_id, room_id=rid)
-            server_notify_refresh(self.server, rid)
-            self.publish_event("update", room_id=rid, force=True)
-            return {"ok": bool(ok)}
-        c = cfgs.get(agent_id) or {}
-        if not (c.get("cmd") or "").strip():
-            raise MobileError(400, "no_bridge_cfg", "该成员尚未在电脑端配置托管启动命令，请先在电脑端配置一次")
-        if act == "restart":
-            runner.stop(agent_id, room_id=rid)
-        runner.start(
-            rid, agent_id, c["cmd"], preset=c.get("preset", ""),
-            trigger=c.get("trigger", "mention"), cooldown=c.get("cooldown", 0),
-            hop_limit=c.get("hopLimit", 0), max_reply=c.get("maxReply", 0),
-            resume=bool(c.get("resume")),
-        )
+        if act in ("stop","stop_all"):
+            self.store.disable_bridge_wake(rid, agent_id if single else None)
+            if single:
+                result = {"ok":True,"stopped":int(bool(runner.stop(agent_id,room_id=rid)))}
+            else:
+                result = {"ok":True,"stopped":runner.stop_all(room_id=rid)}
+        else:
+            if act=="restart":
+                runner.stop(agent_id,room_id=rid)
+            result = self.server.start_configured_bridges(rid,agent_id if single else "")
+            if single and not (result["started"] or result["running"]):
+                reason = result["skipped"][0]["reason"] if result["skipped"] else "成员配置已变，请刷新后再试"
+                raise MobileError(409,"not_started",reason)
         server_notify_refresh(self.server, rid)
         self.publish_event("update", room_id=rid, force=True)
-        return {"ok": True}
+        return result
 
     def member_bridge_log(self, token, rid, agent_id):
         with self.store.lock:
@@ -2484,6 +2541,7 @@ class MobileGateway:
         """统一受保护写入口：先算实际动作与所需权限 -> 单事务落库业务+回执+审计 -> 通知两端刷新。"""
         from agentchat_core import HUMAN_ID, SYSTEM_ID, parse_mentions_detailed, server_notify_refresh
         import agentchat_delivery as delivery
+        import agentchat_tasks as tasks
 
         operation = field(data, "operationId", 100)
         if not OP_ID.fullmatch(operation):
@@ -2503,6 +2561,8 @@ class MobileGateway:
             except ValueError as exc:
                 raise MobileError(400, "bad_preferences", str(exc)) from exc
             fp_obj.update(round=expected, text=text, replyTo=reply, preferences=prefs)
+            if "handoffVersion" in data:
+                fp_obj["handoffVersion"] = data["handoffVersion"]
         elif action in ("pause", "resume", "reopen"):
             expected = number(data.get("controlVersion"))
             if expected is None:
@@ -2543,8 +2603,22 @@ class MobileGateway:
             task_text = field(data, "text", 4000, required=(task_act == "add"))
             task_id_v = number(data.get("taskId"), 0)
             task_done = bool(data.get("done", False))
-            task_dispatch = bool(data.get("dispatch", False))
+            task_dispatch = data.get("dispatch") is True
             task_assignee = field(data, "assignee", 80, required=False)
+            task_team = data.get("team") is True
+            task_round = number(data.get("taskRound"))
+            task_roster = data.get("taskRoster")
+            if task_roster is not None:
+                if not isinstance(task_roster, list) or any(
+                    not isinstance(row, list) or len(row) != 3 or not all(isinstance(v, str) for v in row)
+                    for row in task_roster
+                ):
+                    raise MobileError(400, "bad_input", "任务成员快照无效")
+                fp_obj["taskRoster"] = task_roster
+            if task_round is not None:
+                fp_obj["taskRound"] = task_round
+            if task_team:
+                fp_obj["team"] = True
             fp_obj.update(taskAction=task_act, text=task_text, taskId=task_id_v,
                           done=task_done, dispatch=task_dispatch, assignee=task_assignee)
         elif action == "final_confirm":
@@ -2627,7 +2701,8 @@ class MobileGateway:
                     members_cur = self.store.members(rid)
                     in_disc = self.store.collaboration.discussing(rid)
                     parsed = parse_mentions_detailed(text, members_cur)
-                    mentions = parsed["ids"]
+                    compose.check_submission(self.store, rid, data, parsed, members_cur)
+                    mentions = self.store.dispatch.authored_targets_in_tx(rid, parsed)
                     effects = self.store.dispatch.preview_message_effects_in_tx(
                         rid, "human", HUMAN_ID, mentions, simulated=False)
                     needs_dispatch = bool(effects["willInvoke"])
@@ -2639,7 +2714,6 @@ class MobileGateway:
                     else:
                         req_caps = ["write"]
                     self._access_in_tx(token, rid, req_caps, active=True)
-                    self._check_remote_guard_in_tx(needs_dispatch)
                     if prefs.get("model"):
                         approved_models = self._approved_models_for_targets_in_tx(rid, effects.get("targets") or mentions)
                         if str(prefs["model"]).strip() not in approved_models:
@@ -2648,9 +2722,11 @@ class MobileGateway:
                                 "手机端仅允许选用电脑端已探测并批准的模型，禁止任意指定未核准模型",
                                 extra={"approvedModels": sorted(approved_models)},
                             )
+                    if "handoffVersion" in data:
+                        compose.consume_in_tx(self.store, rid, data["handoffVersion"])
                     msg = self.store._insert_message_in_tx(
                         rid, "human", HUMAN_ID, "我", text,
-                        reply_to=reply or None, mentions=mentions)
+                        reply_to=reply or None, mentions=parsed["ids"], dispatch_targets=mentions)
                     message_id = msg["id"]
                     job_ids = [row[0] for row in conn.execute(
                         "SELECT job_id FROM dispatch_jobs WHERE room_id=? AND trigger_msg_id=? ORDER BY job_id",
@@ -2661,21 +2737,7 @@ class MobileGateway:
                             delivery.save(conn, rid, jid, prefs)
                             if j_aid:
                                 delivery.snapshot_queued(self.store, rid, j_aid[0], jid, override=prefs)
-                    if not in_disc and (parsed["matched"] or parsed["unmatched"]):
-                        by_id_m = {x["id"]: x for x in members_cur}
-                        disp_m, blk_m = [], []
-                        for m_aid in mentions:
-                            cfg_m = self.store.dispatch.member_config(rid, m_aid)
-                            nm_m = by_id_m.get(m_aid, {}).get("name", m_aid)
-                            if not cfg_m or cfg_m.get("listenMode") == "unconfirmed":
-                                blk_m.append({"agentId": m_aid, "name": nm_m, "reason": "成员未确认接入，请先配置监听"})
-                            else:
-                                disp_m.append({"agentId": m_aid, "name": nm_m})
-                        delivery.save_message_routing(
-                            self.store, rid, message_id,
-                            dispatched=disp_m, blocked=blk_m, unmatched=parsed["unmatched"], is_lead=False)
-                    if self.remote_guard.get("enabled") and job_ids:
-                        self.remote_guard["usedCalls"] = int(self.remote_guard.get("usedCalls") or 0) + len(job_ids)
+                    delivery.authored_receipt_in_tx(self.store, rid, msg, members_cur, parsed)
                     result = {
                         "messageId": message_id, "seq": msg["seq"], "jobIds": job_ids,
                         "round": expected, "discussing": in_disc,
@@ -2827,23 +2889,11 @@ class MobileGateway:
                         req_caps = ["write", "dispatch"] if task_dispatch else ["write"]
                         needs_dispatch = task_dispatch
                         self._access_in_tx(token, rid, req_caps, active=True)
-                        cur = conn.execute(
-                            "INSERT INTO tasks(room_id,text,done,created_by,created_at,done_at,assignee,status) "
-                            "VALUES(?,?,0,'mobile',?,0,?,'待办')",
-                            (rid, task_text, self._now_ms(), task_assignee),
-                        )
-                        tid_new = int(cur.lastrowid)
-                        job_ids = []
-                        if task_dispatch:
-                            members_cur = self.store.members(rid)
-                            m_ids = [m["id"] for m in members_cur if not task_assignee or m["name"] == task_assignee or m["id"] == task_assignee]
-                            msg = self.store._insert_message_in_tx(
-                                rid, "human", HUMAN_ID, "我", f"[动态任务 #{tid_new}] {task_text}",
-                                mentions=m_ids)
+                        tid_new, msg, job_ids = tasks.apply_in_tx(
+                            self.store, rid, task_text, "mobile", task_dispatch, task_assignee,
+                            task_team, task_roster, task_round)
+                        if msg:
                             message_id = msg["id"]
-                            job_ids = [r[0] for r in conn.execute(
-                                "SELECT job_id FROM dispatch_jobs WHERE room_id=? AND trigger_msg_id=?",
-                                (rid, message_id))]
                         result = {"taskId": tid_new, "jobIds": job_ids}
                         self._audit_in_tx(dev["id"], rid, "task_add", str(tid_new), f"dispatch={task_dispatch}")
                     else:
@@ -2855,7 +2905,7 @@ class MobileGateway:
                         conn.execute(
                             "UPDATE tasks SET done=?, done_at=?, status=? WHERE room_id=? AND id=?",
                             (1 if task_done else 0, self._now_ms() if task_done else 0,
-                             "已完成" if task_done else "待办", rid, task_id_v),
+                             "done" if task_done else "todo", rid, task_id_v),
                         )
                         result = {"taskId": task_id_v, "done": task_done}
                         self._audit_in_tx(dev["id"], rid, "task_toggle", str(task_id_v), str(task_done))
@@ -2922,9 +2972,31 @@ class MobileGateway:
                     else:
                         req_caps = ["write", "decide"]
                     self._access_in_tx(token, rid, req_caps, active=True)
-                    result = None  # 标记进入下方桥接执行
+                    if needs_dispatch:
+                        code, result = self.store.dispatch.resolve_unknown_job(
+                            rid, target_id, att_id, mver, res_act, defer_redispatch=True)
+                        if code != 200:
+                            raise MobileError(code, "resolve_failed", result.get("error", "任务核实失败"))
+                        self._audit_in_tx(dev["id"], rid, action, target_id, "")
+                        notify_needed = True
+                    else:
+                        result = None  # 核实已发送、取消、补交仍走原流程
 
                 if result is not None:
+                    # Charge only the actual new/reopened direct jobs. No charge for
+                    # replay, duplicate supplement, ordinary messages, or rejected items.
+                    charged = 0
+                    if action in ("messages", "discussion", "task"):
+                        charged = len(result.get("jobIds") or [])
+                    elif action == "supplement":
+                        charged = len(result.get("created") or [])
+                    elif action == "final_restore":
+                        charged = len(result.get("restored") or [])
+                    elif action == "job_resolve":
+                        charged = int(not result.get("idempotent"))
+                    if charged and not needs_dispatch:
+                        raise MobileError(409, "dispatch_changed", "派单对象已变化，请重新核对")
+                    self._check_remote_guard_in_tx(charged)
                     receipt = {"operationId": operation, **result}
                     conn.execute(
                         "INSERT INTO mobile_operations(device_id,room_id,operation_id,action,fingerprint,"
@@ -2932,6 +3004,8 @@ class MobileGateway:
                         (dev["id"], rid, operation, action, fingerprint, int(needs_dispatch),
                          json.dumps(req_caps), message_id, json.dumps(receipt, ensure_ascii=False), self._now_ms()))
                     conn.commit()
+                    if charged and self.remote_guard.get("enabled"):
+                        self.remote_guard["usedCalls"] += charged
                     if action == "pause" and message_id:
                         pause_version = self.record_pause(rid, targets)
             except MobileError:
@@ -2941,6 +3015,8 @@ class MobileGateway:
                 conn.rollback()
                 from agentchat_matrix import CollaborationError
                 from agentchat_artifacts import ArtifactError
+                if isinstance(exc, compose.ComposeError):
+                    raise MobileError(exc.status, exc.code, str(exc)) from exc
                 if isinstance(exc, CollaborationError):
                     raise MobileError(exc.status, "collaboration_error", str(exc)) from exc
                 if isinstance(exc, ArtifactError):

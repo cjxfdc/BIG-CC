@@ -17,6 +17,22 @@ class Snapshots:
     def __init__(self):
         self.lock = threading.Lock()
         self.cache = OrderedDict()
+        self.db_cache = OrderedDict()
+
+    def get_db_bundle(self, room_key, db_stamp):
+        with self.lock:
+            hit = self.db_cache.get(room_key)
+            if not hit or hit[0] != db_stamp:
+                return None
+            self.db_cache.move_to_end(room_key)
+            return hit[1]
+
+    def put_db_bundle(self, room_key, db_stamp, bundle):
+        with self.lock:
+            self.db_cache[room_key] = (db_stamp, bundle)
+            self.db_cache.move_to_end(room_key)
+            while len(self.db_cache) > 16:
+                self.db_cache.popitem(last=False)
 
     def unchanged(self, room, cursor, fast_key):
         if not cursor or fast_key is None:
@@ -28,10 +44,11 @@ class Snapshots:
             self.cache.move_to_end(cursor)
             return dict(cursor=cursor, state={})
 
-    def encode(self, room, cursor, state, fast_key=None):
-        fields = {k: _digest(v) for k, v in state.items() if k != 'messages'}
+    def encode(self, room, cursor, state, fast_key=None, pre_digests=None, pre_msg_ids=None):
+        pre = pre_digests or {}
+        fields = {k: (pre[k] if k in pre else _digest(v)) for k, v in state.items() if k != 'messages'}
         messages = state['messages']
-        ids = [(m['id'], _digest(m)) for m in messages]
+        ids = pre_msg_ids if pre_msg_ids is not None else [(m['id'], _digest(m)) for m in messages]
         current = secrets.token_hex(12)
         with self.lock:
             base = self.cache.get(cursor)
@@ -55,27 +72,24 @@ class Snapshots:
 
 
 def pending_mentions(store, room, members, cutoff):
-    unseen = {m['id']: m.get('lastRead') or 0 for m in members}
-    if not unseen:
+    """Only alert on an actual job awaiting pickup in the current room/round.
+
+    A mention can be a quote, a paused message, or a job already handled via
+    B relay or C polling. A member's chat read position cannot tell these apart.
+    """
+    if not room or not members:
         return []
-    found = set()
     with store.lock:
-        rows = store.conn.execute(
-            "SELECT seq,mentions FROM messages WHERE room_id=? AND seq>? AND ts<? "
-            "AND mentions NOT IN ('','[]') ORDER BY seq DESC", (room, min(unseen.values()), cutoff))
-        for seq, raw in rows:
-            try:
-                mentions = json.loads(raw or '[]')
-            except ValueError:
-                continue
-            if not isinstance(mentions, list):
-                continue
-            for aid in mentions:
-                if isinstance(aid, str) and aid in unseen and seq > unseen[aid]:
-                    found.add(aid)
-            if len(found) == len(unseen):
-                break
-    return [dict(id=m['id'], name=m['name']) for m in members if m['id'] in found]
+        discussion = int(store.collaboration.discussing(room))
+        waiting = {aid for aid, in store.conn.execute("""
+            SELECT m.agent_id FROM room_members m JOIN rooms r ON r.id=m.room_id
+            WHERE m.room_id=? AND COALESCE(r.archived,0)=0 AND COALESCE(r.paused,0)=0
+              AND COALESCE(r.final_delivery_seq,0)=0 AND COALESCE(r.status,'')!='ended'
+              AND EXISTS (SELECT 1 FROM dispatch_jobs j
+                   WHERE j.room_id=m.room_id AND j.agent_id=m.agent_id AND j.mode=m.listen_mode
+                     AND j.round_id=r.round_id AND j.status='pending' AND j.created_at<?
+                     AND (j.collaboration_kind IN ('discussion','plan'))=?)""",(room,cutoff,discussion))}
+    return [dict(id=m["id"],name=m["name"],mode=m.get("listenMode")) for m in members if m["id"] in waiting]
 
 
 class Diagnostics:

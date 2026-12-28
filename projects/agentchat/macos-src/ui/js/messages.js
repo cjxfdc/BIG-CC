@@ -147,6 +147,91 @@ function fmtMsgTime(ts, withSeconds = false) {
   return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
 }
 
+// Short messages share one toolbar. Approach from the lower half to use it below.
+document.addEventListener('pointermove', event => {
+  if (event.buttons || event.pointerType === 'touch') return;
+  const bubble = event.target.closest('.msg:not(.readable) .bubble');
+  if (!bubble) return;
+  const rect = bubble.getBoundingClientRect();
+  const bottom = event.clientY >= rect.top + rect.height / 2;
+  const msg = bubble.closest('.msg');
+  if (msg.classList.contains('tools-below') !== bottom) msg.classList.toggle('tools-below', bottom);
+}, {passive:true});
+
+// Keep numeric anchors only. A paragraph offset survives prepended history and reflow.
+const readingMarks = new Map();
+function readingKey(id) { return JSON.stringify([currentRoom, id]); }
+
+function readingPosition(body, top) {
+  const rect = body.getBoundingClientRect();
+  const mark = { offset:rect.top-top, width:rect.width, height:rect.height };
+  const nodes = body.children;
+  let lo = 0, hi = nodes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (nodes[mid].getBoundingClientRect().bottom < top + 48) lo = mid + 1;
+    else hi = mid;
+  }
+  if (nodes[lo]) {
+    mark.index = lo;
+    mark.delta = nodes[lo].getBoundingClientRect().top - top;
+  }
+  return mark;
+}
+
+function toggleReading(button, event) {
+  event.preventDefault();
+  const msg = button.closest('.msg');
+  const report = msg.querySelector('details.longReport');
+  const body = report.querySelector('.report-body');
+  const summary = report.querySelector('summary');
+  const feed = $('#feed');
+  const top = feed.getBoundingClientRect().top;
+  const key = readingKey(msg.id.slice(4));
+  const open = !report.open;
+  const mark = open ? readingMarks.get(key) : readingPosition(body, top);
+  if (!open) {
+    readingMarks.delete(key);
+    if (readingMarks.size >= 200) readingMarks.delete(readingMarks.keys().next().value);
+    readingMarks.set(key, mark);
+  }
+  report.open = open;
+  for (const btn of msg.querySelectorAll('button[data-ac-click="toggleReading"]')) {
+    btn.textContent = open ? '折叠' : '展开';
+    btn.setAttribute('aria-expanded', String(open));
+  }
+  const align = (el, offset) => {
+    feed.scrollTop += (el.getBoundingClientRect().top - top - offset) / (feed.getBoundingClientRect().height / feed.offsetHeight || 1);
+  };
+  if (!open) {
+    summary.querySelector('.report-hint').textContent = '继续阅读';
+    summary.focus({preventScroll:true});
+    align(msg, 10);
+  } else if (mark) {
+    const rect = body.getBoundingClientRect();
+    const node = body.children[mark.index];
+    if (Math.abs(rect.width-mark.width)<1 && Math.abs(rect.height-mark.height)<1) {
+      align(body, Math.min(mark.offset, feed.clientHeight - 48));
+    } else if (node && mark.index > 0) {
+      align(node, mark.delta);
+    } else {
+      align(body, mark.offset < 0 ? mark.offset * rect.height / Math.max(mark.height, 1) : mark.offset);
+    }
+  } else {
+    align(msg, 10);
+  }
+  watchScroll();
+}
+
+function renderReport(m, open, mark) {
+  return '<details class="longReport"' + (open ? ' open' : '') + '>' +
+    '<summary data-ac-click="toggleReading"><span class="report-hint">' +
+    (mark ? '继续阅读' : '展开全文') + '</span> · ' + m.text.length +
+    ' 字<span class="report-preview">' + esc(m.text.slice(0,175)) + '…</span></summary>' +
+    '<div class="report-body">' + renderMd(m.text) + '</div></details>';
+}
+
+
 function bubble(m) {
   if (m.authorType === 'system') return `<div class="sys" id="msg-${m.id}"><span>${esc(m.text)}</span></div>`;
   const me = m.authorType === 'human';
@@ -158,10 +243,24 @@ function bubble(m) {
   const meBadge = mentionMe ? '<span class="metag">@你</span>' : '';
   const finalBadge = finalDeliv ? '<span class="finaltag">✅ 终稿已交付 · 待你拍板</span>' : '';
   const thoughtHtml = renderThoughtFold(m.thought);
-  const html = m.text.length>1500 ? '<details class="longReport"><summary>'+esc(m.text.slice(0,175))+'… 展开全文（'+m.text.length+' 字）</summary>'+renderMd(m.text)+'</details>':renderMd(m.text);
+  const lines = (m.text.match(/\n/g) || []).length;
+  const readable = m.text.length > 360 || lines >= 7;
+  const mark = readable && readingMarks.get(readingKey(m.id));
+  const open = readable && !mark && m.text.length <= 1500 && lines < 28;
+  const html = readable ? renderReport(m, open, mark) : renderMd(m.text);
   const delivHtml = renderDeliverableBar(m);
   const routingHtml = renderRoutingBar(m);
-  const raw = esc(JSON.stringify(m.text));
+  const fold = readable ? '<button class="report-toggle" data-ac-click="toggleReading" aria-expanded="' +
+    open + '">' + (open ? '折叠' : '展开') + '</button>' : '';
+  const actions = where => `      <div class="msgacts ${where}" role="group" aria-label="消息操作">
+        <button data-ac-click="setReply" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="引用回复：把这条消息作为引用背景，接着向下追问或补充">回复</button>
+        <button class="${m.pinned ? 'pinned' : ''}" data-ac-click="togglePin" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="${m.pinned ? '取消置顶这条结论' : '置顶关键结论：固定显示在聊天区顶部，方便随时回看'}">${m.pinned ? '已置顶' : '置顶'}</button>
+        <button data-ac-click="msgToTask" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="转为动态任务：把这条消息加入右侧任务清单，未完成任务会自动同步给所有 Agent">转任务</button>
+        <button data-ac-click="copyMsg" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="复制这条消息的完整纯文本内容">复制</button>
+        <button class="danger-act" data-ac-click="recallMsg" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="撤回消息：从当前对话中删除，不再进入后续 Agent 上下文；撤回自己发的消息会自动放回输入框方便修改重发">撤回</button>
+        ${fold}
+      </div>
+`;
   let quoteHtml = '';
   if (m.replyTo) {
     const ref = (state.messages || []).find((x) => x.id === m.replyTo);
@@ -172,19 +271,14 @@ function bubble(m) {
   const avHtml = me
     ? `<span class="av me">我</span>`
     : `<span class="av" style="--h:${avHue(m.authorName)}">${esc(avGlyph(m.authorName))}</span>`;
-  const isLong = String(m.text || '').length > 140 || (String(m.text || '').match(/\n/g) || []).length >= 4;
-  return `<div class="msg ${me ? 'me' : ''} ${isLong ? 'long' : ''} ${m.simulated ? 'sim' : ''} ${mentionMe ? 'mention-me' : ''}" id="msg-${m.id}">
+  const isLong = m.text.length > 140 || lines >= 4;
+  return `<div class="msg ${readable ? "readable" : ""} ${me ? 'me' : ''} ${isLong ? 'long' : ''} ${m.simulated ? 'sim' : ''} ${mentionMe ? 'mention-me' : ''}" id="msg-${m.id}">
     ${avHtml}
     <div class="mcol">
       <div class="who"><b>${esc(m.authorName)}</b>${role}${sim}${meBadge}${finalBadge}<span class="msg-ts" title="${esc(fmtMsgTime(m.ts, true))}">${esc(fmtMsgTime(m.ts))}</span><span class="seq">#${m.seq}</span></div>
-      <div class="msgacts">
-        <button data-ac-click="setReply" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="引用回复：把这条消息作为引用背景，接着向下追问或补充">回复</button>
-        <button class="${m.pinned ? 'pinned' : ''}" data-ac-click="togglePin" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="${m.pinned ? '取消置顶这条结论' : '置顶关键结论：固定显示在聊天区顶部，方便随时回看'}">${m.pinned ? '已置顶' : '置顶'}</button>
-        <button data-ac-click="msgToTask" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="转为动态任务：把这条消息加入右侧任务清单，未完成任务会自动同步给所有 Agent">转任务</button>
-        <button data-ac-click="copyMsg" data-ac-click-0="${raw}" data-tip="复制这条消息的完整纯文本内容">复制</button>
-        <button class="danger-act" data-ac-click="recallMsg" data-ac-click-0="${esc(JSON.stringify(m.id))}" data-tip="撤回消息：从当前对话中删除，不再进入后续 Agent 上下文；撤回自己发的消息会自动放回输入框方便修改重发">撤回</button>
-      </div>
+      ${actions("actions-top")}
       <div class="bubble md">${thoughtHtml}${quoteHtml}${html}${delivHtml}${routingHtml}</div>
+      ${readable ? actions("actions-bottom") : ""}
     </div>
   </div>`;
 }
@@ -364,6 +458,7 @@ function speakNew() {
 /* ---------- 任务列表（无限量添加） ---------- */
 let lastTasksSig = '';
 function toggleDrawer(open = !drawerOpen) {
+  if (open) toggleTeamPanel(false);
   drawerOpen = open;
   $('#drawer').classList.toggle('show', drawerOpen);
   document.body.classList.toggle('drawer-open', drawerOpen);
@@ -371,7 +466,7 @@ function toggleDrawer(open = !drawerOpen) {
 }
 function renderTasks() {
   const tasks = state.tasks || [];
-  const tSig = `${currentRoom}|` + tasks.map((t) => `${t.id}:${t.done ? 1 : 0}:${t.status || ''}:${t.assignee || ''}:${t.text || ''}`).join('|');
+  const tSig = `${currentRoom}|${$('#taskAssignee').dataset.sig}|` + tasks.map((t) => `${t.id}:${t.done ? 1 : 0}:${t.status || ''}:${t.assignee || ''}:${t.text || ''}`).join('|');
   if (tSig === lastTasksSig) return;
   lastTasksSig = tSig;
   const box = $('#taskList');
@@ -387,7 +482,8 @@ function renderTasks() {
            ${t.assignee ? `<span class="tass">@${esc(t.assignee)}</span>` : ''}
          </div>
        </div>
-       ${t.done ? '' : `<button type="button" class="tgo" data-ac-click="dispatchTask" data-ac-click-0="${t.id}" aria-label="派发任务" data-tip="一键派发到群里（@负责人开干）">${ico('send-up')}</button>`}
+       ${!t.done && st==='todo' && !t.assignee ? `<select class="task-recipient" aria-label="任务 ${t.id} 执行人">${taskOptionsHtml()}</select>` : ''}
+       ${t.done || st==='doing' ? '' : `<button type="button" class="tgo" data-ac-click="dispatchTask" data-ac-click-0="${t.id}" aria-label="派发任务" data-tip="一键派发到群里（@负责人开干）">${ico('send-up')}</button>`}
        <button type="button" class="tdel" data-ac-click="delTask" data-ac-click-0="${t.id}" aria-label="删除任务" title="删除">✕</button>
      </div>`;
   }).join('')
@@ -398,9 +494,15 @@ function renderTasks() {
 }
 const pendingAttachments = { chat: [], task: [], wizard: [] };
 let activeAttachTarget = 'chat';
+let activeAttachRoom = '';
+function targetRoom(target) {
+  return target==='wizard' ? (typeof wizRoomId!=='undefined' && wizRoomId || '') : currentRoom;
+}
 
 function pickAttachments(target) {
   activeAttachTarget = target || 'chat';
+  activeAttachRoom = targetRoom(activeAttachTarget);
+  if (!activeAttachRoom) {toast('请先保存空间再加附件');return;}
   const fi = $('#attachFileInput');
   if (!fi) return;
   fi.value = '';
@@ -433,39 +535,58 @@ function _formatAttachLines(list) {
 async function uploadFilesToTarget(fileList, target) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
-  const rid = currentRoom || (wizState && wizState.roomId) || '';
-  for (const f of files) {
-    try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const rd = new FileReader();
-        rd.onload = () => resolve(rd.result);
-        rd.onerror = () => reject(new Error('读取本地文件失败'));
-        rd.readAsDataURL(f);
-      });
-      const fname = f.name || (`pasted_${Date.now()}.png`);
-      const res = await api('/api/human/upload', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomId: rid, filename: fname, dataBase64: dataUrl }),
-      });
-      if (res && res.ok) {
-        if (target === 'wizard') {
-          const ta = $('#wPromptText');
-          const line = res.isImage ? `![${res.name}](${res.fileUri})` : `[${res.name}](${res.fileUri})`;
-          if (ta) {
-            ta.value = (ta.value ? ta.value.replace(/\s+$/, '') + '\n' : '') + line;
-            if (typeof saveWizDraft === 'function') saveWizDraft();
+  const rid = targetRoom(target);
+  if (!rid) {toast('请先保存空间再加附件');return;}
+  if (target==='task' && pendingTaskRequests.get(rid)?.busy) {toast('等当前任务受理后再添加附件');return;}
+  const key=rid+'/'+target;
+  fileTransfers.set(key,(fileTransfers.get(key)||0)+1);
+  try {
+    for (const f of files) {
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const rd = new FileReader();
+          rd.onload = () => resolve(rd.result);
+          rd.onerror = () => reject(new Error('读取本地文件失败'));
+          rd.readAsDataURL(f);
+        });
+        const fname = f.name || (`pasted_${Date.now()}.png`);
+        const res = await api('/api/human/upload', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomId: rid, filename: fname, dataBase64: dataUrl }),
+        });
+        if (res && res.ok) {
+          if (target === 'wizard') {
+            if (rid!==targetRoom(target) || !$('#wizardMask')?.classList.contains('show')) {
+              toast('已离开原向导，附件未加入新空间');continue;
+            }
+            const ta = $('#wPromptText');
+            const line = res.isImage ? `![${res.name}](${res.fileUri})` : `[${res.name}](${res.fileUri})`;
+            if (ta) {
+              ta.value = (ta.value ? ta.value.replace(/\s+$/, '') + '\n' : '') + line;
+              if (typeof saveWizDraft === 'function') saveWizDraft();
+            }
+            pendingAttachments.wizard.push(res);
+            renderAttachBar('wizard');
+          } else if (rid!==currentRoom || (target==='task' && $('#taskInput').dataset.rid!==rid)) {
+            if (target==='task') taskDraft(rid).files.push(res);
+            else {
+              const d = roomDraftByRoom[rid] ||= {rawText:'',attachments:[],replySnap:null};
+              d.attachments.push(res);
+            }
+            toast('附件已放回原空间草稿');continue;
+          } else {
+            pendingAttachments[target].push(res);
+            renderAttachBar(target);
           }
-          pendingAttachments.wizard.push(res);
-          renderAttachBar('wizard');
-        } else {
-          pendingAttachments[target].push(res);
-          renderAttachBar(target);
+          toast(`📎 已附加：${res.name}`);
         }
-        toast(`📎 已附加：${res.name}`);
+      } catch (err) {
+        toast('附件上传失败：' + (err.message || err));
       }
-    } catch (err) {
-      toast('附件上传失败：' + (err.message || err));
     }
+  } finally {
+    const n=fileTransfers.get(key)-1;
+    if (n>0) fileTransfers.set(key,n); else fileTransfers.delete(key);
   }
 }
 
@@ -508,7 +629,12 @@ function _bindPasteAndDrop(el, target) {
 
 if ($('#attachFileInput')) {
   $('#attachFileInput').addEventListener('change', (e) => {
-    if (e.target.files && e.target.files.length) uploadFilesToTarget(e.target.files, activeAttachTarget);
+    if (e.target.files && e.target.files.length) {
+      if (!activeAttachRoom || activeAttachRoom!==targetRoom(activeAttachTarget)) {
+        toast('空间已变化，未上传文件');return;
+      }
+      uploadFilesToTarget(e.target.files, activeAttachTarget);
+    }
   });
 }
 _bindPasteAndDrop($('#chatInputCard'), 'chat');
@@ -541,33 +667,130 @@ document.querySelectorAll('.mask').forEach((mask) => {
   }
 });
 
-async function addTask(dispatch) {
-  const rawText = $('#taskInput').value.trim();
-  const attLines = _formatAttachLines(pendingAttachments.task);
-  const text = [rawText, attLines].filter(Boolean).join('\n');
-  if (!text || !currentRoom) return;
-  const assignee = $('#taskAssignee') ? $('#taskAssignee').value : '';
-  $('#taskInput').value = '';
-  pendingAttachments.task.length = 0;
-  renderAttachBar('task');
-  try {
-    await api('/api/human/tasks', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: currentRoom, text, assignee, dispatch: !!dispatch }),
-    });
-    if (dispatch) toast('已添加并派发到群聊');
-    refresh();
-  } catch (e) { toast('添加失败：' + e.message); }
+const pcTaskDrafts = new Map();
+const pendingTaskRequests = new Map();
+const fileTransfers = new Map();
+const uploadingTo = (rid, target) => fileTransfers.get(rid + '/' + target) > 0;
+function taskDraft(rid) {
+  if (!pcTaskDrafts.has(rid)) pcTaskDrafts.set(rid, {text:'', files:[], selected:''});
+  return pcTaskDrafts.get(rid);
 }
-async function dispatchTask(id) {
-  try {
-    await api('/api/human/tasks/dispatch', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ taskId: id }),
-    });
-    toast('已派发到群聊');
-    refresh();
-  } catch (e) { toast('派发失败：' + e.message); }
+const taskOptionsHtml = () => '<option value="">选择执行人</option>' +
+  (state?.members||[]).map(m => `<option value="${esc(m.id)}" ${m.listenMode==='unconfirmed'?'disabled':''}>@${esc(m.name)}${m.listenMode==='unconfirmed'?' · 未接入':''}</option>`).join('') +
+  '<option value="@all">发给全部成员</option>';
+function renderTaskComposer(rid) {
+  const input = $('#taskInput'), sel = $('#taskAssignee'), d = taskDraft(rid);
+  const ready = !!rid && state?.room?.id === rid;
+  if (input.dataset.rid !== (rid || '')) {
+    input.dataset.rid = rid || '';
+    input.value = d.text;
+    pendingAttachments.task = d.files;
+    renderAttachBar('task');
+  }
+  const sig = ready ? JSON.stringify([rid, state.members.map(m=>[m.id,m.name,m.listenMode])]) : '';
+  if (sel.dataset.sig !== sig || sel.value !== d.selected) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = ready ? taskOptionsHtml() : '<option value="">正在同步…</option>';
+    if (ready && ![...sel.options].some(o=>o.value===d.selected && !o.disabled)) d.selected = '';
+    sel.value = ready ? d.selected : '';
+  }
+  const busy = !!pendingTaskRequests.get(rid)?.busy;
+  for (const el of document.querySelectorAll('#taskAddBox input,#taskAddBox select,#taskAddBox button')) {
+    el.disabled = !ready || busy;
+  }
+}
+$('#taskInput').addEventListener('input', e=>{
+  const rid = e.target.dataset.rid;
+  if (rid && rid === currentRoom) taskDraft(rid).text = e.target.value;
+});
+$('#taskAssignee').addEventListener('change', e=>{
+  if (currentRoom && state?.room?.id===currentRoom) taskDraft(currentRoom).selected = e.target.value;
+});
+
+function taskContext(rid) {
+  return {roomId:rid, taskRound:state.room.roundId,
+    taskRoster:state.members.map(m=>[m.id,m.name,m.listenMode])};
+}
+function requestTask(rid, data, existing) {
+  const key = existing ? rid + ':' + data.taskId : rid;
+  const prior = pendingTaskRequests.get(key);
+  if (prior?.busy || !rid || currentRoom !== rid || state.room.id !== rid) return;
+  const signature=JSON.stringify(data);
+  const issue=async()=>{
+    if (rid!==currentRoom || pendingTaskRequests.get(key)?.busy) return;
+    const pending = {signature,busy:true,operationId: prior?.signature===signature ?
+      prior.operationId : crypto.randomUUID().replaceAll('-','')};
+    pendingTaskRequests.set(key,pending);
+    renderTaskComposer(rid);
+    try {
+      const res = await api(existing?'/api/human/tasks/dispatch':'/api/human/tasks',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...data,operationId:pending.operationId}),
+      });
+      if (!res?.taskId || !Array.isArray(res.jobIds)) throw Error('未能核实任务回执');
+      pendingTaskRequests.delete(key);
+      if (!existing) {
+        const d=taskDraft(rid);
+        const text=[d.text.trim(),_formatAttachLines(d.files)].filter(Boolean).join('\n');
+        if (text===data.text) {
+          d.text=''; d.files.length=0; d.selected='';
+          if (rid===currentRoom) { $('#taskInput').value='';renderAttachBar('task'); }
+        }
+      }
+      const n=res.jobIds.length;
+      toast((res.replayed?'已核实原单 · ':'')+(n?`已派出 ${n} 单`:'已记待办'));
+      if (currentRoom===rid) refresh().catch(()=>toast('已受理，请稍后刷新'));
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500) {
+        pendingTaskRequests.delete(key);
+        toast(e.message);
+        if (e.code==='task_changed'||e.code==='task_already_sent') refresh();
+      } else toast('回执未确认，已保留原稿。原内容再次提交会沿用原单号。');
+    } finally {
+      pending.busy=false;
+      if (currentRoom===rid) renderTaskComposer(rid);
+    }
+  };
+  if (data.team && (existing || data.dispatch)) {
+    const people = data.taskRoster.map(row=>row[1]);
+    if (!people.length) {toast('本空间还没有成员');return;}
+    askConfirm('发给全部成员？',`将为${people.join('、')}分别派发，共 ${people.length} 单。`, issue);
+  } else return issue();
+}
+function taskTarget(selected,text,control) {
+  if (selected==='@all') return {team:true};
+  if (selected) return {assignee:selected};
+  if (/[@＠]\**(?:all|全体|所有人)/i.test(text)) return {team:true};
+  if (/(?:^|[^a-zA-Z0-9._%+-])[@＠]/.test(text)) return {};
+  control.focus();
+  try {control.showPicker?.();} catch (_) {}
+  toast('请选择执行人或在任务中 @成员');
+  return null;
+}
+function addTask(dispatch) {
+  const rid=currentRoom;
+  if (!rid || state.room?.id!==rid || $('#taskInput').dataset.rid!==rid) return;
+  if (uploadingTo(rid,'task')) {toast('请稍候，附件仍在上传');return;}
+  const d=taskDraft(rid);
+  d.text=$('#taskInput').value;
+  const text=[d.text.trim(),_formatAttachLines(d.files)].filter(Boolean).join('\n');
+  if (!text) {$('#taskInput').focus();return;}
+  const ctl=$('#taskAssignee');
+  const target=dispatch?taskTarget(ctl.value,text,ctl):{assignee:ctl.value==='@all'?'':ctl.value};
+  if (!target) return;
+  return requestTask(rid,{...(dispatch?taskContext(rid):{roomId:rid}),text,dispatch, ...target},false);
+}
+function dispatchTask(id) {
+  const task=state?.tasks?.find(t=>t.id===Number(id)), rid=currentRoom;
+  if (!task || task.done || !rid || state.room.id!==rid) return;
+  let target={};
+  if (!task.assignee) {
+    const ctl=document.querySelector('[data-task-id="'+task.id+'"] .task-recipient');
+    if (!ctl) return;
+    target=taskTarget(ctl.value,task.text,ctl);
+    if (!target) return;
+  }
+  return requestTask(rid,{...taskContext(rid),taskId:task.id,...target},true);
 }
 async function cycleTaskStatus(id, cur) {
   const next = cur === 'todo' ? 'doing' : (cur === 'doing' ? 'done' : 'todo');
@@ -640,6 +863,7 @@ function _saveCurrentRoomDraft(rid) {
 }
 
 function _applyRoomDraft(rid) {
+  renderTaskComposer(rid);
   const inp = $('#input');
   const d = roomDraftByRoom[rid] || null;
   if (inp) {

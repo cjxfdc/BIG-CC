@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/ui/collaboration.css">
 <link rel="stylesheet" href="/ui/workbench.css">
 <link rel="stylesheet" href="/ui/mobile-admin.css">
+<link rel="stylesheet" href="/ui/workspace-tools.css">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
@@ -48,6 +49,7 @@
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
   <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z"/></symbol>
   <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 14l3-9h12l3 9v5H3zM3 14h5l1 2h6l1-2h5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-send-up" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4zM22 2 11 13"/></symbol>
 </svg>
@@ -60,6 +62,7 @@
   <nav class="side-nav" aria-label="工作台入口">
     <button type="button" class="ghost" id="matrixBtn" data-ac-click="openMatrix" data-tip="跨空间协作中心与工作流模板（Ctrl+Shift+M）"><svg class="ic sm"><use href="#i-grid"/></svg>协作中心 · Matrix</button>
     <button type="button" class="ghost" id="inboxBtn" data-ac-click="openInbox" data-tip="所有空间待拍板、待核实与代传事项（Ctrl+Shift+I）"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount" data-nonzero="0"></b></button>
+    <button type="button" class="ghost" id="wtDelivery" data-tip="跨空间查看新交付，定位正式回帖或代传原文"><svg class="ic sm"><use href="#i-inbox"/></svg>交付动态 <b></b></button>
     <button type="button" class="ghost" id="mobileBtn" data-ac-click="openMobileAdmin" data-tip="配置私网 HTTPS 远程手机控制、扫码配对与分空间权限管理"><svg class="ic sm"><use href="#i-link"/></svg>远程手机控制 <b id="mobileStatusBadge" data-on="0"></b></button>
   </nav>
   <div class="sidefilter">
@@ -101,6 +104,7 @@
         <div class="morepop mempop" id="membersPop"></div>
       </div>
       <div class="hacts">
+        <button type="button" class="ghost" id="teamToggle" aria-label="协作侧栏" aria-expanded="false" aria-controls="teamPanel" data-ac-click="toggleTeamPanel" data-tip="管理成员、工作目录与分工"><svg class="ic sm"><use href="#i-panel"/></svg><span>协作</span></button>
         <button type="button" id="guardBtn" class="guardpill" aria-label="本群 Token 与进程监控" data-ac-click="openGuardModal" data-tip="查看当前对话的 Token 消耗、省 token 拦截统计，以及每个成员的后台监听进程监控"><svg class="ic sm"><use href="#i-bolt"/></svg><span>0次</span></button>
         <button type="button" id="roomPauseBtn" class="ghost" aria-label="暂停或恢复当前对话" data-ac-click="toggleRoomPause" data-tip="仅暂停/熔断当前对话的参与对象（不影响其他空间），防止失控消耗"><svg class="ic sm"><use href="#i-pause"/></svg><span class="lbl">暂停</span></button>
         <button type="button" id="taskBtn" class="ghost" aria-label="动态任务列表" data-ac-click="toggleDrawer" data-tip="打开动态任务列表（Ctrl+Shift+T）：可临时增删任务、指派负责人并一键派发到群聊"><svg class="ic sm"><use href="#i-tasks"/></svg><span class="lbl">任务</span><span id="taskCount"></span></button>
@@ -130,6 +134,15 @@
         </div>
       </div>
     </div>
+    <section id="teamPanel" aria-label="协作侧栏" hidden>
+      <div class="team-heading"><strong>空间协作</strong>
+        <button type="button" class="ghost iconbtn" aria-label="关闭协作侧栏" data-ac-click="toggleTeamPanel">✕</button>
+      </div>
+      <div class="team-overview"><span id="teamLead"></span>
+        <button type="button" class="ghost" id="teamSetup" data-ac-click="openWizardForCurrentMembers">配置成员</button>
+      </div>
+  <section id="collaborationBar" class="collaboration-bar" hidden aria-label="协作讨论与派单"></section>
+      <div class="team-caption">角色与工作目录</div>
     <div class="header-sub" id="headerSub">
       <div class="members-row" id="membersRow">
         <div class="members-shell" id="membersShell">
@@ -143,8 +156,8 @@
       </div>
       <div class="members-resize-y" id="membersResizeY" title="上下拖拽调整角色状态栏高度（双击恢复默认）" aria-label="调整角色状态栏高度"></div>
     </div>
+    </section>
   </header>
-  <section id="collaborationBar" class="collaboration-bar" hidden aria-label="协作讨论与派单"></section>
   <div class="pinbar" id="pinBar"></div>
   <div class="banner" id="banner"></div>
   <div class="banner" id="desktopUpdateBanner" style="display:none">
@@ -165,6 +178,8 @@
   <div class="composer">
     <div class="quickbar" id="quickAtBar"></div>
     <div class="tplbar" id="tplBar"></div>
+    <button type="button" id="wtSavedSend" hidden></button>
+    <button type="button" id="wtHandoff" hidden></button>
     <div class="replybar" id="replyBar"><span class="rt" id="replyText"></span><button type="button" class="ghost iconbtn" aria-label="取消引用回复" style="width:22px;height:22px" data-ac-click="clearReply">✕</button></div>
     <div class="inputwrap inputcard" id="chatInputCard">
       <div class="atpop" id="atPop"></div>
@@ -194,14 +209,14 @@
   <div class="taskadd" id="taskAddBox">
     <div class="attach-bar" id="taskAttachBar" style="padding:0 0 6px"></div>
     <div class="taskadd-row" style="gap:6px;flex-wrap:nowrap">
-      <input type="text" id="taskInput" placeholder="输入新任务（支持 Ctrl+V 粘贴图片或拖拽文件），回车发布" style="flex:1;min-width:0">
+      <input type="text" id="taskInput" aria-label="任务内容" placeholder="写任务或 @成员，回车记待办" maxlength="20000" style="flex:1;min-width:0">
       <button type="button" class="ghost" style="padding:0 9px;white-space:nowrap" data-ac-click="pickAttachments" data-ac-arg="task" data-tip="为该任务附加图片、文档或其他参考资料"><svg class="ic sm"><use href="#i-clip"/></svg>附件</button>
     </div>
     <div class="taskadd-row" style="margin-top:4px">
-      <select id="taskAssignee"><option value="">负责人：全员认领(@all)</option></select>
+      <select id="taskAssignee" aria-label="执行人"><option value="">选择执行人</option></select>
       <div class="taskadd-actions">
         <button type="button" class="ghost" data-ac-click="addTaskOnly" data-tip="仅记录到右侧任务清单，暂不在群里 @ 提醒">仅记录</button>
-        <button type="button" class="primary" data-ac-click="addTaskAndDispatch" data-tip="添加到清单并立即在群里 @ 负责人（未指定则 @all）开工"><svg class="ic sm"><use href="#i-send-up"/></svg>发布并 @</button>
+        <button type="button" class="primary" data-ac-click="addTaskAndDispatch" data-tip="派给所选执行人或正文中点名的成员（Ctrl+回车）"><svg class="ic sm"><use href="#i-send-up"/></svg>派发</button>
       </div>
     </div>
   </div>
@@ -844,6 +859,8 @@
       <div id="wRegisterActions" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
         <button class="primary" data-ac-click="wizAddRoleAndKeep">🚀 登记并拉起该 Agent（复制唤醒引导词）</button>
         <button data-ac-click="wizAddRoleDone">📋 仅登记并复制接入说明</button>
+        <button type="button" data-ac-click="wizQuickFillTeam" title="新增缺少的主笔、核对员和挑刺者，保留原有成员配置，接单时启动">配齐三人团队</button>
+        <label><input type="checkbox" id="wizTeamEdit"> 允许新增托管成员编辑项目文件</label>
       </div>
       <div class="acts" id="wEditActions" hidden>
         <button type="button" class="primary" data-ac-click="saveWizardMember">保存成员修改</button>
@@ -906,14 +923,17 @@
       </label>
     </div>
     <div class="field">
-      <label>映射本机目录（可选）</label>
+      <label>映射本机目录（可选，一键配齐团队时留空会自动创建专属目录）</label>
       <div class="dirrow">
         <input type="text" id="newDir" placeholder="选择本地项目文件夹（选填）">
+        <button type="button" data-ac-click="autoFillNewRoomDir" title="在文档目录下自动创建干净独立的专属工作文件夹">✨ 自动建目录</button>
         <button data-ac-click="pickDir">选择文件夹</button>
       </div>
     </div>
+    <div class="field"><label><input type="checkbox" id="newTeamEdit"> 组队时允许新增托管成员编辑项目文件</label></div>
     <div class="acts">
       <button class="ghost" data-ac-click="closeAll">取消</button>
+      <button type="button" data-ac-click="createRoomWithTeam" title="主笔、核对员、挑刺者。接到任务时再启动已接入的客户端。">创建并配齐团队</button>
       <button class="primary" data-ac-click="createRoom">创建</button>
     </div>
   </div>
@@ -1282,5 +1302,7 @@
 <script src="/ui/matrix.js"></script>
 <script src="/ui/verification.js"></script>
 <script src="/ui/updates.js"></script>
+<script src="/ui/workspace-tools.js"></script>
+<script src="/ui/js/workspace.js"></script>
 </body>
 </html>

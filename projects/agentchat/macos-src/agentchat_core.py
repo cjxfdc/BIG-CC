@@ -314,6 +314,8 @@ class AgentChatServer:
         self.store = store
         self.host = host
         self.cond = threading.Condition()
+        self._wake_lock = threading.Lock()
+        self._waking = {}
         self.events = Events()
         self.snapshots = Snapshots()
         self.probes = Diagnostics(self)
@@ -388,7 +390,7 @@ class AgentChatServer:
 
     def notify_push_pending(self, rid):
         """严格在 SQLite commit() 之后发送脱敏的 push_pending SSE 计数事件。"""
-        if not rid:
+        if not rid or not self.events.subscribed(rid):
             return
         try:
             snap = self.store.dispatch.list_push_items(rid)
@@ -647,6 +649,156 @@ class AgentChatServer:
             server_notify_refresh(self, rid)
         return ok
 
+    def _may_wake(self):
+        return self.runner is not None and not self.closing and not getattr(self.updates, "exit_status", "")
+
+    def wake_pending_rooms(self):
+        """Recover only already queued, explicitly enabled A members after startup."""
+        if not self._may_wake():
+            return
+        try:
+            with self.store.lock:
+                rooms = self.store.conn.execute(
+                    "SELECT DISTINCT room_id FROM dispatch_jobs INDEXED BY board_wake341 "
+                    "WHERE mode='headless_cli' AND status='pending'").fetchall()
+            for rid, in rooms:
+                self.request_wake(rid)
+        except Exception:
+            _diagnostics.failure()
+
+    def request_wake(self, rid):
+        """Coalesce concurrent events per room without blocking the HTTP response."""
+        if not rid or not self._may_wake():
+            return
+        try:
+            with self.store.lock:
+                if self.store.conn.in_transaction or not self.store.conn.execute(
+                    "SELECT 1 FROM dispatch_jobs INDEXED BY board_wake341 "
+                    "WHERE room_id=? AND mode='headless_cli' AND status='pending' LIMIT 1",
+                    (rid,)).fetchone():
+                    return
+            with self._wake_lock:
+                if rid in self._waking:
+                    self._waking[rid] = True
+                    return
+                self._waking[rid] = False
+            def wake():
+                try:
+                    # A quick pause/resume may arrive during process cleanup.
+                    for n in range(24):
+                        stopping = self.ensure_autostart_bridges(rid)
+                        with self._wake_lock:
+                            if not self._waking.get(rid) and not stopping:
+                                self._waking.pop(rid, None)
+                                return
+                            self._waking[rid] = False
+                        if stopping:
+                            time.sleep(0.25)
+                except Exception:
+                    _diagnostics.failure()
+                with self._wake_lock:
+                    self._waking.pop(rid, None)
+            threading.Thread(target=wake, name="pending-bridge", daemon=True).start()
+        except Exception:
+            _diagnostics.failure()
+
+    def start_configured_bridges(self, rid, only="", waiting_only=False):
+        """Desktop and mobile batch start never guess a command or change a listening mode."""
+        started, running, skipped = [], [], []
+        with self.store.lock:
+            cfgs = self.store.get_bridge_cfgs()
+            room = self.store.room(rid)
+            members = self.store.members(rid)
+            waiting = {m["id"] for m in pending_mentions(self.store,rid,members,now_ms()-120000)} if waiting_only else None
+            for m in members:
+                if waiting is not None and m["id"] not in waiting:
+                    continue
+                aid, name = m["id"], m["name"]
+                if (only and only!=aid) or m.get("listenMode")!="headless_cli":
+                    continue
+                cfg = cfgs.get(rid + ":" + aid) or {}
+                cmd = (cfg.get("cmd") or "").strip()
+                reason = ""
+                if not cmd:
+                    reason = "请在电脑端配置启动命令"
+                elif not self._may_wake() or not room or room.get("archived") or self.is_room_ended(rid):
+                    reason = "空间或服务已停止"
+                else:
+                    guard = self.store.check_guard(rid,aid)
+                    if not guard["allowed"]:
+                        reason = guard["reason"]
+                if reason:
+                    skipped.append(dict(name=name,reason=reason))
+                    continue
+                try:
+                    result = self.runner.start(
+                        rid,aid,cmd,preset=cfg.get("preset",""),cooldown=cfg.get("cooldown",0),
+                        hop_limit=cfg.get("hopLimit",0),max_reply=cfg.get("maxReply",0),
+                        resume=bool(cfg.get("resume")),only_idle=True)
+                except Exception:
+                    _diagnostics.failure()
+                    skipped.append(dict(name=name,reason="启动失败，请检查电脑端的成员配置"))
+                    continue
+                if result.get("pid"):
+                    started.append(name)
+                elif (self.runner.status(aid,room_id=rid) or {}).get("running"):
+                    running.append(name)
+                else:
+                    skipped.append(dict(name=name,reason="成员正在切换或停止，请稍后再试"))
+                    continue
+                if cfg.get("autoStart") is not True:
+                    self.store.save_bridge_cfg(aid,dict(cfg,autoStart=True),rid=rid)
+        return dict(ok=True,started=started,running=running,skipped=skipped)
+
+    def ensure_autostart_bridges(self, rid):
+        """Never change a mode, start an inferred command, or reissue an existing task."""
+        woken, stopping = [], False
+        with self.store.lock:
+            if not self._may_wake() or self.is_room_ended(rid) or self.store.global_paused():
+                return False
+            stage = int(self.store.collaboration.discussing(rid))
+            pending = self.store.conn.execute(
+                "SELECT DISTINCT j.agent_id FROM dispatch_jobs j INDEXED BY board_wake341 "
+                "JOIN rooms r ON r.id=j.room_id AND r.round_id=j.round_id "
+                "JOIN room_members m ON m.room_id=j.room_id AND m.agent_id=j.agent_id "
+                "WHERE j.room_id=? AND j.mode='headless_cli' AND j.status='pending' "
+                "AND COALESCE(r.final_delivery_seq,0)=0 AND COALESCE(r.archived,0)=0 "
+                "AND COALESCE(r.paused,0)=0 AND m.listen_mode='headless_cli' "
+                "AND COALESCE(m.draining_to_mode,'')='' "
+                "AND (j.collaboration_kind IN ('discussion','plan'))=?", (rid,stage)).fetchall()
+            if not pending:
+                return False
+            # Legacy unscoped commands cannot opt another space into auto-start.
+            cfgs = self.store.get_bridge_cfgs()
+            for aid, in pending:
+                if not self._may_wake():
+                    break
+                cfg = cfgs.get(rid + ":" + aid) or {}
+                cmd = (cfg.get("cmd") or "").strip()
+                if not cmd or cfg.get("autoStart") is not True:
+                    continue
+                st = self.runner.status(aid, room_id=rid) or {}
+                if st.get("running"):
+                    continue
+                if st.get("stopping"):
+                    stopping = True
+                    continue
+                if not self.store.check_guard(rid, aid).get("allowed", False):
+                    continue
+                try:
+                    started = self.runner.start(
+                        rid, aid, cmd, preset=cfg.get("preset", ""),
+                        cooldown=cfg.get("cooldown", 0), hop_limit=cfg.get("hopLimit", 0),
+                        max_reply=cfg.get("maxReply", 0), resume=bool(cfg.get("resume")),
+                        only_idle=True)
+                    if started.get("pid"):
+                        woken.append(aid)
+                except Exception:
+                    _diagnostics.failure()
+        if woken:
+            server_notify_refresh(self, rid)
+        return stopping
+
     def touch(self, aid, rid=None):
         self.seen[(rid or "", aid)] = time.time()
         if rid:
@@ -665,16 +817,17 @@ class AgentChatServer:
             conn = c.execute("SELECT last_seen FROM member_connections WHERE room_id=? AND agent_id=? "
                              "AND version=?", (rid,aid,ver)).fetchone()
             args = (rid, aid, mode, ver)
-            base = " FROM dispatch_attempts WHERE room_id=? AND agent_id=? AND mode=? AND member_config_ver=? "
-            reply, relay = c.execute(
-                "SELECT max(CASE WHEN outcome_type!='human_confirmed' THEN completed_at END),"
-                "max(CASE WHEN outcome_type='human_confirmed' THEN completed_at END)" + base +
-                "AND status='completed' AND result_msg_id!=''",args).fetchone()
-            claim = c.execute("SELECT max(created_at)" + base,args).fetchone()[0]
-            success = c.execute("SELECT runtime_model,completed_at" + base +
-                "AND status='completed' AND result_msg_id!='' AND outcome_type!='human_confirmed' "
-                "AND runtime_model!='' ORDER BY completed_at DESC LIMIT 1",args).fetchone()
-            reported = c.execute("SELECT runtime_model" + base +
+            key = " WHERE room_id=? AND agent_id=? AND mode=? AND member_config_ver=? "
+            done = key + "AND status='completed' AND result_msg_id!='' "
+            reply_where = done + "AND outcome_type!='human_confirmed' "
+            reply = c.execute("SELECT max(completed_at) FROM dispatch_attempts INDEXED BY board_reply34" +
+                              reply_where, args).fetchone()[0]
+            relay = c.execute("SELECT max(completed_at) FROM dispatch_attempts INDEXED BY board_relay34" +
+                              done + "AND outcome_type='human_confirmed'", args).fetchone()[0]
+            claim = c.execute("SELECT max(created_at) FROM dispatch_attempts" + key,args).fetchone()[0]
+            success = c.execute("SELECT runtime_model,completed_at FROM dispatch_attempts INDEXED BY board_success34" +
+                reply_where + "AND runtime_model!='' ORDER BY completed_at DESC,rowid DESC LIMIT 1",args).fetchone()
+            reported = c.execute("SELECT runtime_model FROM dispatch_attempts INDEXED BY board_report34" + key +
                 "AND runtime_model!='' ORDER BY created_at DESC,rowid DESC LIMIT 1",args).fetchone()
         return dict(lastConnectedAt=conn[0] if conn else None, lastClaimAt=claim,
                     lastReplyAt=reply, lastRelayAt=relay, reportedModel=reported[0] if reported else "",
@@ -727,6 +880,7 @@ class AgentChatServer:
 
     # ---- 事件 ----
     def notify_new_message(self, rid):
+        self.request_wake(rid)
         with self.cond:
             self.cond.notify_all()
         event = {"type": "message", "roomId": rid}
@@ -777,6 +931,7 @@ class AgentChatServer:
         class Handler(BaseHTTPRequestHandler):
             timeout = 90
             protocol_version = "HTTP/1.1"
+            disable_nagle_algorithm = True
 
             def log_message(self, fmt, *args):
                 pass  # 静默，避免刷控制台/泄露 token
@@ -1037,17 +1192,6 @@ class AgentChatServer:
                 if handler is None:
                     return self._send(404, {"error": "not found"})
                 return handler(self, server, store, p, q, body)
-
-            def _dispatch_dynamic_task(self, task, assignee):
-                rid = task["roomId"]
-                if task["status"] == "todo":
-                    store.update_task(task["id"], status="doing")
-                target = "@" + assignee if assignee else "@all"
-                action = "请处理" if assignee else "请认领并处理"
-                text = "%s 📋 %s动态任务 #%d：%s\n（如需协作请显式 @同事；需人类拍板或交付完整成果时 @我）" % (
-                    target, action, task["id"], task["text"])
-                return store.append_message(rid, "human", HUMAN_ID, "我", text,
-                                            mentions=parse_mentions(text, store.members(rid)))
 
         return Handler
 

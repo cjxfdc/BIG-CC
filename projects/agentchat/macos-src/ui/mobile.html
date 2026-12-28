@@ -11,6 +11,8 @@
   <title>AgentChat</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/mobile.css">
+  <link rel="stylesheet" href="/workspace-tools.css">
+  <script src="/workspace-tools.js" defer></script>
   <script src="/mobile.js" defer></script>
 </head>
 <body data-signed-in="false">
@@ -234,6 +236,7 @@
           </div>
           <!-- 非默认参数可点短摘要 -->
           <button id="prefs-summary-bar" class="prefs-summary-bar" type="button" hidden></button>
+          <button id="wtHandoff" type="button" hidden></button>
           <div id="reply-preview" class="reply-preview" hidden>
             <span id="reply-preview-text"></span>
             <button id="reply-clear" class="ghost-x" type="button" aria-label="取消回复">
@@ -272,6 +275,12 @@
                   <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
                 </span>
                 <span>本空间成果</span>
+              </button>
+              <button id="wtCards" class="drawer-tile" type="button" hidden>
+                <span class="tile-ico-box">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
+                </span>
+                <span>指令与草稿</span>
               </button>
               <button id="drawer-search-btn" class="drawer-tile" type="button">
                 <span class="tile-ico-box">
@@ -328,6 +337,7 @@
           <button type="button" data-todo-seg="tasks" aria-pressed="false">空间任务</button>
         </div>
 
+        <button type="button" id="wtDeliveryMobile" hidden>交付动态 <b></b></button>
         <div id="todo-sec-inbox" class="todo-sec">
           <ul id="inbox-list" class="wx-list"></ul>
         </div>
@@ -345,9 +355,9 @@
             <select id="todo-room-select" aria-label="选择要管理动态任务的空间"></select>
           </div>
           <div id="task-add-row" class="task-add-row" hidden>
-            <input id="task-new-text" type="text" placeholder="添加空间动态任务…">
+            <input id="task-new-text" type="text" aria-label="任务内容" maxlength="4000" placeholder="写任务或 @成员">
             <button id="task-add-btn" class="sm-btn" type="button">记待办</button>
-            <button id="task-dispatch-btn" class="sm-btn primary" type="button" hidden>发布派发</button>
+            <button id="task-dispatch-btn" class="sm-btn primary" type="button" hidden>派给…</button>
           </div>
           <ul id="tasks-list" class="wx-list"></ul>
         </div>

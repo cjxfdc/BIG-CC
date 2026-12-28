@@ -1,8 +1,9 @@
 function switchRoom(id) {
   closeSideDrawer();
   const prevRoom = currentRoom;
+  if (id !== prevRoom) toggleTeamPanel(false);
   if (window.workbenchHistory && window.workbenchHistory.room !== id) clearWorkbenchHistory(false);
-  if (prevRoom && prevRoom !== id) _saveCurrentRoomDraft(prevRoom);
+  if (prevRoom) _saveCurrentRoomDraft(prevRoom);
   currentRoom = id;
   roomReqGen += 1;
   const reqGen = roomReqGen;
@@ -50,16 +51,19 @@ async function loadEarlier() {
 let isSending = false;
 let lastSentKey = '';
 let lastSentAt = 0;
-async function send() {
+async function send(routeStamp) {
   if (isSending) return;
   const input = $('#input');
   const sentRoom = currentRoom;
+  if (uploadingTo(sentRoom, 'chat')) { toast('附件仍在上传，请稍候发送'); return; }
   const rawText = input.value.trim();
   const attCopy = pendingAttachments.chat.slice();
   const attLines = _formatAttachLines(attCopy);
   const text = [rawText, attLines].filter(Boolean).join('\n');
   if (!text || !sentRoom) return;
   const asVal = $('#as').value;
+  const handoffVersion = window.wtDesktop?.bound.get(sentRoom) || '';
+  if (handoffVersion && asVal && asVal!=='human') { toast('接力稿仅供本人发送');return; }
   const now = Date.now();
   const dedupKey = `${sentRoom}|${asVal}|${text}`;
   if (dedupKey === lastSentKey && (now - lastSentAt) < 2000) return;
@@ -74,6 +78,7 @@ async function send() {
     && prevPending.room === sentRoom
     && prevPending.as === asVal
     && prevPending.text === text
+    && (prevPending.handoffVersion || '') === handoffVersion
     && (prevPending.replyTo || '') === curReplyId
   );
   const reqId = canReuse
@@ -81,11 +86,19 @@ async function send() {
     : ('req_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
   const body = { room: sentRoom, text, as: asVal, clientRequestId: reqId };
   if(taskOptions.has(sentRoom))body.preferences=taskOptions.get(sentRoom);
+  if(handoffVersion)body.handoffVersion=handoffVersion;
+  if(!attCopy.length&&!curReplyId&&(!asVal||asVal==='human')&&window.wtDesktop) {
+    if(/[@＠]/.test(rawText))body.checkMentions=true;
+    if(typeof routeStamp==='string'&&routeStamp){body.routeStamp=routeStamp;body.checkMentions=true;}
+    else if(canReuse&&prevPending.routeStamp){body.routeStamp=prevPending.routeStamp;body.checkMentions=true;}
+  }
   if (curReplyId) { body.replyTo = curReplyId; }
   pendingSendByRoom[sentRoom] = {
     clientRequestId: reqId,
     room: sentRoom,
     as: asVal,
+    handoffVersion,
+    routeStamp:body.routeStamp,
     text,
     rawText,
     replyTo: curReplyId,
@@ -104,35 +117,32 @@ async function send() {
       body: JSON.stringify(body),
     });
     delete pendingSendByRoom[sentRoom];
+    if(handoffVersion && window.wtDesktop?.bound.get(sentRoom)===handoffVersion) {
+      wtDesktop.bound.delete(sentRoom);
+      wtDesktop.update();
+    }
     if(body.preferences===taskOptions.get(sentRoom))taskOptions.delete(sentRoom);
     if (currentRoom === sentRoom) {
-      await refresh();
+      try { await refresh(); } catch (_) { toast("已发送，暂未刷新。请勿重复提交。"); }
       const feed = $('#feed');
       if (feed && !follow.held && !window.workbenchHistory) feed.scrollTop = feed.scrollHeight;
     }
   } catch (e) {
-    // 严格按原空间保存失败草稿，若已切到其他空间绝不污染当前输入框或引用栏
-    roomDraftByRoom[sentRoom] = {
-      rawText,
-      attachments: attCopy.slice(),
-      replySnap,
-    };
-    if (currentRoom === sentRoom) {
-      if (!input.value) { input.value = rawText; autoGrow(input); }
-      if (attCopy.length && !pendingAttachments.chat.length) {
-        pendingAttachments.chat.push(...attCopy);
-        renderAttachBar('chat');
-      }
-      if (replySnap && !replyToMsg) {
-        replyToMsg = replySnap;
-        const rt = $('#replyText');
-        if (rt) rt.textContent = `↩ 回复 #${replySnap.seq} ${replySnap.authorName}：${String(replySnap.text || '').replace(/\n/g, ' ').slice(0, 80)}`;
-        const rb = $('#replyBar');
-        if (rb) rb.classList.add('show');
-      }
+    if (currentRoom === sentRoom) _saveCurrentRoomDraft(sentRoom);
+    const newer = roomDraftByRoom[sentRoom];
+    const occupied = !!(newer?.rawText || newer?.attachments?.length || newer?.replySnap);
+    const draft = {rawText, attachments:attCopy.slice(), replySnap};
+    if (occupied && window.wtDesktop) {
+      wtDesktop.keep(sentRoom, draft, pendingSendByRoom[sentRoom], handoffVersion);
+    } else {
+      roomDraftByRoom[sentRoom] = draft;
+      if (currentRoom === sentRoom) _applyRoomDraft(sentRoom);
     }
     lastSentAt = 0;
-    toast('发送失败：' + e.message);
+    if(!occupied && e.code==='review_mentions' && currentRoom===sentRoom && input.value.trim()===rawText && !window.wtDesktop?.kit.isOpen()){
+      delete pendingSendByRoom[sentRoom];
+      queueMicrotask(()=>{if(currentRoom===sentRoom&&input.value.trim()===rawText)wtDesktop.kit.review();});
+    }else toast(occupied?'未收到确认，原稿已单独保留。新草稿不变。':'发送失败：' + e.message);
   } finally {
     isSending = false;
   }
@@ -183,6 +193,7 @@ function openNewRoom() {
   $('#newName').value = '';
   $('#newTopic').value = '';
   $('#newDir').value = '';
+  $('#newTeamEdit').checked = false;
   $('#newGroup').value = '';
   if ($('#newMobilePrivate')) $('#newMobilePrivate').checked = false;
   fillModeSelect('newMode', '');
@@ -216,6 +227,98 @@ async function createRoom() {
     closeAll();
     switchRoom(r.room.id);
   } catch (e) { toast('创建失败：' + e.message); }
+}
+
+async function autoFillNewRoomDir() {
+  const rawName = ($('#newName')?.value || '').trim() || '新协作项目';
+  try {
+    const r = await api('/api/human/rooms/auto-dir', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previewOnly: true, name: rawName }),
+    });
+    if (r && r.path && $('#newDir')) {
+      $('#newDir').value = r.path;
+      toast('✨ 已自动创建并填入专属工作目录');
+    }
+  } catch (e) { toast('自动创建目录失败：' + e.message); }
+}
+
+let _quickTeamBusy = false;
+async function createRoomWithTeam(preset = 'standard') {
+  if (_quickTeamBusy) return;
+  let name = ($('#newName')?.value || '').trim();
+  if (!name) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    name = `协作项目 ${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+    if ($('#newName')) $('#newName').value = name;
+  }
+  _quickTeamBusy = true;
+  let created = "";
+  const allowEdit = $('#newTeamEdit').checked;
+  try {
+    const dirVal = ($('#newDir')?.value || '').trim();
+    const r = await api('/api/human/rooms', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name, topic: ($('#newTopic')?.value || '').trim(), dir: dirVal,
+        autoDir: !dirVal,
+        ...customModePayload('new'), groupName: ($('#newGroup')?.value || '').trim(),
+        mobilePrivate: Boolean($('#newMobilePrivate')?.checked),
+      }),
+    });
+    const rid = r.room.id;
+    created = rid;
+    const qt = await api('/api/human/rooms/quick-team', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: rid, preset, allowEdit, autoDir: true }),
+    });
+    closeAll();
+    await switchRoom(rid);
+    toast(qt.message || "已创建空间并配置团队");
+    setTimeout(() => $('#input')?.focus(), 50);
+  } catch (e) {
+    if (created) {
+      closeAll();
+      await switchRoom(created).catch(()=>{});
+      toast('空间已创建，请在原空间继续配齐团队。' + e.message);
+    } else toast('一键创建团队失败：' + e.message);
+  } finally {
+    _quickTeamBusy = false;
+  }
+}
+
+async function quickSetupTeam(preset = 'standard') {
+  if (!currentRoom || _quickTeamBusy) return;
+  _quickTeamBusy = true;
+  try {
+    const qt = await api('/api/human/rooms/quick-team', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: currentRoom, preset, allowEdit: false, autoDir: true }),
+    });
+    await refresh();
+    toast(qt.message || "团队配置已更新");
+    setTimeout(() => $('#input')?.focus(), 50);
+  } catch (e) {
+    toast('一键配齐团队失败：' + e.message);
+  } finally {
+    _quickTeamBusy = false;
+  }
+}
+
+async function fixInvalidModelJobs() {
+  if (!currentRoom) return;
+  try {
+    if (state?.room?.id!==currentRoom) return;
+    const r = await api('/api/human/jobs/fix-model-retry', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: currentRoom, attemptIds:state.invalidModelAttempts||[] }),
+    });
+    await refresh();
+    toast(r.message || `⚡ 已自动切回本机默认模型并重派 ${r.retried || 0} 项任务`);
+  } catch (e) {
+    toast('自动修复模型失败：' + e.message);
+  }
 }
 
 /* ---------- 目录管理（多目录，增删即同步广播） ---------- */
@@ -708,11 +811,12 @@ function renderQuickAtBar() {
   if (!bar) return;
   const ms = state.members || [];
   const left = ms.map((a, i) =>
-    `<button type="button" class="qchip" data-mname="${esc(a.name)}" data-ac-click="quickAtAction" data-ac-arg="member" data-tip="点名 @${esc(a.name)}&#10;快捷键 Alt+${i + 1} 或输入 @${i + 1}；只有被 @ 的成员才会被唤醒干活"><span class="qk">${i + 1}</span>@${esc(a.name)}</button>`
+    `<button type="button" class="qchip" data-mname="${esc(a.name)}" data-ac-click="quickAtAction" data-ac-arg="member" data-tip="点名 @${esc(a.name)}&#10;快捷键 Alt+${i + 1} 或输入 @${i + 1}；设置为监听全部发言的成员也可能接单"><span class="qk">${i + 1}</span>@${esc(a.name)}</button>`
   ).join('') + (ms.length ? `<button type="button" class="qchip all" data-ac-click="quickAtAction" data-ac-arg="all" data-tip="@all 全体唤醒&#10;同时唤醒本群所有在线 Agent 参与讨论；人数多时较费 Token，建议按顺序分工时优先用右侧「接力」">@all</button>` : '');
   const right = `<span style="margin-left:auto;display:inline-flex;gap:4px;flex-wrap:wrap">` +
-    (ms.length >= 2 ? `<button type="button" class="qchip act" data-ac-click="quickAtAction" data-ac-arg="pipe" data-tip="【接力 · 串行流水线】&#10;按 1→2→3 顺序安排分工，前一位发完回复后系统自动 @ 下一位接棒，无需手动盯梢，比 @all 省 40%~60% Token">${ico('link')}接力</button>` : '') +
+    (ms.length >= 2 ? `<button type="button" class="qchip act" data-ac-click="quickAtAction" data-ac-arg="pipe" data-tip="【接力 · 串行流水线】&#10;按 1→2→3 顺序安排分工，按前置条件逐一派发，不需要手动点名下一位">${ico('link')}接力</button>` : '') +
     `<button type="button" class="qchip act" data-ac-click="quickAtAction" data-ac-arg="checkpoint" data-tip="【截断 · 阶段归档省 Token】&#10;把当前阶段已确认的结论总结成摘要并设截断点；之后再唤醒 Agent 时只看「摘要 + 新消息」，旧历史不再重复塞进上下文">${ico('cut')}截断</button>` +
+    `<button type="button" class="qchip act" id="wtCards" data-tip="组合要求、复用发言或跨端接力草稿（输入时 Ctrl+S）">${ico('compose')}指令与草稿</button>` +
     `<button type="button" class="qchip act" data-ac-click="quickAtAction" data-ac-arg="tpl" data-tip="【模板 · 快捷协作指令】&#10;一键把常用的格式/字数约束或审查指令填入输入框，也支持把你常用的指令保存为自定义模板">${ico('bolt')}模板</button>` +
     `<button type="button" class="qchip act" data-ac-click="quickAtAction" data-ac-arg="end" data-tip="【结束 · 本轮收工停机】&#10;停止本群自动值守，并向所有外部挂机 Agent（如 WorkBuddy / Antigravity）发送停机信号，防止后台空等；以后发新消息自动恢复">${ico('stop')}结束</button>` +
     `</span>`;

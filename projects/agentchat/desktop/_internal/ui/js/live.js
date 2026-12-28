@@ -24,7 +24,7 @@ function connectSSE() {
           // Skip redundant 80ms delta roundtrip for plain human messages without mentions/pipeline/collaboration side-effects.
           if (d.type === 'message' && msg.authorType === 'human' &&
               !(msg.mentions && msg.mentions.length) &&
-              !state.pipeline && !state.collaboration?.discussing) {
+              !state.pipeline && !state.members?.length) {
             appliedInline = true;
           }
         }

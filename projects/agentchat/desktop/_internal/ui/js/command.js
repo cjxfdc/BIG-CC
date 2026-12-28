@@ -4,6 +4,7 @@ function buildCommandItems(query) {
   const out = [];
   const actions = [
     { sec: '快捷操作', icon: 'spark', label: '发起多 Agent 协作向导', sub: '新建空间并选配团队', kbd: '', run: () => openWizard() },
+    { sec: '快捷操作', icon: 'bolt', label: '一键配齐本群本机 AI 团队', sub: '保留已有角色，新增只读成员按需启动', kbd: '', run: () => quickSetupTeam('standard') },
     { sec: '快捷操作', icon: 'plus', label: '新建空白空间', sub: '快速创建群聊', kbd: 'Ctrl+N', run: () => openNewRoom() },
     { sec: '快捷操作', icon: 'grid', label: '跨空间任务总览', sub: '查看全部进行中与待处理', kbd: 'Ctrl+Shift+W', run: () => openWorkboard() },
     { sec: '快捷操作', icon: 'bell', label: '待我处理', sub: '集中处理拍板与代传', kbd: 'Ctrl+Shift+I', run: () => openInbox() },
@@ -159,6 +160,7 @@ document.addEventListener('keydown', (e) => {
     closeMembersPop();
     closeQuickAtPop();
     closeSideDrawer();
+    if (!document.querySelector('.mask.show')) toggleTeamPanel(false);
     if (drawerOpen) toggleDrawer();
     closeAll();
   }

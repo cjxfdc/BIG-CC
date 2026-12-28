@@ -699,7 +699,7 @@ def main():
                 history_mode = str(pref.get("historyMode") or "auto").strip().lower()
                 selected_seqs = [int(x) for x in (pref.get("selectedSeqs") or []) if str(x).isdigit() and int(x) > 0]
                 history_limit_pref = pref.get("historyLimit")
-                model = pref.get("model") or args.model
+                model = "" if pref.get("useDefaultModel") else (pref.get("model") or args.model)
                 effort = pref.get("effort","default")
                 def record(**values):
                     api(args.port,"/api/dispatch/report",payload=dict(values,token=args.token,room=args.room,

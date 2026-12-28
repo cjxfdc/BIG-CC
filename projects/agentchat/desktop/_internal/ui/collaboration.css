@@ -58,3 +58,44 @@
 .collaboration-task .grid2 { margin-top: 6px; }
 #collaborationAssignmentList ul:empty,
 #collaborationAssignmentList button[hidden] { display: none; }
+
+/* The panel opens below the header, without changing chat width or scroll position. */
+#teamPanel[hidden], #teamSetup[hidden] { display:none !important; }
+#teamToggle svg { transform:scaleX(-1); }
+#teamToggle { position:relative; }
+#teamToggle[aria-expanded=true] { background:var(--accent-soft);color:var(--accent); }
+#teamToggle.has-pending::after { content:"";position:absolute;top:1px;right:1px;width:6px;height:6px;border-radius:50%;background:var(--amber); }
+#teamPanel {
+  position:absolute;right:0;top:100%;width:min(356px,100%);max-height:calc(100vh - 70px);
+  padding:0 16px 15px;overflow:auto;overscroll-behavior:contain;z-index:30;
+  background:var(--panel);color:var(--ink);border:1px solid var(--hairline-strong);
+  border-radius:0 0 0 16px;box-shadow:var(--shadow-lg);font-size:13px;
+}
+.team-heading,.team-overview { display:flex;align-items:center;justify-content:space-between;gap:10px; }
+.team-heading { padding:12px 0 9px;position:sticky;top:0;z-index:2;background:var(--panel);font-size:15px; }
+.team-heading .iconbtn { width:28px;height:28px; }
+.team-overview { padding:9px 12px;background:var(--accent-soft);color:var(--accent);border-radius:10px;line-height:1.55;overflow-wrap:anywhere;font-size:12px; }
+.team-overview button { flex:none;height:26px;font-size:12px; }
+#teamPanel .collaboration-bar { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:14px 0;gap:9px;line-height:1.6; }
+#teamPanel .collaboration-bar > :not(button),#teamPanel .collaboration-bar > button.primary { grid-column:1 / -1; }
+#teamPanel .collaboration-bar strong { font-size:14px; }
+#teamPanel .collaboration-bar button { height:auto;min-height:32px;white-space:normal;line-height:1.4;padding:6px; }
+#teamPanel .collaboration-members { margin-top:3px; }
+#teamPanel .team-caption { font-weight:600;padding:14px 0 9px; }
+#teamPanel .header-sub { display:flex !important;gap:8px;padding:0;border:0; }
+#teamPanel .members { display:flex !important; }
+#teamPanel .members-row { order:1; }
+#teamPanel .members-resize-y { order:2;margin:1px 0; }
+#teamPanel .header-sub.folded .members-resize-y { display:none; }
+#teamPanel .header-sub-foot { flex-wrap:wrap;gap:6px; }
+#teamPanel .dirline { max-width:100%; }
+#teamPanel .dirline span { overflow-wrap:anywhere;white-space:normal; }
+@media (max-width:1160px) {
+  header .hacts .lbl {display:none}
+  header .hacts > button:not(.guardpill):not(.iconbtn) { min-width:28px;padding:0 7px; }
+}
+@media (max-width:680px) {
+  header .titleblk { min-width:30px; }
+  #teamToggle svg { display:none; }
+  .header-main .mempopwrap { display:none !important; }
+}

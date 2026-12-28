@@ -11,6 +11,7 @@ import tempfile
 from urllib.parse import parse_qs, quote, urlsplit
 
 from agentchat_artifacts import ArtifactError
+from agentchat_compose import ComposeError
 from agentchat_mobile import (
     MAX_SSE_PER_DEVICE,
     MobileError,
@@ -27,6 +28,8 @@ MOBILE_FILES = {
     "/": ("mobile.html", "text/html; charset=utf-8"),
     "/mobile.css": ("mobile.css", "text/css; charset=utf-8"),
     "/mobile.js": ("mobile.js", "text/javascript; charset=utf-8"),
+    "/workspace-tools.js": ("workspace-tools.js", "text/javascript; charset=utf-8"),
+    "/workspace-tools.css": ("workspace-tools.css", "text/css; charset=utf-8"),
     "/manifest.webmanifest": ("mobile-manifest.json", "application/manifest+json; charset=utf-8"),
 }
 logger = logging.getLogger(__name__)
@@ -397,6 +400,9 @@ def mobile_handler(gateway, origin):
                 return self._json(gateway.device_info(token))
             if path == PREFIX + "/spaces":
                 return self._json(gateway.spaces(token))
+            if path == PREFIX + "/returns":
+                qs = {k: v[0] for k, v in parse_qs(query, max_num_fields=8).items()}
+                return self._json(gateway.list_returns(token, qs))
             if path == PREFIX + "/inbox":
                 return self._json(gateway.inbox(token))
             if path == PREFIX + "/workboard":
@@ -446,6 +452,9 @@ def mobile_handler(gateway, origin):
             sub = path.removeprefix(PREFIX)
             qs = {k: v[0] for k, v in parse_qs(query, max_num_fields=12).items()}
 
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/compose", sub)
+            if m:
+                return self._json(gateway.read_compose(token, m[1]))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/sync", sub)
             if m:
                 return self._json(gateway.sync(token, m[1], qs))
@@ -562,6 +571,12 @@ def mobile_handler(gateway, origin):
                 raise MobileError(404, "not_found", "页面或接口不存在")
             sub = path.removeprefix(PREFIX)
 
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/compose", sub)
+            if m:
+                return self._json(gateway.change_compose(token, m[1], body))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/compose/preview", sub)
+            if m:
+                return self._json(gateway.preview_compose(token, m[1], body))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/(messages|pause|resume|reopen|discussion|supplement|review|task)", sub)
             if m:
                 return self._json(gateway.submit(token, m[1], m[2], body))
@@ -639,6 +654,8 @@ def mobile_handler(gateway, origin):
                 if err.extra:
                     payload.update({k: v for k, v in err.extra.items() if k not in ("error", "code")})
                 self._json(payload, err.status)
+            except ComposeError as err:
+                self._json({"error": str(err), "code": err.code}, err.status)
             except ArtifactError as err:
                 self._json({"error": str(err), "code": "artifact_unavailable"}, err.status)
             except ValueError as err:

@@ -75,7 +75,10 @@ async function api(path, opts) {
   if (SESSION_TOKEN) hdrs['X-AgentChat-Token'] = SESSION_TOKEN;
   o.headers = hdrs;
   const r = await localFetch(path, o);
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  if (!r.ok) {
+    const failure=await r.json().catch(()=>({}));
+    throw Object.assign(new Error(failure.error||r.statusText),{status:r.status,code:failure.code});
+  }
   return r.json();
 }
 
@@ -193,9 +196,14 @@ async function refresh() {
     const firstPool = activeRooms.length ? activeRooms : (state.rooms || []);
     if (firstPool.length && !currentRoom) {
       currentRoom = firstPool[0].id;
+      _applyRoomDraft(currentRoom);
       return refresh();
     }
-    if (currentRoom && !state.rooms.some((r) => r.id === currentRoom)) currentRoom = firstPool[0] ? firstPool[0].id : null;
+    if (currentRoom && !state.rooms.some((r) => r.id === currentRoom)) {
+      currentRoom = firstPool[0] ? firstPool[0].id : null;
+      _applyRoomDraft(currentRoom);
+      if(currentRoom)return refresh();
+    }
     if (state.messages && state.messages.length) oldestSeq = state.messages[0].seq;
     const entering=follow.room!==currentRoom;
     if(entering)Object.assign(follow,{room:currentRoom,held:false,forcing:false,seen:state.lastSeq});

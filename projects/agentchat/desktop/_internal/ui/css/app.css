@@ -475,6 +475,38 @@
   .msg:hover .msgacts,.msgacts:hover{display:inline-flex}
   .msgacts button{height:22px;font-size:11px;padding:0 7px;background:transparent;box-shadow:none;border-radius:6px;color:var(--ink2)}
   .msgacts button:hover{background:var(--active);color:var(--ink);filter:none}
+  .msg:focus-within .msgacts{display:inline-flex}
+  .msg:not(.readable) .msgacts{left:0;right:auto}
+  .msg.me:not(.readable) .msgacts{left:auto;right:0}
+  .msg.tools-below .msgacts{top:calc(100% - 3px)}
+  .msg.readable .mcol{width:100%}
+  .msg.readable .bubble{width:100%;min-width:0}
+  .msg.readable .msgacts{
+    position:relative;top:auto;right:auto;left:auto;display:inline-flex;align-self:flex-start;
+    max-width:100%;flex-wrap:wrap;gap:2px;box-shadow:var(--card-ring);background:var(--panel)
+  }
+  .msg.readable.me .msgacts{align-self:flex-end}
+  .msg.readable .actions-top{
+    position:sticky;top:-18px;z-index:4;width:100%;padding:4px 6px;align-items:center;
+    border-radius:9px;box-shadow:0 1px 0 var(--hairline-strong)
+  }
+  .msg.readable .actions-top .report-toggle{margin-left:auto}
+  @media (max-width:1024px){.msg.readable .actions-top{top:-14px}}
+  body.vp-compact .msg.readable .actions-top{top:-8px}
+  body.vp-micro .msg.readable .actions-top{top:-4px}
+  .msg.readable .actions-bottom{z-index:3;margin-bottom:8px;scroll-margin-bottom:28px}
+  .msg.readable:not(:has(.longReport[open])) .actions-bottom{display:none}
+  .msg.readable .msgacts .report-toggle{color:var(--accent);font-weight:600;background:var(--accent-soft)}
+  .longReport > summary{list-style:none;line-height:1.7}
+  .longReport[open] > summary{display:none}
+  .longReport .report-preview{
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+    font-weight:400;color:var(--ink2);white-space:normal;margin-top:5px
+  }
+  .longReport .report-hint::before{content:"▸ ";font-size:12px}
+  .report-body > :first-child{margin-top:0}
+  .report-body > :last-child{margin-bottom:0}
+  .msg.readable .report-body{overflow-wrap:anywhere}
   .msgacts button.pinned{color:var(--amber)}
   .msgacts button.danger-act:hover{background:var(--danger-soft);color:var(--danger-ink)}
   .copybtn{display:none}
@@ -487,6 +519,11 @@
   .mention{background:rgba(20,184,144,.12);color:var(--accent);border-radius:4px;padding:0 3.5px;font-weight:550}
   .quote{font-size:12px;color:var(--ink2);border-left:2.5px solid var(--accent);background:var(--seg-bg);border-radius:6px;padding:4px 9px;margin-bottom:7px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .quote:hover{color:var(--ink)}
+  .chat-begin {max-width:512px;margin:clamp(18px,9vh,88px) auto 0;padding:0 14px;text-align:center}
+  .chat-begin h3 {margin:0;font-size:19px;font-weight:620;letter-spacing:-.02em}
+  .chat-begin p {margin:10px auto 16px;color:var(--ink2);font-size:13px;line-height:1.7;max-width:360px}
+  .chat-begin .begin-actions {display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+  .chat-begin button {max-width:100%;overflow-wrap:anywhere;white-space:normal;min-height:32px}
   .empty{color:var(--ink3);text-align:center;margin-top:16vh;font-size:13px}
 
   /* Markdown 排版 + 代码块复制 + 表格 */
@@ -664,6 +701,7 @@
   .taskadd-row input,.taskadd-row select{min-width:0}
   .taskadd-row select{flex:1 1 110px;max-width:100%;overflow:hidden;text-overflow:ellipsis;height:30px;padding:0 8px;font-size:12px}
   .taskadd-row button{flex-shrink:0;white-space:nowrap;height:30px;padding:0 10px;font-size:12px}
+  .task-recipient{font-size:12px;max-width:min(36%,110px);min-width:68px}
   .taskadd-actions{display:flex;gap:5px;flex-shrink:0;margin-left:auto}
   .tasklist{flex:1;overflow:auto;padding:8px 10px}
   .task{

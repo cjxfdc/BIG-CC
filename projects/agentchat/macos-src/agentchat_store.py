@@ -2,6 +2,8 @@
 
 
 import agentchat_auth as vault
+import agentchat_compose as compose
+import agentchat_board_index as board_index
 import json
 import os
 import secrets
@@ -121,6 +123,11 @@ class Store(ThreadDatabase):
                 c.execute("ALTER TABLE tasks ADD COLUMN assignee TEXT DEFAULT ''")
             if "status" not in tcols:
                 c.execute("ALTER TABLE tasks ADD COLUMN status TEXT DEFAULT ''")
+            if "last_dispatch_msg_id" not in tcols:
+                c.execute("ALTER TABLE tasks ADD COLUMN last_dispatch_msg_id TEXT NOT NULL DEFAULT ''")
+                # 2.6.33 mobile operations used display labels in the status column.
+                c.execute("UPDATE tasks SET status=CASE WHEN done=1 THEN 'done' ELSE 'todo' END "
+                          "WHERE status IN ('已完成','待办')")
             # 旧库升级：rooms 补 checkpoint_seq / checkpoint_summary / mode / archived / group_name
             rcols = [r[1] for r in c.execute(
                 "PRAGMA table_info(rooms)").fetchall()]
@@ -225,6 +232,8 @@ class Store(ThreadDatabase):
                 c.execute("ALTER TABLE rooms ADD COLUMN mobile_private INTEGER NOT NULL DEFAULT 0")
             ensure_mobile_schema(c)
             delivery.schema(c)
+            compose.schema(c)
+            board_index.schema(c)
             if not c.execute(
                 "SELECT 1 FROM meta WHERE key='guard_default_unlimited_v26272'"
             ).fetchone():
@@ -492,7 +501,7 @@ class Store(ThreadDatabase):
         self.conn.execute("UPDATE rooms SET dir=? WHERE id=?",
                           (first[0] if first else "", rid))
 
-    def add_dir(self, rid, path, label=""):
+    def add_dir(self, rid, path, label="", *, commit=True):
         path = (path or "").strip()
         if not path:
             return None
@@ -511,7 +520,8 @@ class Store(ThreadDatabase):
                 " VALUES(?,?,?,?,?,?)",
                 (did, rid, path, (label or "").strip(), sort, now_ms()))
             self._sync_primary_dir(rid)
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
         ensure_workspace_output_dirs(path)
         return {"id": did, "path": path, "label": (label or "").strip()}
 
@@ -820,6 +830,22 @@ class Store(ThreadDatabase):
             if commit:
                 self.conn.commit()
 
+    def disable_bridge_wake(self, rid=None, aid=None):
+        """Mirror a manual stop in the auto-wake policy, including global stops."""
+        with self.write_transaction() as c:
+            settings = self.get_bridge_cfgs()
+            changed = False
+            for key, cfg in settings.items():
+                space, _, agent = key.rpartition(":")
+                if (rid and space!=rid) or (aid and agent!=aid):
+                    continue
+                if isinstance(cfg, dict) and cfg.get("autoStart"):
+                    cfg["autoStart"] = False
+                    changed = True
+            if changed:
+                c.execute("UPDATE meta SET value=? WHERE key='bridge_cfgs'",
+                          (json.dumps(settings,ensure_ascii=False),))
+
     def get_bridge_cfgs(self, rid=None):
         with self.lock:
             r = self.conn.execute(
@@ -958,12 +984,18 @@ class Store(ThreadDatabase):
                 (rid,)).fetchone()
         return bool(r and r[0] == "ended")
 
-    def room_stats_map(self):
-        """一次性查出所有房间的消息数、任务数/未完成数、成员ID列表（供侧栏状态徽章使用）。"""
+    def room_stats_map(self, *, exact_messages=True):
+        """一次性查出所有房间的消息数（或是否有消息）、任务数/未完成数、成员ID列表（供侧栏状态徽章使用）。"""
         with self.lock:
-            msg_cnt = dict(self.conn.execute(
-                "SELECT room_id, COUNT(*) FROM messages GROUP BY room_id"
-            ).fetchall())
+            if exact_messages:
+                msg_cnt = dict(self.conn.execute(
+                    "SELECT room_id, COUNT(*) FROM messages GROUP BY room_id"
+                ).fetchall())
+            else:
+                # 侧栏状态仅需判断 msg_count > 0；按空间用索引点查首条记录，避免海量消息全表扫描
+                msg_cnt = dict(self.conn.execute(
+                    "SELECT id, EXISTS(SELECT 1 FROM messages m WHERE m.room_id=rooms.id) FROM rooms"
+                ).fetchall())
             task_tot = {}
             task_undone = {}
             for rid, tot, und in self.conn.execute(
@@ -1151,7 +1183,7 @@ class Store(ThreadDatabase):
                 for r in rows]
 
     def set_member_client(self, rid, aid, client_type=None, conv_title=None,
-                          model=None):
+                          model=None, *, commit=True):
         with self.lock:
             r = self.conn.execute(
                 "SELECT COALESCE(client_type,''),COALESCE(conv_title,''),"
@@ -1166,7 +1198,8 @@ class Store(ThreadDatabase):
             self.conn.execute(
                 "UPDATE room_members SET client_type=?, conv_title=?, model=? "
                 "WHERE room_id=? AND agent_id=?", (ct, cv, md, rid, aid))
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
         return True
 
     def agents(self):
@@ -1183,7 +1216,7 @@ class Store(ThreadDatabase):
                  "rooms": rooms_of.get(r[0], [])} for r in rows]
 
     def upsert_agent(self, name, role=None, rid=None, claim_token=None,
-                     from_pair=False):
+                     from_pair=False, *, commit=True):
         """空间级独立身份与凭据签发：
         - 默认不同空间同名成员拥有独立 agentId 与独立 room_token，禁止仅凭 name 跨群复用或回传旧 token；
         - 如需跨空间（或同空间重连）复用同一 Agent 身份，必须提供有效的 claim_token 证明持有权；
@@ -1262,7 +1295,8 @@ class Store(ThreadDatabase):
                 self.conn.execute(
                     "UPDATE agents SET token=?, token_disabled=0 WHERE id=?",
                     (out_token, aid))
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
         return {"id": aid, "token": out_token}, created, member_created
 
     def resolve_token(self, token, rid=None):
@@ -1584,13 +1618,13 @@ class Store(ThreadDatabase):
                               reply_to=None, mentions=None, simulated=False,
                               hop=None, thought=None, client_request_id=None,
                               pipeline_step_id="", pipeline_target_agent=None,
-                              create_jobs=True, human_origin=""):
+                              create_jobs=True, human_origin="", request_hash="", dispatch_targets=None):
         """事务内写消息 + 普通请求去重 + 同事务建派单（调用方须已持 self.lock）。"""
         mentions = mentions or []
-        req_id = (client_request_id or "").strip()[:120]
+        req_id = compose.message_request_id(client_request_id)
         if req_id:
             prev = self.conn.execute(
-                "SELECT msg_id FROM message_requests "
+                "SELECT msg_id,payload_hash FROM message_requests "
                 "WHERE room_id=? AND author_id=? AND client_request_id=?",
                 (rid, author_id, req_id)).fetchone()
             if prev:
@@ -1598,10 +1632,14 @@ class Store(ThreadDatabase):
                     "SELECT msg_id,room_id,seq,author_type,author_id,author_name,"
                     "text,mentions,reply_to,ts,simulated,hop,COALESCE(pinned,0),thought,human_origin "
                     "FROM messages WHERE msg_id=?", (prev[0],)).fetchone()
-                if mrow:
-                    m_obj = self._row2msg(mrow)
-                    m_obj["_dedup"] = True
-                    return m_obj
+                if not mrow:
+                    raise compose.ComposeError("原消息已撤回，未重复派单",409,"request_recalled")
+                if ((prev[1] and prev[1]!=request_hash) or mrow[6]!=text or
+                        (mrow[8] or "")!=(reply_to or "") or bool(mrow[10])!=bool(simulated)):
+                    raise compose.ComposeError("该发送编号已提交过其他内容，请核对原消息。",409,"idempotency_conflict")
+                m_obj = self._row2msg(mrow)
+                m_obj["_dedup"] = True
+                return m_obj
         thought_str, thought_obj = self._normalize_thought(thought)
         seq = (self.conn.execute(
             "SELECT MAX(seq) FROM messages WHERE room_id=?",
@@ -1623,14 +1661,19 @@ class Store(ThreadDatabase):
              1 if simulated else 0, hop_n, thought_str, human_origin))
         if req_id:
             self.conn.execute(
-                "INSERT INTO message_requests(room_id,author_id,client_request_id,msg_id,created_at) "
-                "VALUES(?,?,?,?,?)", (rid, author_id, req_id, mid, ts))
+                "INSERT INTO message_requests(room_id,author_id,client_request_id,msg_id,created_at,payload_hash) "
+                "VALUES(?,?,?,?,?,?)", (rid, author_id, req_id, mid, ts, request_hash))
         if create_jobs and hasattr(self, "dispatch"):
-            self.dispatch._create_jobs_in_tx(
-                rid, mid, seq, author_type, author_id, mentions,
-                simulated=simulated, hop=hop_n,
-                pipeline_step_id=pipeline_step_id,
-                pipeline_target_agent=pipeline_target_agent)
+            if dispatch_targets == [] and self.collaboration.discussing(rid):
+                # Do not let an unresolved @ or a paused lead become a replay on lead change.
+                self.conn.execute("UPDATE messages SET dispatch_suspended=1 WHERE msg_id=?", (mid,))
+            else:
+                self.dispatch._create_jobs_in_tx(
+                    rid, mid, seq, author_type, author_id,
+                    mentions if dispatch_targets is None else dispatch_targets,
+                    simulated=simulated, hop=hop_n,
+                    pipeline_step_id=pipeline_step_id,
+                    pipeline_target_agent=pipeline_target_agent)
         return {"id": mid, "roomId": rid, "seq": seq,
                 "authorType": author_type, "authorId": author_id,
                 "authorName": author_name, "text": text,
@@ -1642,7 +1685,7 @@ class Store(ThreadDatabase):
                        reply_to=None, mentions=None, simulated=False,
                        hop=None, thought=None, client_request_id=None,
                        pipeline_step_id="", pipeline_target_agent=None,
-                       create_jobs=True, settings=None):
+                       create_jobs=True, settings=None, handoff="", dispatch_targets=None):
         with self.write_transaction():
             msg = self._insert_message_in_tx(
                 rid, author_type, author_id, author_name, text,
@@ -1650,13 +1693,15 @@ class Store(ThreadDatabase):
                 hop=hop, thought=thought, client_request_id=client_request_id,
                 pipeline_step_id=pipeline_step_id,
                 pipeline_target_agent=pipeline_target_agent,
-                create_jobs=create_jobs)
+                create_jobs=create_jobs, dispatch_targets=dispatch_targets,
+                request_hash=compose.request_digest(text,reply_to,simulated,settings,hop,thought,handoff)
+                    if client_request_id else "")
             if settings and not msg.get("_dedup"):
                 for job, j_aid in self.conn.execute(
                         "SELECT job_id, agent_id FROM dispatch_jobs WHERE room_id=? AND trigger_msg_id=?",
                         (rid, msg["id"])):
                     delivery.save(self.conn, rid, job, settings)
-                    delivery.snapshot_queued(self.conn and self, rid, j_aid, job, override=settings)
+                    delivery.snapshot_queued(self, rid, j_aid, job, override=settings)
             return msg
 
     def add_system_message(self, rid, text):

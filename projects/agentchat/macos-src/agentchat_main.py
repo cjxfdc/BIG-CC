@@ -785,6 +785,8 @@ def main():
     threading.Thread(target=server.httpd.serve_forever,
                      daemon=True).start()
     print("[服务] http://127.0.0.1:%d （数据：%s）" % (port, db_path))
+    # Only after HTTP is listening can a managed worker claim queued work.
+    server.wake_pending_rooms()
     try:
         if server.mobile.auto_start_on_boot(allow_tailscale_probe=(not args.server_only)):
             print("[手机网关] 已默认开启：127.0.0.1:%d (%s)" % (

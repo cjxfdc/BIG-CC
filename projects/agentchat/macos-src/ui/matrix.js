@@ -7,17 +7,33 @@ function openMatrix() {
     <select id="matrix-room" aria-label="筛选空间">${wbOptions(state.rooms || [], '', '全部空间')}</select>
     ${wbBtn('团队与流程模板', 'workflows')}${wbBtn('任务总览','board')}${wbBtn('待我处理','inbox')}</div>
     <div class="wb-tools" id="matrix-filters"></div>
-    <div class="wb-meta" id="matrix-time">正在读取…</div><div id="matrix-list"></div>`);
+    <div class="wb-meta" id="matrix-time">正在读取…</div>
+    <div id="matrix-pages" hidden><div class="wb-tools">
+      <button type="button" data-page="back">上一页</button><span class="wb-meta" id="matrix-page"></span>
+      <button type="button" data-page="next">下一页</button></div></div><div id="matrix-list"></div>`);
   const generation = wbState.revision;
-  let last;
+  let last=null, tick=null, request=0, offset=0;
+  const size=60;
+  const local = s=>s&&(!s.counts||(!s.room && !s.offset && s.tag==='all' && !s.more));
   const active = () => wb.open && generation === wbState.revision;
   function render(snapshot) {
     last = snapshot;
     const room = $('#matrix-room').value;
     const rows = snapshot.items.filter(i => !room || i.roomId === room);
     const matches = (i, filter) => filter === 'all' || i.tags.includes(filter);
-    $('#matrix-filters').innerHTML = Object.entries(matrixFilters).map(([key,name]) =>
-      `<button type="button" aria-pressed="${key===matrixFilter}" data-filter="${key}">${name} ${rows.filter(i => matches(i,key)).length}</button>`).join('');
+    const count = key=>local(snapshot)?rows.filter(i=>matches(i,key)).length:snapshot.counts[key];
+    const filters = Object.entries(matrixFilters).map(([key,name]) =>
+      `<button type="button" aria-pressed="${key===matrixFilter}" data-filter="${key}">${name} ${count(key)}</button>`).join('');
+    if($('#matrix-filters')._value!==filters){
+      $('#matrix-filters')._value=filters;
+      $('#matrix-filters').innerHTML=filters;
+    }
+    const total=count(matrixFilter);
+    const pages=$('#matrix-pages');
+    pages.hidden=total<=size;
+    pages.querySelector('[data-page="back"]').disabled=!offset;
+    pages.querySelector('[data-page="next"]').disabled=offset+size>=total;
+    $('#matrix-page').textContent=`第 ${Math.floor(offset/size)+1} / ${Math.max(1,Math.ceil(total/size))} 页`;
     $('#matrix-time').textContent = '更新于 ' + wbWhen(snapshot.asOf) + ' · 3 分钟未见新步骤计入长时间无进展';
     const visible = rows.filter(i => matches(i, matrixFilter));
     const priority = i => ['mine','error','quiet','running','waiting','done'].findIndex(k => i.tags.includes(k));
@@ -40,25 +56,57 @@ function openMatrix() {
       $('#matrix-list')._html = html;
     }
   }
-  $('#matrix-room').onchange = () => last && render(last);
-  $('#matrix-filters').onclick = event => {
-    if (!event.target.dataset.filter) return;
-    matrixFilter = event.target.dataset.filter;
-    render(last);
-  };
-  async function poll() {
-    if (!active()) return;
-    if (wbHostVisible && !document.hidden) {
-      try {
-        const data = await wbGet('matrix', {});
-        if (active()) render(data);
-      } catch (err) {
-        if (active()) $('#matrix-time').textContent = '更新失败，正在重试 · ' + err.message;
-      }
-    }
-    if (active()) setTimeout(poll, 2000);
+  function schedule(){
+    clearTimeout(tick);
+    if(active())tick=setTimeout(()=>poll(false),2000);
   }
-  poll();
+  function switchView(start=0){
+    ++request;
+    offset=start;
+    if(local(last)){
+      render(last);
+      schedule();
+    }else poll(true);
+  }
+  $('#matrix-room').onchange=()=>switchView();
+  $('#matrix-filters').onclick=event=>{
+    if(!event.target.dataset.filter)return;
+    matrixFilter=event.target.dataset.filter;
+    switchView();
+  };
+  $('#matrix-pages').onclick=e=>{
+    const dir=e.target.dataset.page;
+    if(!dir||e.target.disabled)return;
+    switchView(Math.max(0,offset+(dir==='back'?-size:size)));
+  };
+  async function poll(changed) {
+    if (!active())return;
+    clearTimeout(tick);
+    if(!wbHostVisible||document.hidden){schedule();return;}
+    const serial=++request;
+    const room=$('#matrix-room').value;
+    const query={room,filter:matrixFilter,offset,pageSize:size};
+    if(changed){
+      $('#matrix-list').replaceChildren();
+      $('#matrix-list')._html=null;
+      $('#matrix-pages').hidden=true;
+      $('#matrix-time').textContent='正在读取…';
+    }
+    try {
+      const data=await wbGet('matrix',query);
+      if(!active()||serial!==request)return;
+      if(offset && !data.items.length){
+        switchView(0);return;
+      }
+      render(data);
+      if(changed)$('#wb-content').scrollTop=0;
+    } catch (err) {
+      if(active()&&serial===request)$('#matrix-time').textContent='更新失败，正在重试 · '+err.message;
+    } finally {
+      if(active()&&serial===request)schedule();
+    }
+  }
+  poll(false);
 }
 
 function addReviewFields(element, task, members) {

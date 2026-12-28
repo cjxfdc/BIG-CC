@@ -192,6 +192,9 @@ def ensure_dispatch_schema(conn):
         """
     )
 
+    if "payload_hash" not in {r[1] for r in conn.execute("PRAGMA table_info(message_requests)")}:
+        conn.execute("ALTER TABLE message_requests ADD COLUMN payload_hash TEXT NOT NULL DEFAULT ''")
+
     # 4) 二期（模式 B）增量列（100% 无损兼容一期已建库）
     jcols = [r[1] for r in conn.execute("PRAGMA table_info(dispatch_jobs)").fetchall()]
     for col, spec in [
@@ -311,8 +314,13 @@ class DispatchEngine:
     # ---------- 事务内工具（调用方须已持有 self.store.lock） ----------
     def _create_jobs_in_tx(self, rid, msg_id, seq, author_type, author_id,
                            mentions, simulated=False, hop=0,
-                           pipeline_step_id="", pipeline_target_agent=None):
+                           pipeline_step_id="", pipeline_target_agent=None, *, named_only=False):
         c = self.store.conn
+        if author_type == "human" and not simulated and (
+                self.store.global_paused() or self.store.is_room_paused(rid)):
+            # A message written while paused is never silently replayed to a new lead.
+            c.execute("UPDATE messages SET dispatch_suspended=1 WHERE room_id=? AND msg_id=?", (rid, msg_id))
+            return []
         if self.store.collaboration.discussing(rid):
             if author_type == "human" and not simulated:
                 return self.store.collaboration.route_discussion(rid, msg_id, seq, mentions=mentions)
@@ -388,7 +396,7 @@ class DispatchEngine:
             should = False
             if aid in mention_set:
                 should = True
-            elif trig_pol == "all":
+            elif not named_only and trig_pol == "all":
                 # all 触发保留 hop_limit=2 保护（人类消息 hop=0 不受限）
                 if author_type == "human" or int(hop or 0) < 2:
                     should = True
@@ -486,6 +494,25 @@ class DispatchEngine:
                 self.store.conn.rollback()
                 raise
 
+    def default_lead_in_tx(self, rid):
+        """A selected room lead wins. Never guess from member order or names."""
+        row = self.store.conn.execute(
+            "SELECT phase,lead_id FROM room_collaboration WHERE room_id=?", (rid,)).fetchone()
+        if row and (row[1] or row[0] != "setup"):
+            return row[1] or ""
+        flagged = self.store.conn.execute(
+            "SELECT agent_id FROM room_members WHERE room_id=? AND is_lead=1 LIMIT 2", (rid,)).fetchall()
+        return flagged[0][0] if len(flagged) == 1 else ""
+
+    def authored_targets_in_tx(self, rid, parsed):
+        """Only human chat uses fallback. Preserve real mentions in message history."""
+        if parsed["ids"] or parsed["unmatched"]:
+            return parsed["ids"]
+        lead = self.default_lead_in_tx(rid)
+        if not lead or self.store.get_agent_guard(rid, lead).get("paused"):
+            return []
+        return [lead]
+
     def preview_message_effects_in_tx(self, rid, author_type, author_id, mentions, simulated=False, hop=0):
         """在事务内预计算发言是否会实际触发模型调用/派单及目标成员列表（覆盖讨论态牵头自动派单与普通 @/all 触发）。"""
         c = self.store.conn
@@ -507,21 +534,7 @@ class DispatchEngine:
                         "AND COALESCE(listen_mode,'unconfirmed')<>'unconfirmed'", (rid,)).fetchall()}
                     t = [aid for aid in mention_list if aid in valid_ids]
                     return {"willInvoke": bool(t), "reason": "discussion_mention" if t else "", "targets": t, "discussing": True}
-                lead_row = c.execute(
-                    "SELECT lead_id FROM room_collaboration WHERE room_id=?", (rid,)).fetchone()
-                lead_id = (lead_row[0] if lead_row else "") or ""
-                if lead_id:
-                    ok_lead = c.execute(
-                        "SELECT agent_id FROM room_members WHERE room_id=? AND agent_id=? "
-                        "AND COALESCE(listen_mode,'unconfirmed')<>'unconfirmed'", (rid, lead_id)).fetchone()
-                    t = [ok_lead[0]] if ok_lead else []
-                else:
-                    lead_row = c.execute(
-                        "SELECT agent_id FROM room_members WHERE room_id=? AND is_lead=1 "
-                        "AND COALESCE(listen_mode,'unconfirmed')<>'unconfirmed' LIMIT 1", (rid,)
-                    ).fetchone()
-                    t = [lead_row[0]] if lead_row else []
-                return {"willInvoke": bool(t), "reason": "discussion_lead" if t else "", "targets": t, "discussing": True}
+                return {"willInvoke": False, "reason": "", "targets": [], "discussing": True}
             return {"willInvoke": False, "reason": "discussion_non_human", "targets": [], "discussing": True}
         mention_set = set(mentions or [])
         targets = []
@@ -2053,7 +2066,7 @@ class DispatchEngine:
         return None
 
     def resolve_unknown_job(self, rid, job_id, attempt_id, member_config_ver,
-                            action, advance_pipeline=True):
+                            action, advance_pipeline=True, *, defer_redispatch=False):
         """单事务核验 (jobId, attemptId, memberConfigVer) 处置 sent_unknown 任务（幂等）。"""
         now = now_ms()
         if action not in ("human_confirmed", "redispatch", "cancel"):
@@ -2149,7 +2162,10 @@ class DispatchEngine:
                         "UPDATE dispatch_jobs SET status='cancelled', cancel_reason='human_cancelled', "
                         "updated_at=? WHERE job_id=?", (now, job_id))
 
-                c.commit()
+                # The mobile caller owns the outer transaction for redispatch,
+                # so its receipt and its quota check must both precede commit.
+                if action != "redispatch" or not defer_redispatch:
+                    c.commit()
                 return 200, {"ok": True, "idempotent": False, "action": action}
             except Exception:
                 self.store.conn.rollback()

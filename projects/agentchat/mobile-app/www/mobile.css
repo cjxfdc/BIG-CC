@@ -700,6 +700,17 @@ body[data-layout="single"] .insp-tabs { display: none; }
 }
 .task-add-row input { flex: 1; min-width: 0; min-height: 38px; padding: 6px 10px; font-size: 14.5px; }
 
+.task-preview { margin: 0 0 12px; color: var(--ink-2); overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+.task-target {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; justify-content: space-between;
+  background: var(--bg-surface); border: 0; border-bottom: 1px solid var(--hairline);
+  width: 100%; min-height: 52px; text-align: left; padding: 12px 6px; overflow-wrap: anywhere;
+  color: var(--ink); font-size: 16px;
+}
+.task-target span { font-size: 13px; color: var(--ink-2); }
+.task-target[data-task-target="team"] { color: var(--link); }
+.task-target:disabled { opacity: .56; }
+
 .art-scope-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 12px; background: var(--bg-surface); border-bottom: 0.5px solid var(--hairline);
@@ -1000,3 +1011,5 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .5); }
   .art-scope-bar button { white-space: nowrap; }
   #art-filter-bar { padding-inline: 9px; }
 }
+.wx-start-job button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; min-height: 38px; }
+.wx-start-job p { margin: 10px 0 0; line-height: 1.6; }

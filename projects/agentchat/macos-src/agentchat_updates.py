@@ -11,6 +11,19 @@ INTERVAL = 6 * 3600
 DRAIN_SECONDS = 12
 
 
+def _friendly_update_error(exc):
+    if isinstance(exc, UpdateError):
+        return str(exc)
+    raw = f"{type(exc).__name__}: {exc}".lower()
+    if any(k in raw for k in ("getaddrinfo failed", "11001", "name or service not known", "temporary failure in name resolution")):
+        return "当前无法解析 GitHub 更新域名（网络未连接或未开启代理），请检查网络后点「重新检查」"
+    if any(k in raw for k in ("timed out", "timeouterror", "10060")):
+        return "连接 GitHub 更新源超时，请检查网络或本机代理后点「重新检查」"
+    if any(k in raw for k in ("10054", "10061", "connectionreset", "connection refused", "eof occurred in violation")):
+        return "GitHub 更新连接被重置或代理端口未就绪，请检查网络后点「重新检查」"
+    return f"检查或下载未完成，请检查网络后重新检查（{type(exc).__name__}）"
+
+
 class UpdateController:
     def __init__(self, server, installed, policy, installer=None):
         self.server = server
@@ -169,7 +182,7 @@ class UpdateController:
                 self.prepared = None
                 self.install_now_pending = False
                 self.stage = "error"
-                self.message = f"检查或下载未完成，可重新检查（{type(exc).__name__}）"
+                self.message = _friendly_update_error(exc)
             if self.installer:
                 self.installer.log(self.message)
         finally:

@@ -231,6 +231,34 @@ async function wakeCollaborationMembers(roomId, members) {
   if (currentRoom === roomId) refresh();
 }
 
+function chatLead(members = state.members || []) {
+  const collab = state.collaboration;
+  if (collab?.leadId || (collab?.phase && collab.phase !== 'setup')) {
+    return members.find(m => m.id === collab.leadId);
+  }
+  const flagged = members.filter(m => m.isLead);
+  return flagged.length === 1 ? flagged[0] : null;
+}
+
+function toggleTeamPanel(open = $('#teamPanel').hidden) {
+  const panel = $('#teamPanel');
+  if (panel.hidden === !open) return;
+  if (open && drawerOpen) toggleDrawer(false);
+  panel.hidden = !open;
+  $('#teamToggle').setAttribute('aria-expanded', String(open));
+  if (open) {
+    panel.scrollTop = 0;
+    panel.querySelector('button').focus({preventScroll:true});
+  } else if (panel.contains(document.activeElement)) {
+    $('#teamToggle').focus({preventScroll:true});
+  }
+}
+document.addEventListener('pointerdown', event => {
+  if (!$('#teamPanel').hidden && !event.target.closest('#teamPanel,#teamToggle,.mask,.ctx,.modal')) {
+    toggleTeamPanel(false);
+  }
+});
+
 function renderCollaboration() {
   const container = $('#collaborationBar');
   const details = $('#collaborationAssignmentsMask');
@@ -241,7 +269,15 @@ function renderCollaboration() {
   const isFree = phase === 'free';
   container.hidden = !discussing && !isFree && !(collab?.assignments?.length);
   const members = state.members || [];
-  const lead = members.find(m => m.id === collab?.leadId);
+  const lead = chatLead(members);
+  const title = lead ? '未点名时由 ' + lead.name + ' 接单' : '尚未指定唯一牵头人';
+  if ($('#teamLead').textContent !== title) $('#teamLead').textContent = title;
+  $('#teamSetup').hidden = discussing;
+  const phaseName = discussing ? '讨论中' : isFree ? '自由执行' : phase === 'assigned' ? '已分工' : '协作设置';
+  $('#teamToggle').dataset.tip = phaseName + ' · ' + title + ' · 管理成员与工作目录';
+  $('#teamToggle').classList.toggle('has-pending', Boolean(collab?.planError ||
+    collab?.rosterChanged || collab?.assignments?.some(item => item.status === 'waiting')));
+  if (container.hidden && container.firstChild) container.replaceChildren();
   const notes = wakeNotes.get(currentRoom);
   const stages = { waking: '正在唤醒', ready: '已值守', manual: '需人工接入', failed: '唤醒失败' };
   const statuses = members.map(m => {
@@ -261,7 +297,7 @@ function renderCollaboration() {
   const assignments = collab.assignments || [];
   const waiting = assignments.filter(item => item.status === 'waiting');
   if (discussing) {
-    container.innerHTML = '<strong>讨论中</strong><span>（' + (lead ? '默认由牵头 ' + esc(lead.name) + ' 回应，@成员 可邀对方加入，成员间也可互 @ 讨论；仅提意见不改文件' : '请先选择一名牵头') + '）</span>' +
+    container.innerHTML = '<strong>讨论中</strong><span>（' + (lead ? '@成员 可邀请对方参与，讨论期间只提意见，不改文件' : '请先选择一名牵头') + '）</span>' +
       (underway ? '<span class="collaboration-attention">群聊 #' + collab.delivery.sourceSeq + ' · 等待牵头处理</span>' : '') +
       '<button type="button" class="primary" data-ac-click="exitDiscussionAndStart" title="立即解除讨论锁定并让牵头按已定口径 @同事 开干出成果">🚀 结束讨论 · 直接开干</button>' +
       '<button type="button" data-ac-click="requestCollaborationPlan" ' + (lead ? '' : 'disabled') + '>📋 请牵头拟分工</button>' +

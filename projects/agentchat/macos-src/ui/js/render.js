@@ -113,9 +113,43 @@ function renderRooms(force) {
   updateGroupDatalist();
 }
 
+function firstMessageGuide(room, msgs) {
+  if (!room || room.archived || state.globalPaused || state.roomPaused || state.sessionEnded ||
+      state.finalDelivery || (msgs.length && (msgs[0].seq>1 || msgs.some(m=>m.authorType!=='system')))) return '';
+  const team = state.members || [];
+  if (!team.length) return `
+    <section class="chat-begin" aria-label="组建协作团队">
+      <h3>先选一起工作的人</h3>
+      <p>自动识别本机客户端，缺少目录时新建。成员接单后才启动，默认只读。</p>
+      <div class="begin-actions">
+        <button type="button" class="primary" data-ac-click="quickSetupTeamStandard">主笔、核对员和挑刺者</button>
+        <button type="button" data-ac-click="quickSetupTeamDuo">主笔和挑刺者</button>
+        <button type="button" class="ghost" data-ac-click="openInvite">自己选成员</button>
+      </div>
+    </section>`;
+  const lead = chatLead(team);
+  const first = lead || team.find(m=>m.listenMode!=='unconfirmed') || team[0];
+  const setup = first.listenMode==='unconfirmed' ||
+    (first.listenMode==='headless_cli' && !state.bridgeCfgs?.[first.id]?.cmd && !first.bridge?.running);
+  if (setup) return `
+    <section class="chat-begin"><h3>完成成员接入</h3>
+      <p>为 ${esc(first.name)} 选择本机托管、窗口代传或外部接单，再开始工作。</p>
+      <button type="button" class="primary" data-ac-click="setupFirstMember" data-id="${esc(first.id)}">配置 ${esc(first.name)}</button>
+    </section>`;
+  return `
+    <section class="chat-begin"><h3>第一件事交给谁？</h3>
+      <p>${lead ? "未点名时由牵头人接单，也可 @ 其他成员。" : "先点名，再写下目标、要求和交付格式。"}发送前可以在「指令与草稿」里核对接单人。</p>
+      <div class="begin-actions">
+        <button type="button" class="primary" data-ac-click="composeFirstJob" data-id="${esc(first.id)}">点名${lead?'牵头人 ':''}${esc(first.name)}</button>
+        ${team.length>1?'<button type="button" data-ac-click="quickAtAction" data-ac-arg="pipe">分步接力</button>':''}
+        <button type="button" class="ghost" data-ac-click="openFirstCards">选常用指令</button>
+      </div>
+    </section>`;
+}
+
 let renderedRows=[],renderedRoles='';
 function appendRows(rows,roles) {
-  if(!rows.length || !renderedRows.length || renderedRoles!==roles) return false;
+  if(!rows.length || !renderedRows.length || renderedRoles!==roles || $('#feedInner .chat-begin')) return false;
   const start=renderedRows.findIndex(m=>m.id===rows[0].id);
   if(start<0) return false;
   const overlap=renderedRows.length-start;
@@ -137,6 +171,7 @@ function appendRows(rows,roles) {
 
 function render() {
   renderRooms();
+  window.wtDesktop?.update();
 
   const room = roomOf();
   const rnEl = $('#roomName');
@@ -305,23 +340,19 @@ function render() {
       state.members.map((a) => `<option value="${a.id}">模拟 ${esc(a.name)}</option>`).join('');
     sel.value = prev && [...sel.options].some((o) => o.value === prev) ? prev : 'human';
   }
-  const tas = $('#taskAssignee');
-  if (tas && tas.dataset.sig !== memOptSig) {
-    tas.dataset.sig = memOptSig;
-    const prevA = tas.value;
-    tas.innerHTML = `<option value="">负责人：全员认领(@all)</option>` +
-      state.members.map((a, i) => `<option value="${esc(a.name)}">${i + 1}. @${esc(a.name)}</option>`).join('');
-    if (prevA && [...tas.options].some((o) => o.value === prevA)) tas.value = prevA;
-  }
+  renderTaskComposer(currentRoom);
 
   // 消息流（切换空间强制重绘；同空间重绘保留已展开的思考抽屉/长文/系统折叠组状态）
   const feed = $('#feed');
   const msgs = state.messages || [];
   const routeSig = msgs.map((m) => {
     const r = m && m.routing;
-    return r ? `${m.id}:${(r.dispatched || []).length}:${(r.blocked || []).length}:${(r.unmatched || []).length}:${r.finalIntent || ''}` : '';
+    return r ? m.id + JSON.stringify(r) : '';
   }).filter(Boolean).join(';');
-  const feedKey = `${currentRoom}|${msgs.length}|${msgs.length ? msgs[0].seq : 0}|${msgs.length ? msgs[msgs.length - 1].seq : 0}|${msgs.filter((m) => m.pinned).map((m) => m.id).join(',')}|${(state.members || []).map((a) => a.id + ':' + (a.role || '')).join(',')}|${routeSig}`;
+  const startSig = (!msgs.length || !msgs.some(m=>m.authorType!=='system')) ?
+    JSON.stringify([state.collaboration?.leadId,state.globalPaused,state.roomPaused,state.sessionEnded,!!state.finalDelivery,
+      (state.members||[]).map(m=>[m.id,m.isLead,m.listenMode,!!state.bridgeCfgs?.[m.id]?.cmd,!!m.bridge?.running])]) : '';
+  const feedKey = `${startSig}|${currentRoom}|${msgs.length}|${msgs.length ? msgs[0].seq : 0}|${msgs.length ? msgs[msgs.length - 1].seq : 0}|${msgs.filter((m) => m.pinned).map((m) => m.id).join(',')}|${(state.members || []).map((a) => a.id + ':' + a.name + ':' + (a.role || '')).join(',')}|${routeSig}`;
   const roomChanged = lastRenderedRoom !== (currentRoom || '');
   if (roomChanged) {
     try { window.getSelection()?.removeAllRanges(); } catch (_) {}
@@ -341,14 +372,21 @@ function render() {
       });
       document.querySelectorAll('#feedInner .sys-folded.show').forEach((el) => openSysGroups.add(el.id));
     }
-    $('#feedInner').innerHTML = msgs.length ? renderMessageStream(msgs)
-      : `<div class="empty">还没有消息。点右上角「邀请 Agent」开始。</div>`;
+    const guide = firstMessageGuide(room, msgs);
+    $('#feedInner').innerHTML = (msgs.length ? renderMessageStream(msgs) : '') + guide ||
+      '<div class="empty">暂时没有消息</div>';
     if (openDetails.size || openSysGroups.size) {
       openDetails.forEach((k) => {
         const [id, kind] = k.split(':');
         const el = document.getElementById(id);
         const det = el && el.querySelector(kind === 'thought' ? 'details.thought-fold' : 'details.longReport');
-        if (det) det.open = true;
+        if (det) {
+          det.open = true;
+          if (kind === 'long') el.querySelectorAll('.report-toggle').forEach(btn => {
+            btn.textContent = '折叠';
+            btn.setAttribute('aria-expanded', 'true');
+          });
+        }
       });
       openSysGroups.forEach((id) => {
         const fold = document.getElementById(id);
@@ -379,10 +417,18 @@ function render() {
   } else if (state.sessionEnded) {
     bSig = 'end';
     bHtml = `<span>${ico('stop')}本轮对话已结束：已向所有轮询 Agent 发送退出信号（发新消息自动恢复）</span>`;
+  } else if (state.invalidModelCount > 0) {
+    bSig = 'im:' + state.invalidModelCount; bDanger = true;
+    bHtml = `<span>⚠️ 检测到 ${state.invalidModelCount} 项任务因旧模型在本机不可用被拒绝</span><button class="primary" data-ac-click="fixInvalidModelJobs" title="使用本机默认模型重试，移除仍与原单相同的失效成员设置。其他成员和空间默认不变。">用默认模型重试</button>`;
   } else if (state.pendingMentions && state.pendingMentions.length) {
-    const pNames = state.pendingMentions.map((x) => x.name).join('、');
-    bSig = 'pm:' + pNames;
-    bHtml = `<span>${esc(pNames)} 被 @ 尚未响应 — 点击顶栏成员头像可一键唤醒</span>`;
+    const names = state.pendingMentions.map(x=>x.name).join('、');
+    const pending = new Set(state.pendingMentions.map(m=>m.id));
+    const waitingA = state.members.filter(m=>pending.has(m.id) && m.listenMode==='headless_cli' &&
+      !m.bridge?.running && !m.bridge?.stopping && state.bridgeCfgs?.[m.id]?.cmd && !m.guard?.paused);
+    bSig = 'pm:' + names + ':' + waitingA.map(x=>x.id).join(',');
+    bHtml = `<span>${esc(names)} 有任务超过两分钟未接单</span>` +
+      (waitingA.length ? `<button class="primary" data-ac-click="startWaitingBridges" title="${esc(waitingA.map(x=>x.name).join('、'))}">启动待接单的 A 成员</button>` : '') +
+      '<button data-ac-click="openWorkboard">查看任务</button>';
   }
   if (b.dataset.sig !== bSig) {
     b.dataset.sig = bSig;
@@ -507,10 +553,13 @@ function renderRoutingBar(m) {
   const intent = r.finalIntent || '';
   const showFinalBtn = intent === 'final_candidate' && (!state.finalDelivery || !state.finalDelivery.seq);
   const showDecHint = intent === 'decision_request';
+  if (m.authorType === 'human' && r.note === 'no_default_lead' && !disp.length) {
+    return '<div class="mr-row">本条仅保存，未指定唯一牵头人。<button data-ac-click="toggleTeamPanel">查看协作</button></div>';
+  }
   if (!disp.length && !blk.length && !unm.length && !showFinalBtn && !showDecHint) return '';
   const rows = [];
   if (disp.length) {
-    rows.push(`<div class="mr-row"><span class="mr-ok">✓ 已派给：</span><span>${disp.map((d) => esc(d.name || d.agentId)).join('、')}</span></div>`);
+    rows.push(`<div class="mr-row"><span class="mr-ok">派单记录</span><span>${disp.map((d) => esc(AgentChatWorkspace.receipt(d))).join('、')}</span></div>`);
   }
   if (blk.length) {
     rows.push(`<div class="mr-row"><span class="mr-warn">⚠ 未派发：</span><span>${blk.map((b) => esc(b.name || b.agentId) + '（' + esc(b.reason || '') + '）').join('；')}</span></div>`);

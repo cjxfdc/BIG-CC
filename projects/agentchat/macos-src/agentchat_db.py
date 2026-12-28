@@ -14,14 +14,18 @@ class _Connection(sqlite3.Connection):
     _on_commit = None
 
     def commit(self):
+        # The connection is also used for read-only lookups (e.g. mobile
+        # authentication). A no-op commit must not evict idle desktop snapshots.
+        pending = self.in_transaction
         super().commit()
         cb = self._on_commit
-        if cb is not None:
+        if pending and cb is not None:
             cb()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        pending = self.in_transaction
         res = super().__exit__(exc_type, exc_val, exc_tb)
-        if exc_type is None:
+        if pending and exc_type is None:
             cb = self._on_commit
             if cb is not None:
                 cb()

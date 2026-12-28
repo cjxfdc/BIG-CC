@@ -92,6 +92,9 @@ _TM_CACHE = {"at": 0.0, "data": None}
 _DISCOVER_CACHE = {"at": 0.0, "data": None}
 _SNAP_CACHE = {"at": 0.0, "children": {}}
 _CPU_CACHE = {}  # pid -> (cpu_time_100ns, ts, same_since_ts)
+_WB_CONFIG_CACHE = {"sig": None, "default": None, "models": []}
+_CODEBUDDY_HELP_CACHE = {}  # (exe_path, mtime_ns) -> (at, models)
+_CLI_START_CACHE = {}       # (client, cmd, exe_path, mtime_ns) -> (at, status_str)
 
 
 def _read_json(path):
@@ -566,7 +569,6 @@ def _extract_workbuddy_config_payload(path):
 def _workbuddy_product_config_models(home):
     """Read live cloud-synced model list & default model from WorkBuddy/CodeBuddy local product caches."""
     home = Path(home)
-    candidates = []
     scan_specs = (
         (home / ".workbuddy" / "cache", "acc-product-config-v3-*.json", "WorkBuddy 本机实时缓存"),
         (home / ".workbuddy" / "product-snapshots", "acc-product-config-v3-*.json", "WorkBuddy 本机实时缓存"),
@@ -574,18 +576,36 @@ def _workbuddy_product_config_models(home):
         (home / ".codebuddy" / "local_storage", "*.info", "CodeBuddy 本机实时缓存"),
         (home / ".codebuddy" / "cache", "acc-product-config-*.json", "CodeBuddy 本机实时缓存"),
     )
+    stat_entries = []
     for folder, pattern, source in scan_specs:
         if not folder.is_dir():
             continue
         try:
-            files = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)[:12]
+            items = []
+            for p in folder.glob(pattern):
+                try:
+                    st = p.stat()
+                    items.append((st.st_mtime_ns, st.st_size, p))
+                except OSError:
+                    continue
+            items.sort(key=lambda x: x[0], reverse=True)
+            for mtime_ns, sz, fp in items[:12]:
+                stat_entries.append((fp, source, mtime_ns, sz))
         except OSError:
             continue
-        for fp in files:
-            payload, ts = _extract_workbuddy_config_payload(fp)
-            if payload is not None:
-                candidates.append((ts, source, payload))
+    if not stat_entries:
+        return None, []
+    sig = tuple((str(fp), mns, sz) for fp, _src, mns, sz in stat_entries)
+    if _WB_CONFIG_CACHE["sig"] == sig:
+        cached_def = dict(_WB_CONFIG_CACHE["default"]) if _WB_CONFIG_CACHE["default"] else None
+        return cached_def, [dict(m) for m in _WB_CONFIG_CACHE["models"]]
+    candidates = []
+    for fp, source, _mns, _sz in stat_entries:
+        payload, ts = _extract_workbuddy_config_payload(fp)
+        if payload is not None:
+            candidates.append((ts, source, payload))
     if not candidates:
+        _WB_CONFIG_CACHE.update(sig=sig, default=None, models=[])
         return None, []
     candidates.sort(key=lambda item: item[0], reverse=True)
 
@@ -650,6 +670,11 @@ def _workbuddy_product_config_models(home):
                 _add_model(mid, source)
                 if item.get("isDefault") is True and not default_entry:
                     default_entry = _model_metadata(mid, source + "默认", "configured")
+    _WB_CONFIG_CACHE.update(
+        sig=sig,
+        default=dict(default_entry) if default_entry else None,
+        models=[dict(m) for m in out],
+    )
     return default_entry, out
 
 
@@ -659,6 +684,15 @@ def _codebuddy_supported_models():
     cli = resolve_cli_executable("codebuddy", env=env)
     if not cli:
         return []
+    now = time.monotonic()
+    try:
+        mtime_ns = int(os.stat(cli).st_mtime_ns)
+    except OSError:
+        mtime_ns = 0
+    cache_key = (os.path.normcase(cli), mtime_ns)
+    cached = _CODEBUDDY_HELP_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < 300.0:
+        return [dict(m) for m in cached[1]]
     try:
         completed = subprocess.run(
             wrap_cli_argv(cli, "--help"), env=env, cwd=os.path.dirname(cli), capture_output=True,
@@ -678,10 +712,15 @@ def _codebuddy_supported_models():
             raw_list = match.group(1)
             break
     if not raw_list:
+        _CODEBUDDY_HELP_CACHE[cache_key] = (now, [])
         return []
     items = [v.strip().strip('"\'') for v in re.split(r"[,|]", raw_list) if v.strip()]
-    return [m for v in items
-            if (m := _model_metadata(v, "本机 CodeBuddy CLI 支持列表", "supported"))]
+    parsed = [m for v in items
+              if (m := _model_metadata(v, "本机 CodeBuddy CLI 支持列表", "supported"))]
+    if len(_CODEBUDDY_HELP_CACHE) > 16:
+        _CODEBUDDY_HELP_CACHE.clear()
+    _CODEBUDDY_HELP_CACHE[cache_key] = (now, [dict(m) for m in parsed])
+    return parsed
 
 
 def check_cli_start(client, cmd, found):
@@ -695,7 +734,17 @@ def check_cli_start(client, cmd, found):
         exe = resolve_cli_executable(split_cli_command(cmd)[0], env=env)
         if not default or not exe or exe != resolve_cli_executable(default.split()[0], env=env):
             return "自定义 CLI 已定位，未试启动"
+        now = time.monotonic()
+        try:
+            mtime_ns = int(os.stat(exe).st_mtime_ns)
+        except OSError:
+            mtime_ns = 0
+        ckey = (client, cmd, os.path.normcase(exe), mtime_ns)
+        hit = _CLI_START_CACHE.get(ckey)
+        if hit and (now - hit[0]) < 120.0:
+            return hit[1]
         last_rc = None
+        status_out = ""
         for flag in ("--version", "-V", "--help"):
             result = subprocess.run(
                 wrap_cli_argv(exe, flag), cwd=os.path.dirname(exe), env=env,
@@ -706,9 +755,16 @@ def check_cli_start(client, cmd, found):
                 if flag in ("--version", "-V"):
                     out = (result.stdout or b"").decode("utf-8", "replace").strip()
                     ver = re.search(r"\b\d+\.\d+(?:\.\d+){0,2}\b", out)
-                    return f"CLI 可启动（{ver.group(0)}）" if ver else "CLI 可启动（版本检查通过）"
-                return "CLI 可启动（版本检查通过）"
-        return f"CLI 版本检查失败（退出码 {last_rc}）"
+                    status_out = f"CLI 可启动（{ver.group(0)}）" if ver else "CLI 可启动（版本检查通过）"
+                else:
+                    status_out = "CLI 可启动（版本检查通过）"
+                break
+        if not status_out:
+            status_out = f"CLI 版本检查失败（退出码 {last_rc}）"
+        if len(_CLI_START_CACHE) > 32:
+            _CLI_START_CACHE.clear()
+        _CLI_START_CACHE[ckey] = (now, status_out)
+        return status_out
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return "CLI 启动失败或超时"
 
@@ -807,6 +863,15 @@ def probe_local_models(client_id, dirs=(), *, runtime_model=""):
 def discover_local_agents(force=False):
     """返回本机可用 Agent 列表（含安装路径、运行状态、CLI 命令、实时读取的真实模型；5 秒轻量缓存）。"""
     now = time.monotonic()
+    if force:
+        _WB_CONFIG_CACHE["sig"] = None
+        _CODEBUDDY_HELP_CACHE.clear()
+        _CLI_START_CACHE.clear()
+        try:
+            from agentchat_winjob import clear_cli_env_cache
+            clear_cli_env_cache()
+        except Exception:
+            pass
     if not force and _DISCOVER_CACHE["data"] is not None and (now - _DISCOVER_CACHE["at"]) < 5.0:
         return _DISCOVER_CACHE["data"]
     running = _running_process_names()

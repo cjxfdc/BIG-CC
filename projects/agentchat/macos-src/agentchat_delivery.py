@@ -18,6 +18,8 @@ def schema(c):
     CREATE INDEX IF NOT EXISTS by_result27 ON dispatch_jobs(room_id,result_msg_id);
     CREATE INDEX IF NOT EXISTS by_submission27 ON work_submissions(job_id,msg_id);
     """)
+    if "dispatch_suspended" not in {r[1] for r in c.execute("PRAGMA table_info(messages)")}:
+        c.execute("ALTER TABLE messages ADD COLUMN dispatch_suspended INTEGER NOT NULL DEFAULT 0")
     cols = {r[1] for r in c.execute("PRAGMA table_info(dispatch_jobs)").fetchall()}
     if cols and "human_released" not in cols:
         c.execute("ALTER TABLE dispatch_jobs ADD COLUMN human_released INTEGER NOT NULL DEFAULT 0")
@@ -147,6 +149,39 @@ def route(store, rid, jid, aid, text, parse, kind, step):
     return res["targets"], res["note"], res["depth"]
 
 
+def authored_receipt_in_tx(store, rid, msg, members, parsed):
+    """Record the actual human-triggered jobs including listeners and discussion defaults."""
+    if msg.get("_dedup"):
+        return
+    mid = msg["id"]
+    names = {m["id"]: m["name"] for m in members}
+    created = [{"agentId": aid, "name": names.get(aid, aid), "jobId": jid, "status": status, "mode": mode}
+               for aid, jid, status, mode in store.conn.execute(
+                   "SELECT agent_id,job_id,status,mode FROM dispatch_jobs WHERE room_id=? AND trigger_msg_id=? "
+                   "ORDER BY rowid", (rid, mid))]
+    actual = {i["agentId"] for i in created}
+    paused = store.global_paused() or store.is_room_paused(rid)
+    wanted = list(parsed["ids"])
+    if not wanted and not parsed["unmatched"]:
+        lead = store.dispatch.default_lead_in_tx(rid)
+        if lead in names:
+            wanted.append(lead)
+    blocked = []
+    for aid in wanted:
+        if aid in actual:
+            continue
+        cfg = store.dispatch.member_config(rid, aid)
+        reason = ("已暂停，消息已保存，恢复后如有需要请手动补派" if paused else
+                  "牵头人已暂停，恢复后如有需要请手动补派" if store.get_agent_guard(rid, aid).get("paused") else
+                  "成员未确认接入，请先配置监听" if not cfg or cfg.get("listenMode") == "unconfirmed"
+                  else "没有生成任务，请核对空间状态")
+        blocked.append({"agentId": aid, "name": names.get(aid, aid), "reason": reason,
+                        "canRelease": True})
+    missing_lead = names and not (created or blocked or parsed["unmatched"] or wanted or paused)
+    save_message_routing(store, rid, mid, dispatched=created, blocked=blocked,
+                         unmatched=parsed["unmatched"], note="no_default_lead" if missing_lead else "")
+
+
 def save_message_routing(store, rid, msg_id, dispatched=None, blocked=None, unmatched=None,
                          note="", final_intent="", is_lead=False):
     if not rid or not msg_id:
@@ -193,24 +228,38 @@ def get_message_routing_map(store, rid, msg_ids):
             f"SELECT msg_id, data FROM message_routing WHERE room_id=? AND msg_id IN ({placeholders})",
             [rid] + list(msg_ids)).fetchall()
         jrows = c.execute(
-            f"SELECT trigger_msg_id, agent_id, job_id, status FROM dispatch_jobs "
-            f"WHERE room_id=? AND trigger_msg_id IN ({placeholders})",
+            "SELECT j.trigger_msg_id,j.agent_id,j.job_id,j.status,j.mode,"
+            "COALESCE(NULLIF(rm.display_name,''),a.name,j.agent_id),m.human_origin "
+            "FROM dispatch_jobs j JOIN messages m ON m.room_id=j.room_id AND m.msg_id=j.trigger_msg_id "
+            "LEFT JOIN room_members rm ON rm.room_id=j.room_id AND rm.agent_id=j.agent_id "
+            "LEFT JOIN agents a ON a.id=j.agent_id "
+            f"WHERE j.room_id=? AND j.trigger_msg_id IN ({placeholders}) ORDER BY j.rowid",
             [rid] + list(msg_ids)).fetchall()
     jobs_by_msg = {}
-    for mid, aid, jid, st in jrows:
-        jobs_by_msg.setdefault(mid, {})[aid] = {"jobId": jid, "status": st}
+    authored = set()
+    for mid, aid, jid, st, mode, name, origin in jrows:
+        if origin == "authored":
+            authored.add(mid)
+        jobs_by_msg.setdefault(mid, {})[aid] = {"agentId": aid, "name": name, "jobId": jid, "status": st, "mode": mode}
     for mid, raw in rows:
         try:
             obj = json.loads(raw)
         except Exception:
             continue
         jmap = jobs_by_msg.get(mid, {})
-        for item in obj.get("dispatched") or []:
-            ji = jmap.get(item.get("agentId"))
-            if ji:
-                item["jobId"] = ji["jobId"]
-                item["status"] = ji["status"]
+        # Legacy receipts sometimes named an agent with no corresponding job.
+        # Repair the projection without rewriting historical messages or receipts.
+        old = {x.get("agentId"): x for x in obj.get("dispatched") or []}
+        blocked = [i for i in obj.get("blocked") or [] if i.get("agentId") not in jmap]
+        for aid, item in old.items():
+            if aid not in jmap and not any(i.get("agentId") == aid for i in blocked):
+                blocked.append({"agentId": aid, "name": item.get("name") or aid, "reason": "未查到对应任务记录"})
+        obj["blocked"] = blocked
+        obj["dispatched"] = [{**ji, "name": old.get(aid, {}).get("name") or ji["name"]}
+                             for aid, ji in jmap.items()]
         out[mid] = obj
+    for mid in authored - out.keys():
+        out[mid] = {"dispatched": list(jobs_by_msg[mid].values()), "blocked": [], "unmatched": []}
     return out
 
 
@@ -229,6 +278,8 @@ def supplement_dispatch_in_tx(store, c, rid, msg_id, agent_ids):
         return 423, {"error": "本轮对话已结束，无法补派"}
     if int(rm[1] or 0) > 0:
         return 409, {"error": "终稿已锁定，请先开启新一轮后再派单"}
+    if store.global_paused() or store.is_room_paused(rid):
+        return 409, {"error": "已暂停，恢复后才能补派"}
     in_disc = store.collaboration.discussing(rid)
     mrow = c.execute(
         "SELECT msg_id, seq, author_id, author_type FROM messages WHERE room_id=? AND msg_id=?",
@@ -309,7 +360,7 @@ def supplement_dispatch_in_tx(store, c, rid, msg_id, agent_ids):
         "created": created,
         "skippedExisting": skipped_existing,
         "rejected": rejected,
-        "routing": routing,
+        "routing": get_message_routing_map(store, rid, [msg_id]).get(msg_id, routing),
     }
 
 
@@ -768,8 +819,20 @@ def snapshot_queued(store, rid, aid, job, override=None):
         return
     setting = dict(prev) if prev else {'output': 'full', 'context': 32000, 'effort': 'default'}
     if not prev:
-        setting.update(options(c, rid, 'room', aid))
+        setting.update(options(c, rid, 'room'))
+        source = c.execute("SELECT rowid,data FROM run_options WHERE room=? AND scope=?",
+                           (rid, aid)).fetchone()
+        if source:
+            member = json.loads(source[1])
+            setting.update(member)
+            if member.get("model") and not (override or {}).get("model"):
+                # Retain local provenance, not another copy of the prompt. Each
+                # replacement of a run-options row has a new SQLite rowid.
+                save(c, rid, "inherited:" + job, {"member":aid, "revision":source[0],
+                                                  "model":member["model"]})
     if override:
+        if prev and override.get("model"):
+            c.execute("DELETE FROM run_options WHERE room=? AND scope=?", (rid, "inherited:"+job))
         setting.update(override)
     save(c, rid, scope, setting)
 
@@ -880,21 +943,32 @@ def activity(server,inbox):
         inbox_jobs = {item.get('jobId') for item in inbox if item.get('jobId')}
         for item in inbox:
             group(item['roomId'])['manual']+=1
-        for rid,jid,status,mode,name,aid,att,sub,ts,guard,fix in c.execute("""
-            SELECT j.room_id,j.job_id,j.status,j.mode,coalesce(nullif(m.display_name,''),a.name),j.agent_id,
+        # Only live attempts need names and heartbeat checks. Avoid resolving
+        # every member/attempt for a queued or failed job at each UI refresh.
+        for rid,queued,manual,exceptions in c.execute("""
+            SELECT room_id,
+              sum(CASE WHEN status='pending' AND mode!='window_push' THEN 1 ELSE 0 END),
+              sum(CASE WHEN status='pending' AND mode='window_push' AND
+                  job_id NOT IN (SELECT value FROM json_each(?)) THEN 1 ELSE 0 END),
+              sum(CASE WHEN status IN ('sent_unknown','failed') THEN 1 ELSE 0 END)
+            FROM dispatch_jobs INDEXED BY board_activity34
+            WHERE status IN ('pending','active','sent_unknown','failed') AND status!='active'
+            GROUP BY room_id""", (json.dumps(list(inbox_jobs)),)):
+            d=group(rid)
+            d.update(queued=queued,manual=d['manual']+manual,exceptions=exceptions)
+        for rid,jid,mode,name,aid,att,sub,ts,guard,fix in c.execute("""
+            SELECT j.room_id,j.job_id,j.mode,coalesce(nullif(m.display_name,''),a.name),j.agent_id,
               x.status,x.sub_state,coalesce(x.updated_at,j.updated_at),g.paused,x.correction_required
             FROM dispatch_jobs j LEFT JOIN agents a ON j.agent_id=a.id
             LEFT JOIN room_members m ON m.room_id=j.room_id AND m.agent_id=j.agent_id
             LEFT JOIN agent_guards g ON g.room_id=j.room_id AND g.agent_id=j.agent_id
             LEFT JOIN dispatch_attempts x ON x.job_id=j.job_id AND x.status IN ('claimed','started')
-            WHERE j.status IN ('pending','active','sent_unknown','failed')"""):
+            WHERE j.status IN ('active','sent_unknown') AND j.status='active'"""):
             d=group(rid)
-            if status in ('sent_unknown','failed'):
-                d['exceptions']+=1
-            elif mode=='window_push' and (status=='pending' or sub in ('','payload_issued','copied_waiting_human','copy_failed','awaiting_human_body')):
+            if mode=='window_push' and sub in ('','payload_issued','copied_waiting_human','copy_failed','awaiting_human_body'):
                 if jid not in inbox_jobs:
                     d['manual']+=1
-            elif status=='pending' or att=='claimed':
+            elif att=='claimed':
                 d['queued']+=1
             elif att=='started' and not guard and not fix and sub!='awaiting_human_body' and mode!='window_push':
                 if now-ts>120000 and not server.is_online(aid,rid):
