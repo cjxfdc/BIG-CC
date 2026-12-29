@@ -1013,3 +1013,5 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .5); }
 }
 .wx-start-job button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; min-height: 38px; }
 .wx-start-job p { margin: 10px 0 0; line-height: 1.6; }
+
+#sheet .access-list {list-style:none;margin:10px 0 0;padding:0;display:grid;gap:8px;overflow-wrap:anywhere}

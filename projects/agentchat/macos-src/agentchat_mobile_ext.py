@@ -7,6 +7,7 @@
 - Tailscale Serve 零命令行托管启停与端到端 HTTPS 探活
 """
 import agentchat_log as _diagnostics
+import agentchat_update_trust as trust
 import ctypes
 from hashlib import sha256
 import json
@@ -17,7 +18,7 @@ import secrets
 import shutil
 import subprocess
 import sys
-from threading import Lock, Timer
+from threading import Lock, RLock, Timer
 import time
 import urllib.parse
 import urllib.request
@@ -166,6 +167,11 @@ class MobileAuthGuard:
             else:
                 g_epoch_active = set(guard.get("knownIds") or []) - g_revoked
 
+            if guard.get("needsConfirm") and not active_ids and g_fp == self.host_fingerprint and db_epoch == g_epoch:
+                self.rollback_detected = True
+                if not self.rollback_reason:
+                    self.rollback_reason = "历史授权已经失效。请在电脑端确认恢复后重新配对"
+                return False
             fp_changed = bool(g_fp and g_fp != self.host_fingerprint)
             resurrected = active_ids & g_revoked
             missing_epoch_active = g_epoch_active - all_db_ids
@@ -675,12 +681,18 @@ def probe_origin_health(origin):
     req = urllib.request.Request(url, headers={"User-Agent": "AgentChat-Probe/2.6.29"})
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+        with direct.open(req, timeout=5) as resp:
             ms = int((time.monotonic() - t0) * 1000)
             body = json.loads(resp.read(4096).decode("utf-8", "replace"))
-            return {"ok": resp.status == 200 and bool(body.get("ok")), "status": resp.status, "latencyMs": ms, "detail": body}
+            ok = resp.status == 200 and body.get("ok") is True and body.get("service") == "agentchat-mobile"
+            return {"ok": ok, "status": resp.status, "latencyMs": ms}
     except Exception as exc:
-        return {"ok": False, "status": 0, "latencyMs": int((time.monotonic() - t0) * 1000), "error": str(exc)[:240]}
+        return {"ok": False, "status": 0, "latencyMs": int((time.monotonic() - t0) * 1000), "error": "私网 HTTPS 探测未通过，请检查域名、证书和转发端口"}
 
 
 # ---------- 5. 隔离暂存区安全分片上传（审计 §五.2） ----------
@@ -829,26 +841,6 @@ class MobileUploadManager:
 
 
 # ---------- 6. 手机端应用内自更新代理（桌面端拉取并校验 GitHub Release APK，通过私网隧道安全下发） ----------
-APK_REPO_DEFAULT = "cjxfdc/BIG-CC"
-APK_ASSET_RE = re.compile(r"^AgentChat-([0-9]+(?:\.[0-9]+){1,4})-android-[a-z0-9_-]+\.apk$", re.IGNORECASE)
-MAX_APK_BYTES = 80 * 1024 * 1024
-
-
-def _parse_ver_tuple(ver_str):
-    cleaned = re.sub(r"^v", "", str(ver_str or "").strip(), flags=re.IGNORECASE)
-    nums = [int(x) for x in re.findall(r"\d+", cleaned)[:6]]
-    return tuple(nums) if nums else (0,)
-
-
-def _ver_is_newer(latest, current):
-    a = list(_parse_ver_tuple(latest))
-    b = list(_parse_ver_tuple(current))
-    n = max(len(a), len(b))
-    a.extend([0] * (n - len(a)))
-    b.extend([0] * (n - len(b)))
-    return tuple(a) > tuple(b)
-
-
 def _friendly_github_error(exc):
     raw = f"{type(exc).__name__}: {exc}".lower()
     if any(k in raw for k in ("getaddrinfo failed", "11001", "name or service not known", "temporary failure in name resolution")):
@@ -863,222 +855,72 @@ def _friendly_github_error(exc):
 
 
 class MobileApkUpdater:
-    """由电脑端代手机检查 GitHub Release 最新 APK、校验 SHA-256 并缓存分发，免去手机开 VPN 或手动传包。"""
+    """Serve only the Android asset covered by the signed stable manifest."""
 
-    def __init__(self, db_path, repo=None):
-        self.cache_dir = Path(db_path).resolve().parent / "mobile-apk-cache"
+    def __init__(self, db_path):
+        root = Path(db_path).resolve().parent
+        self.cache_dir = root / "mobile-apk-cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.repo = (repo or os.environ.get("AGENTCHAT_APK_REPO") or APK_REPO_DEFAULT).strip()
-        self.lock = Lock()
+        self.trust_file = root / "android-update-trust.json"
+        self.policy = trust.Policy()
+        self.lock = RLock()
         self._meta_cache = None
         self._meta_at = 0.0
-
-    def _open_github_url(self, req, timeout=15):
-        import socket
-        last_err = None
-        for attempt in range(2):
-            try:
-                return urllib.request.urlopen(req, timeout=timeout)
-            except Exception as exc:
-                last_err = exc
-                if attempt == 0:
-                    tried = set()
-                    sys_proxies = urllib.request.getproxies()
-                    for p_url in (sys_proxies.get("https"), sys_proxies.get("http")):
-                        if p_url and p_url not in tried:
-                            tried.add(p_url)
-                            try:
-                                op = urllib.request.build_opener(urllib.request.ProxyHandler({
-                                    "http": p_url, "https": p_url,
-                                }))
-                                return op.open(req, timeout=timeout)
-                            except Exception:
-                                continue
-                    # 若系统代理未开导致 GitHub 域名直连失败，尝试本机常见代理端口（如 Clash/Mihomo/v2rayN）
-                    for port in (7890, 7897, 10809, 10808, 20171):
-                        p_url = f"http://127.0.0.1:{port}"
-                        if p_url in tried:
-                            continue
-                        tried.add(p_url)
-                        try:
-                            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                                pass
-                            op = urllib.request.build_opener(urllib.request.ProxyHandler({
-                                "http": p_url,
-                                "https": p_url,
-                            }))
-                            return op.open(req, timeout=timeout)
-                        except Exception:
-                            continue
-                    time.sleep(0.6)
-        raise last_err
-
-    def _github_get_json(self, url, timeout=15):
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "AgentChat-Mobile-Updater/2.6.34",
-                "Accept": "application/vnd.github+json",
-                "Cache-Control": "no-cache",
-                "Pragma": "no-cache",
-            },
-        )
-        with self._open_github_url(req, timeout=timeout) as resp:
-            return json.loads(resp.read(512 * 1024).decode("utf-8", "replace"))
-
-    def _github_get_text(self, url, timeout=15):
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "AgentChat-Mobile-Updater/2.6.34",
-                "Cache-Control": "no-cache",
-                "Pragma": "no-cache",
-            },
-        )
-        with self._open_github_url(req, timeout=timeout) as resp:
-            return resp.read(4096).decode("utf-8", "replace").strip()
-
-    def _validate_download_url(self, url):
-        u = urllib.parse.urlparse(str(url or "").strip())
-        test_api = os.environ.get("AGENTCHAT_APK_API_URL") or ""
-        if test_api.startswith("http://127.0.0.1:") and u.scheme == "http" and u.hostname == "127.0.0.1":
-            return url
-        if u.scheme != "https":
-            raise ValueError("仅允许 HTTPS 官方 Release 下载源")
-        host = (u.hostname or "").lower()
-        allowed_hosts = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
-        if host not in allowed_hosts and not host.endswith(".githubusercontent.com"):
-            raise ValueError("更新包下载地址不在受信任 GitHub 域名范围内")
-        return url
+        self._last_failure = None
 
     def fetch_latest_meta(self, force=False):
         with self.lock:
-            if not force and self._meta_cache and (time.monotonic() - self._meta_at) < 60:
+            if self._last_failure and time.monotonic() - self._last_failure[0] < 10:
+                raise RuntimeError(self._last_failure[1])
+            if (self._meta_cache and time.monotonic() - self._meta_at < (10 if force else 60)
+                    and self._meta_cache["expires"] > time.time()):
                 return dict(self._meta_cache)
-        api_base = os.environ.get("AGENTCHAT_APK_API_URL") or f"https://api.github.com/repos/{self.repo}/releases/latest"
-        try:
-            rel = self._github_get_json(api_base, timeout=15)
-        except Exception as exc:
-            raise RuntimeError(_friendly_github_error(exc)) from exc
-
-        tag = str(rel.get("tag_name") or "").strip()
-        latest_ver = re.sub(r"^v", "", tag, flags=re.IGNORECASE)
-        assets = rel.get("assets") or []
-        apk_asset = None
-        sha_asset = None
-        for a in assets:
-            name = str(a.get("name") or "").strip()
-            if APK_ASSET_RE.fullmatch(name):
-                apk_asset = a
-                break
-        if not apk_asset:
-            raise RuntimeError(f"最新版本 {tag or '(未知)'} 尚未附带 Android APK 安装包，请稍等 GitHub Actions 构建完成后重试")
-        apk_name = str(apk_asset.get("name") or "").strip()
-        for a in assets:
-            if str(a.get("name") or "").strip() == apk_name + ".sha256":
-                sha_asset = a
-                break
-        expected_sha = ""
-        if sha_asset and sha_asset.get("browser_download_url"):
-            sha_url = self._validate_download_url(sha_asset["browser_download_url"])
+            self._meta_cache = self._last_failure = None
             try:
-                raw_sha = self._github_get_text(sha_url, timeout=15)
-            except Exception as exc:
-                raise RuntimeError(_friendly_github_error(exc)) from exc
-            tok = raw_sha.split()[0].lower() if raw_sha else ""
-            if re.fullmatch(r"[0-9a-f]{64}", tok):
-                expected_sha = tok
-        if not expected_sha:
-            raise RuntimeError(f"最新版本 {tag} 缺少有效的 .sha256 校验文件，已拒绝不安全更新")
-
-        apk_url = self._validate_download_url(apk_asset.get("browser_download_url") or "")
-        size = int(apk_asset.get("size") or 0)
-        if size <= 0 or size > MAX_APK_BYTES:
-            raise RuntimeError("安装包体积异常，已拦截")
-
-        meta = {
-            "latestVersion": latest_ver,
-            "tagName": tag,
-            "assetName": apk_name,
-            "size": size,
-            "sha256": expected_sha,
-            "downloadUrl": apk_url,
-            "releaseUrl": str(rel.get("html_url") or f"https://github.com/{self.repo}/releases/tag/{tag}"),
-            "releaseNotes": str(rel.get("body") or "").strip()[:4000],
-            "publishedAt": str(rel.get("published_at") or ""),
-        }
-        with self.lock:
+                meta = trust.select_mobile_release(
+                    self.policy, trust.stored(self.trust_file),
+                    persist=lambda state: trust.json_write(self.trust_file, state))
+            except (OSError, ValueError, KeyError, TypeError, trust.UpdateError) as exc:
+                message = str(exc) if isinstance(exc, trust.UpdateError) else _friendly_github_error(exc)
+                self._last_failure = time.monotonic(), message
+                raise RuntimeError(message) from exc
             self._meta_cache = dict(meta)
             self._meta_at = time.monotonic()
-        return meta
+            return meta
 
     def check(self, current_version="", force=False):
+        cur = str(current_version or "").strip().removeprefix("v")
+        if cur:
+            trust.version(cur)
         meta = self.fetch_latest_meta(force=force)
-        cur = re.sub(r"^v", "", str(current_version or "").strip(), flags=re.IGNORECASE)
-        has_update = _ver_is_newer(meta["latestVersion"], cur) if cur else True
-        return {
-            "ok": True,
-            "currentVersion": cur or "未知",
-            "latestVersion": meta["latestVersion"],
-            "tagName": meta["tagName"],
-            "hasUpdate": bool(has_update),
-            "assetName": meta["assetName"],
-            "size": meta["size"],
-            "sha256": meta["sha256"],
-            "releaseNotes": meta["releaseNotes"],
-            "releaseUrl": meta["releaseUrl"],
-            "publishedAt": meta["publishedAt"],
-            "downloadPath": "/app-update/apk",
-        }
+        info = {k: v for k, v in meta.items() if k not in ("downloadUrl", "expires", "sequence")}
+        info.update(ok=True, currentVersion=cur or "未知",
+                    hasUpdate=not cur or trust.version(meta["latestVersion"]) > trust.version(cur),
+                    downloadPath="/app-update/apk")
+        return info
 
     def ensure_verified_apk(self, force=False):
-        meta = self.fetch_latest_meta(force=force)
-        apk_name = meta["assetName"]
-        expected_sha = meta["sha256"]
-        target = (self.cache_dir / apk_name).resolve()
-        if not str(target).lower().startswith(str(self.cache_dir.resolve()).lower() + os.sep):
-            raise RuntimeError("安装包缓存路径越界")
-
-        def _file_sha(path):
-            h = sha256()
-            with path.open("rb") as fh:
-                for blk in iter(lambda: fh.read(65536), b""):
-                    h.update(blk)
-            return h.hexdigest().lower()
-
         with self.lock:
-            if target.is_file() and _file_sha(target) == expected_sha:
-                return target, meta
-            tmp = target.with_suffix(".apk.tmp")
-            try:
-                req = urllib.request.Request(meta["downloadUrl"], headers={"User-Agent": "AgentChat-Mobile-Updater/2.6.29"})
-                h = sha256()
-                total = 0
-                with self._open_github_url(req, timeout=90) as resp, tmp.open("wb") as out:
-                    while True:
-                        blk = resp.read(65536)
-                        if not blk:
-                            break
-                        total += len(blk)
-                        if total > MAX_APK_BYTES:
-                            raise RuntimeError("安装包体积超过安全上限")
-                        h.update(blk)
-                        out.write(blk)
-                actual = h.hexdigest().lower()
-                if actual != expected_sha:
-                    raise RuntimeError(f"安装包 SHA-256 校验失败（期望 {expected_sha[:12]}，实际 {actual[:12]}）")
-                tmp.replace(target)
-                # 清理旧版缓存 APK，只保留最近 2 个
-                apks = sorted(self.cache_dir.glob("*.apk"), key=lambda p: p.stat().st_mtime, reverse=True)
-                for old in apks[2:]:
-                    try:
-                        old.unlink()
-                    except OSError:
-                        pass
-                return target, meta
-            finally:
-                if tmp.exists():
-                    try:
-                        tmp.unlink()
-                    except OSError:
-                        pass
+            meta = self.fetch_latest_meta(force=force)
+            if self.cache_dir.is_symlink() or self.cache_dir.resolve() != self.cache_dir:
+                raise trust.UpdateError("安装包缓存路径无效")
+            target = self.cache_dir / meta["assetName"]
+            if target.is_symlink() or target.resolve().parent != self.cache_dir:
+                raise trust.UpdateError("安装包缓存文件无效")
+            if target.is_file():
+                try:
+                    trust.check_package(target, meta)
+                    return target, meta
+                except trust.UpdateError:
+                    pass
+            trust.download(self.policy, meta["downloadUrl"], target, meta)
+            if meta["expires"] <= time.time():
+                raise trust.UpdateError("签名清单已过期，请重新检查")
+            previous = [p for p in self.cache_dir.glob("AgentChat-*-android-release.apk")
+                        if p.is_file() and not p.is_symlink() and p != target]
+            for old in sorted(previous, key=lambda p: p.stat().st_mtime, reverse=True)[1:]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return target, meta

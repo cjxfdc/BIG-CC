@@ -35,11 +35,19 @@ class Events:
                     self.clients.pop(key,None)
             self.changed.notify_all()
 
+    def disconnect(self):
+        """Close existing desktop streams without stopping the service."""
+        with self.changed:
+            self.clients.clear()
+            self.changed.notify_all()
+
     def serve(self,h,rid):
         queue=deque([dict(type="ready",roomId=rid)])
         with self.changed:
             if self.closed or len(self.clients)>=self.maximum:
                 return h._send(503,{'error':'实时连接已满，请稍后重试'})
+            if not h._valid_session():
+                return h._send(401,{"error":"桌面凭据已失效"})
             self.clients[h]=(rid,queue)
         try:
             h.close_connection=True

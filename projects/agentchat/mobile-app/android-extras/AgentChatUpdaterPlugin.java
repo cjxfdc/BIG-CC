@@ -2,6 +2,8 @@ package com.cc.agentchat.mobile;
 
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.Signature;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -52,6 +54,33 @@ public class AgentChatUpdaterPlugin extends Plugin {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private static byte[] soleSigner(PackageInfo info) {
+        Signature[] current = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            ? (info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners())
+            : info.signatures;
+        if (current == null || current.length != 1 || current[0] == null) {
+            throw new SecurityException("无法确认唯一的应用签名");
+        }
+        return current[0].toByteArray();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void checkArchive(File file, String version, int code) throws Exception {
+        PackageManager pm = getContext().getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ?
+            PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        PackageInfo old = pm.getPackageInfo(getContext().getPackageName(), flags);
+        PackageInfo next = pm.getPackageArchiveInfo(file.getAbsolutePath(), flags);
+        if (next == null || next.applicationInfo == null || !old.packageName.equals(next.packageName)) {
+            throw new SecurityException("安装包身份无效");
+        }
+        long previous = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? old.getLongVersionCode() : old.versionCode;
+        long actual = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? next.getLongVersionCode() : next.versionCode;
+        AgentChatPairing.requireUpdate(version, code, previous, next.packageName, next.versionName, actual,
+            (next.applicationInfo.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0, soleSigner(next), soleSigner(old));
+    }
+
     @PluginMethod
     public void downloadAndInstall(PluginCall call) {
         if (getContext().getPackageName().endsWith(".preview")) {
@@ -65,6 +94,13 @@ public class AgentChatUpdaterPlugin extends Plugin {
             return;
         }
 
+        final String expectedVersion = call.getString("expectedVersion", "");
+        final int expectedCode = call.getInt("expectedCode", 0);
+        final int expectedSize = call.getInt("expectedSize", 0);
+        if (expectedCode <= 0 || expectedSize <= 0 || expectedSize > MAX_APK_BYTES) {
+            call.reject("缺少已核验的版本或大小，请更新电脑端");
+            return;
+        }
         final String finalName = expectedSha + ".apk";
         if (!DOWNLOADING.compareAndSet(false, true)) {
             call.reject("更新任务已在进行中");
@@ -86,7 +122,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
                 File targetFile = new File(dir, finalName);
 
                 // 如果同版本已下载且 SHA-256 校验通过（例如刚授权完安装未知应用返回），免重复下载直接安装
-                boolean alreadyValid = targetFile.isFile() && sha256OfFile(targetFile).equals(expectedSha);
+                boolean alreadyValid = targetFile.isFile() && targetFile.length() == expectedSize && sha256OfFile(targetFile).equals(expectedSha);
                 if (!alreadyValid) {
                     tmpFile = new File(dir, finalName + ".tmp");
                     if (tmpFile.exists()) tmpFile.delete();
@@ -101,8 +137,8 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     }
 
                     long total = conn.getContentLength();
-                    if (total > MAX_APK_BYTES) {
-                        call.reject("更新包体积超出安全上限");
+                    if (total >= 0 && total != expectedSize) {
+                        call.reject("更新包长度与签名清单不一致");
                         return;
                     }
 
@@ -116,7 +152,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
                         int n;
                         while ((n = in.read(buf)) != -1) {
                             downloaded += n;
-                            if (downloaded > MAX_APK_BYTES) {
+                            if (downloaded > expectedSize) {
                                 call.reject("更新包体积超出安全上限");
                                 return;
                             }
@@ -133,7 +169,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     }
 
                     String actualSha = bytesToHex(md.digest());
-                    if (!actualSha.equals(expectedSha)) {
+                    if (downloaded != expectedSize || !actualSha.equals(expectedSha)) {
                         tmpFile.delete();
                         call.reject("安装包 SHA-256 校验不一致，已拦截安装");
                         return;
@@ -159,6 +195,15 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     emitProgress(targetFile.length(), targetFile.length());
                 }
 
+                // Always inspect the archive, including cached installs after the user
+                // returns from the Android permission screen.
+                try {
+                    checkArchive(targetFile, expectedVersion, expectedCode);
+                } catch (Exception invalid) {
+                    targetFile.delete();
+                    call.reject("安装包身份校验未通过，请检查包名、正式版签名和版本号。已停止安装。");
+                    return;
+                }
                 AgentChatPairing current = AgentChatVaultPlugin.read(getContext());
                 if (!current.origin.equals(device.origin) || !current.token.equals(device.token)) {
                     call.reject("配对已变化，已终止安装");
@@ -236,9 +281,11 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     return;
                 }
                 String safeName = sanitizeFilename(rawName);
-                File targetFile = new File(dir, safeName);
-                tmpFile = new File(dir, safeName + ".tmp");
-                if (tmpFile.exists()) tmpFile.delete();
+                String mime = guessMimeType(safeName);
+                // A previous external-app URI grant must not refer to a new document.
+                String unique = java.util.UUID.randomUUID().toString();
+                File targetFile = new File(dir, unique + "-" + safeName);
+                tmpFile = new File(dir, unique + ".tmp");
 
                 conn = (HttpURLConnection) url.openConnection();
                 device.prepareFileDownload(conn);
@@ -257,7 +304,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     return;
                 }
 
-                long total = conn.getContentLengthLong();
+                long total = conn.getContentLength();
                 if (total > MAX_DOC_BYTES) {
                     call.reject("文件超过 100 MB 安全上限，请在电脑端直接查看");
                     return;
@@ -279,7 +326,12 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     out.flush();
                 }
 
-                if (targetFile.exists()) targetFile.delete();
+                AgentChatPairing current = AgentChatVaultPlugin.read(getContext());
+                if (!current.origin.equals(device.origin) || !current.token.equals(device.token)
+                        || (total >= 0 && downloaded != total)) {
+                    call.reject("授权已变更或文件下载不完整，请重试");
+                    return;
+                }
                 if (!tmpFile.renameTo(targetFile)) {
                     call.reject("保存临时文档失败");
                     return;
@@ -295,7 +347,6 @@ public class AgentChatUpdaterPlugin extends Plugin {
                     }
                 }
 
-                String mime = guessMimeType(safeName);
                 Uri docUri = FileProvider.getUriForFile(
                     getContext(),
                     getContext().getPackageName() + ".fileprovider",
@@ -321,7 +372,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
             } catch (SecurityException e) {
                 call.reject(e.getMessage() != null ? e.getMessage() : "安全校验未通过");
             } catch (Exception e) {
-                call.reject("下载或打开文件失败：" + (e.getMessage() != null ? e.getMessage() : "请检查私网连接"));
+                call.reject("下载或打开文件失败，请检查私网连接和文件类型");
             } finally {
                 try {
                     if (conn != null) conn.disconnect();
@@ -338,6 +389,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
         int slash = base.lastIndexOf('/');
         if (slash >= 0) base = base.substring(slash + 1);
         base = base.replaceAll("[\\r\\n\\t:*?\"<>|]", "_").trim();
+        base = base.replaceAll("[\\p{Cc}\\p{Cf}]", "_");
         while (base.startsWith(".")) base = base.substring(1);
         if (base.isEmpty()) base = "document";
         if (base.length() > 120) {
@@ -373,7 +425,7 @@ public class AgentChatUpdaterPlugin extends Plugin {
             case "sql": return "text/plain";
             case "csv": return "text/csv";
             case "html":
-            case "htm": return "text/html";
+            case "htm": return "text/plain";
             case "png": return "image/png";
             case "jpg":
             case "jpeg": return "image/jpeg";
@@ -381,7 +433,9 @@ public class AgentChatUpdaterPlugin extends Plugin {
             case "zip": return "application/zip";
             default:
                 String guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                return guessed != null ? guessed : "application/octet-stream";
+                if (guessed != null && (guessed.startsWith("audio/") || guessed.startsWith("video/")
+                        || guessed.startsWith("image/") && !guessed.contains("svg"))) return guessed;
+                throw new SecurityException("此类型不支持转交外部应用，请在电脑端查看");
         }
     }
 

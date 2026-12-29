@@ -28,19 +28,16 @@ for (const name of ["AgentChatPairing", "AgentChatVaultPlugin", "AgentChatUpdate
 
 // 2. Ensure FileProvider exposes cacheDir/updates/ and cacheDir/shared_docs/ for APK install & external WPS open
 const fpXml = path.resolve("android/app/src/main/res/xml/file_paths.xml");
-if (fs.existsSync(fpXml)) {
-  let fp = fs.readFileSync(fpXml, "utf8");
-  let changed = false;
-  if (!fp.includes("updates_cache")) {
-    fp = fp.replace("</paths>", '    <cache-path name="updates_cache" path="updates/" />\n</paths>');
-    changed = true;
-  }
-  if (!fp.includes("shared_docs")) {
-    fp = fp.replace("</paths>", '    <cache-path name="shared_docs" path="shared_docs/" />\n</paths>');
-    changed = true;
-  }
-  if (changed) fs.writeFileSync(fpXml, fp, "utf8");
-}
+// Avoid granting a provider root for the entire cache or external storage.
+// Capacitor 6 stages camera captures in getExternalFilesDir(DIRECTORY_PICTURES).
+fs.mkdirSync(path.dirname(fpXml), { recursive: true });
+fs.writeFileSync(fpXml, `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path name="camera_pictures" path="Pictures/" />
+    <cache-path name="updates_cache" path="updates/" />
+    <cache-path name="shared_docs" path="shared_docs/" />
+</paths>
+`, "utf8");
 
 // 3. Harden AndroidManifest.xml (HTTPS-only, allowBackup=false, CAMERA, REQUEST_INSTALL_PACKAGES)
 const mf = path.resolve("android/app/src/main/AndroidManifest.xml");
@@ -112,42 +109,11 @@ if (preview) {
   throw new Error("This Android project was prepared for --preview only.");
 }
 
-const ksB64 = (process.env.ANDROID_KEYSTORE_BASE64 || "").trim();
-if (ksB64 && !gr.includes("signingConfigs {")) {
-  const ksPath = path.resolve("android/app/agentchat-signing.jks");
-  fs.writeFileSync(ksPath, Buffer.from(ksB64, "base64"));
-  const ksPass = (process.env.ANDROID_KEYSTORE_PASS || "").replace(/"/g, '\\"');
-  const keyAlias = (process.env.ANDROID_KEY_ALIAS || "agentchat").replace(/"/g, '\\"');
-  const keyPass = (process.env.ANDROID_KEY_PASS || ksPass).replace(/"/g, '\\"');
-  const signingConfigs = [
-    "signingConfigs {",
-    "        persistent {",
-    '            storeFile file("agentchat-signing.jks")',
-    `            storePassword "${ksPass}"`,
-    `            keyAlias "${keyAlias}"`,
-    `            keyPassword "${keyPass}"`,
-    "        }",
-    "    }",
-  ].join("\n");
-  if (/release\s*\{/.test(gr)) {
-    gr = gr.replace(/buildTypes\s*\{/, `${signingConfigs}\n    buildTypes {\n        debug {\n            signingConfig signingConfigs.persistent\n        }`);
-    gr = gr.replace(/release\s*\{/, "release {\n            signingConfig signingConfigs.persistent");
-  } else {
-    gr = gr.replace(/buildTypes\s*\{/, [
-      signingConfigs,
-      "    buildTypes {",
-      "        debug {",
-      "            signingConfig signingConfigs.persistent",
-      "        }",
-      "        release {",
-      "            minifyEnabled false",
-      "            signingConfig signingConfigs.persistent",
-      "        }",
-    ].join("\n"));
-  }
-  console.log("Configured persistent Android signing keystore (release + debug) from GitHub Secrets.");
-} else {
-  console.log("ANDROID_KEYSTORE_BASE64 not set; using ephemeral debug keystore.");
+// Release builds stay unsigned until the dedicated signer runs. Never expose
+// keystore material to dependency install scripts or the Gradle process.
+if (!preview && (gr.includes("signingConfigs.persistent") ||
+    gr.includes("signingConfig signingConfigs.debug") || fs.existsSync("android/app/agentchat-signing.jks"))) {
+  throw new Error("Use a clean Android project without embedded signing configuration.");
 }
 fs.writeFileSync(bg, gr, "utf8");
 console.log(`Prepared Android project v${VERSION_NAME} (${VERSION_CODE}) successfully.`);

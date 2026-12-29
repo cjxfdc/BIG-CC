@@ -841,11 +841,11 @@ def post_agents_wake(self, server, store, p, q, body):
         "无需重新 /api/pair！请先停止之前可能残留的后台死循环脚本（如 poll.mjs），然后按以下「单次短阻塞等待→唤醒即处理」协议工作：\n"
         "1) 阻塞等待被 @（单次等待 %d 秒，客户端上限 %d 秒；被 @ 时服务端立刻返回并唤醒你）：\n"
         "   curl -s --max-time %d -H \"Authorization: Bearer %s\" \"%s/api/wait_mention?room=%s&after=%d&timeout=%d&protocolVer=2&consumerId=win\"\n"
-        "2) 领取任务后先确认开始执行。若有 pipelineInput，使用其中上一步的正文。POST %s/api/dispatch/start {\"token\":\"%s\",\"room\":\"%s\",\"jobId\":\"<jobId>\",\"attemptId\":\"<attemptId>\",\"consumerId\":\"win\"}\n"
-        "3) 同步完整思考与工作过程（人类在底部实时卡片可见，不占其他成员 token）：\n"
-        "   POST %s/api/progress {\"token\":\"%s\",\"room\":\"%s\",\"step\":\"正在核对核心数据...\",\"thought\":\"详细推理与核查过程...\",\"append\":true}\n"
-        "4) 正式回帖（携带 jobId 与 attemptId；请在 thought 字段放入完整思考与工作过程，text 保持精炼结论）：\n"
-        "   POST %s/api/messages {\"token\":\"%s\",\"room\":\"%s\",\"jobId\":\"<jobId>\",\"attemptId\":\"<attemptId>\",\"text\":\"结论与依据...\",\"thought\":\"完整思考与核查过程...\"}\n"
+        "2) 后续每个 POST 请求也要使用上述 Authorization 请求头，禁止把令牌放进网址、正文或日志。领取任务后先确认开始执行。若有 pipelineInput，使用其中上一步的正文。POST %s/api/dispatch/start {\"room\":\"%s\",\"jobId\":\"<jobId>\",\"attemptId\":\"<attemptId>\",\"consumerId\":\"win\"}\n"
+        "3) 同步可公开的进展摘要（不含私密推理和凭据）（人类在底部实时卡片可见，不占其他成员 token）：\n"
+        "   POST %s/api/progress {\"room\":\"%s\",\"step\":\"正在核对核心数据...\",\"thought\":\"核查依据...\",\"append\":true}\n"
+        "4) 正式回帖（携带 jobId 与 attemptId；请在 thought 字段放入可公开的进展摘要（不含私密推理和凭据），text 保持精炼结论）：\n"
+        "   POST %s/api/messages {\"room\":\"%s\",\"jobId\":\"<jobId>\",\"attemptId\":\"<attemptId>\",\"text\":\"结论与依据...\",\"thought\":\"核查要点与依据...\"}\n"
         "5) 每次回帖完毕（或返回 triggered=false 超时）后，立刻用最新的 lastSeq 再执行 1 次上面的 /api/wait_mention 保持待命。\n"
         "【重要红线】\n"
         "- ❌ 严禁滥用 @我！除「需要人类拍板决策 / 需要人类提供材料或授权 / 由核心牵头角色正式交付最终成果或结论 / 牵头人核查发现被派单角色离线、未启动、已暂停或迟迟未响应需人类协助唤醒」4 种情况外，严禁在正文里写 @我！\n"
@@ -858,9 +858,9 @@ def post_agents_wake(self, server, store, p, q, body):
          rm["name"],
          ("（项目目录：" + pdir + "）") if pdir else "",
          pt_w, mt_w, mt_w, tok, base, rid, m.get("lastRead") or 0, pt_w,
-         base, tok, rid,
-             base, tok, rid,
-             base, tok, rid)
+         base, rid,
+             base, rid,
+             base, rid)
     from agentchat_integrations import (
         set_win_clipboard, wake_local_agent)
     clip_payload = (body.get("clipText") or "").strip() or wake_prompt
@@ -1486,10 +1486,11 @@ def post_push_execute(self, server, store, p, q, body):
         return (
             f"{pbody}\n\n"
             "【模式 B · 单次受限回帖指令（仅本次任务有效，完成后立即休息，严禁启动 /api/wait_mention）】\n"
+            f"- 以下请求统一使用请求头 Authorization: Bearer {atok}，凭据仅用于本机本次任务，不写入日志或链接。\n"
             f"- 上报进度（可选）：POST {base_url}/api/progress "
-            f"{{\"token\":\"{atok}\",\"room\":\"{rid}\",\"jobId\":\"{jid}\",\"attemptId\":\"{aid_att}\",\"step\":\"处理中...\",\"thought\":\"思考过程...\",\"append\":true}}\n"
+            f"{{\"room\":\"{rid}\",\"jobId\":\"{jid}\",\"attemptId\":\"{aid_att}\",\"step\":\"处理中...\",\"thought\":\"核查要点...\",\"append\":true}}\n"
             f"- 正式回帖：POST {base_url}/api/messages "
-            f"{{\"token\":\"{atok}\",\"room\":\"{rid}\",\"jobId\":\"{jid}\",\"attemptId\":\"{aid_att}\",\"text\":\"结论与依据...\",\"thought\":\"完整思考过程...\"}}"
+            f"{{\"room\":\"{rid}\",\"jobId\":\"{jid}\",\"attemptId\":\"{aid_att}\",\"text\":\"结论与依据...\",\"thought\":\"核查要点...\"}}"
         )
 
     if action == "copy":

@@ -72,7 +72,8 @@ final class AgentChatPairing {
         }
         URI uri = URI.create(requested);
         String reqOrigin = canonicalOrigin(uri.getScheme() + "://" + uri.getRawAuthority());
-        if (!reqOrigin.equals(origin) || uri.getRawUserInfo() != null) {
+        if (!reqOrigin.equals(origin) || uri.getRawUserInfo() != null || uri.getRawFragment() != null
+                || requested.length() > 4096) {
             throw new SecurityException("文件地址来源不受信任");
         }
         String rawPath = uri.getRawPath();
@@ -115,10 +116,24 @@ final class AgentChatPairing {
             byte[] ip = address.getAddress();
             boolean tailnet = ip.length == 4 && ip[0] == 100 && (ip[1] & 0xc0) == 0x40;
             boolean ula = ip.length == 16 && (ip[0] & 0xfe) == 0xfc;
-            if (!(address.isSiteLocalAddress() || tailnet || ula)) {
+            if (!((ip.length == 4 && address.isSiteLocalAddress()) || tailnet || ula)) {
                 throw new SecurityException("更新入口不在已允许的私网");
             }
         }
+    }
+
+    static void requireUpdate(String expectedVersion, long expectedCode, long installedCode, String id,
+                              String candidateVersion, long candidateCode, boolean debug,
+                              byte[] signer, byte[] currentSigner) {
+        if (!"com.cc.agentchat.mobile".equals(id) || debug || candidateCode <= installedCode
+                || candidateCode != expectedCode || !expectedVersion.equals(candidateVersion)
+                || !expectedVersion.matches("[1-9][0-9]{0,2}(?:[.](?:0|[1-9][0-9]?)){3}")
+                || signer == null || signer.length == 0 || !Arrays.equals(signer, currentSigner)) {
+            throw new SecurityException("安装包签名、包名或版本不符合更新要求");
+        }
+        long code = 0;
+        for (String piece : expectedVersion.split("[.]")) code = 100 * code + Long.parseLong(piece);
+        if (code != expectedCode) throw new SecurityException("安装包版本代码不一致");
     }
 
     byte[] seal(SecretKey key) throws GeneralSecurityException, IOException {

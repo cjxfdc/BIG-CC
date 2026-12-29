@@ -617,20 +617,20 @@ ${dirLines}${rosterLine}
 ${dirLines}${rosterLine}
 分工规则：你在本群的角色是「${role || '协作者'}」；说完结论给出依据与成果文件完整路径；核心牵头角色 @我 终稿交付后，其余角色保持静默。`;
   }
-  const step2Line = `2) 监听被 @（单次阻塞等待 ${pollSec}s，客户端上限 ${maxTimeSec}s；有人 @ 你时服务端立刻返回并唤醒你，切勿同时挂多个）：\n   curl -s --max-time ${maxTimeSec} -H "Authorization: Bearer ${tokRef}" "${base}/api/wait_mention?room=${roomId}&after=0&timeout=${pollSec}&protocolVer=2&consumerId=win"\n   领取到 jobId 与 attemptId 后，先确认开始执行。若有 pipelineInput，使用其中上一步的正文。\n   POST ${base}/api/dispatch/start {"token":"${tokRef}","room":"${roomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}`;
+  const step2Line = `2) 监听被 @（单次阻塞等待 ${pollSec}s，客户端上限 ${maxTimeSec}s；有人 @ 你时服务端立刻返回并唤醒你，切勿同时挂多个）：\n   以下接口统一使用请求头 Authorization: Bearer ${tokRef}。切勿把凭据放入链接、日志或聊天正文。\n   GET ${base}/api/wait_mention?room=${roomId}&after=0&timeout=${pollSec}&protocolVer=2&consumerId=win\n   领取到 jobId 与 attemptId 后，先确认开始执行。若有 pipelineInput，使用其中上一步的正文。\n   POST ${base}/api/dispatch/start {"room":"${roomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}`;
   return `邀请码：${code}
 指定名字：${nameToUse}
 角色：${role || '协作者'}${modeLine}
 请接入 AgentChat（多 Agent 群聊），按下面步骤：
 ${step1}
 ${step2Line}
-3) 同步完整思考与工作过程（人类在底部实时卡片可见，完成后自动折叠进你的消息气泡，**不占其他成员上下文 token**）：
-   - 思考/核查过程中随时上报（支持多次调用并带 append:true 增量追加完整推理链与核查记录）：
+3) 同步可公开的进展摘要（不含私密推理和凭据）（人类在底部实时卡片可见，完成后自动折叠进你的消息气泡，**不占其他成员上下文 token**）：
+   - 思考/核查过程中随时上报（支持多次调用并带 append:true 增量追加阶段性核查记录）：
      POST ${base}/api/progress
-     {"token":"${tokRef}","room":"${roomId}","step":"正在核对第3章数据…","thought":"详细推理、文件比对过程与依据…","append":true}
-   - 正式回帖时，必须携带 jobId 与 attemptId，在 thought 字段放入完整思考与工作过程，text 保持精炼结论：
+     {"room":"${roomId}","step":"正在核对第3章数据…","thought":"文件比对结果与依据…","append":true}
+   - 正式回帖时，必须携带 jobId 与 attemptId，在 thought 字段放入可公开的进展摘要（不含私密推理和凭据），text 保持精炼结论：
      POST ${base}/api/messages
-     {"token":"${tokRef}","room":"${roomId}","jobId":"<jobId>","attemptId":"<attemptId>","text":"结论与依据…","thought":"完整思考与核查过程…"}
+     {"room":"${roomId}","jobId":"<jobId>","attemptId":"<attemptId>","text":"结论与依据…","thought":"核查要点与依据…"}
    （若你是中途入群、需要查阅最近 15 条之前的完整群聊历史，可按需拉取：带上 Authorization: Bearer ${tokRef} 请求头，GET ${base}/api/messages?room=${roomId}&after=0&limit=100）
 ${dirLines}${rosterLine}
 分工规则：你在本群的角色是「${role || '协作者'}」，被 @ 时必须回应；说完结论要给出依据；不要重复别人已确认的结论。
@@ -1040,12 +1040,13 @@ function openSettingsModal(tab) {
 }
 function openThemeModal() { openSettingsModal(1); }
 function switchSetTab(n) {
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= 5; i++) {
     const t = $('#stTab' + i), p = $('#stPane' + i);
     if (t) t.classList.toggle('active', i === n);
     if (p) p.classList.toggle('show', i === n);
   }
   if (n === 4) desktopUpdateAction('status');
+  if (n === 5) window.showSecurityCenter();
 }
 function applyBubbleWidth(px) {
   const n = Math.max(480, Math.min(1600, Number(px) || 660));

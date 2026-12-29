@@ -1,5 +1,6 @@
 """Same-origin HTTP + SSE transport for the independent AgentChat mobile gateway."""
 import agentchat_log as _diagnostics
+from agentchat_security import clean_headers, parse_body
 import gzip
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler
@@ -82,12 +83,19 @@ def mobile_handler(gateway, origin):
                 return req_orig
             return ""
 
+        def _pair_secret(self):
+            header = (self.headers.get("X-AgentChat-Pair") or "").strip()
+            browser = self._cookie(PAIR_COOKIE)
+            if len(header)>130 or (header and not self._is_native()) or (browser and self._is_native()):
+                raise MobileError(400, "auth_conflict", "配对凭据与通道不一致，请重新配对")
+            return header if self._is_native() else browser
+
         def _auth_token(self):
             # 审计 §五.3：严格区分原生 App（Bearer + X-AgentChat-Native: 1）与浏览器（__Host- Cookie），拒绝凭据冲突
             bt = self._bearer_token()
             ck = self._cookie(SESSION_COOKIE)
             if self._is_native():
-                if ck and bt and ck != bt:
+                if ck:
                     raise MobileError(400, "auth_conflict", "客户端鉴权凭据冲突，请重新配对")
                 return bt
             if bt and ck and bt != ck:
@@ -104,6 +112,12 @@ def mobile_handler(gateway, origin):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Permissions-Policy", "geolocation=(), microphone=(), payment=(), usb=()")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            if not inline_media:
+                self.send_header("X-Frame-Options", "DENY")
+            if self.headers.get("Host", "").lower() == host and not host.startswith("127."):
+                self.send_header("Strict-Transport-Security", "max-age=2592000")
             req_orig = (self.headers.get("Origin") or "").strip()
             vary_parts = []
             if req_orig in NATIVE_ORIGINS and self._is_native():
@@ -160,7 +174,7 @@ def mobile_handler(gateway, origin):
             if not 0 < length <= 150_000:
                 raise MobileError(413, "body_size", "请求内容超出限制")
             try:
-                value = json.loads(self.rfile.read(length))
+                value = parse_body(self._read_exact(length))
             except (UnicodeError, ValueError, RecursionError) as err:
                 raise MobileError(400, "bad_input", "请求内容无法读取") from err
             if not isinstance(value, dict):
@@ -174,7 +188,13 @@ def mobile_handler(gateway, origin):
             length = number(self.headers.get("Content-Length"), 0)
             if not 0 < length <= 2 * 1024 * 1024:
                 raise MobileError(413, "body_size", "单分片大小超出限制（上限 2 MB）")
-            return self.rfile.read(length)
+            return self._read_exact(length)
+
+        def _read_exact(self, length):
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise MobileError(400, "incomplete", "请求未接收完整")
+            return raw
 
         def _download(self, token, rid, vid, inline=False):
             with gateway.store.lock:
@@ -295,17 +315,18 @@ def mobile_handler(gateway, origin):
                 }
             with gateway.ev_cond:
                 cur_cnt = gateway.sse_counts.get(did, 0)
-                if cur_cnt >= MAX_SSE_PER_DEVICE:
+                if sum(gateway.sse_counts.values()) >= 32 or cur_cnt >= MAX_SSE_PER_DEVICE:
                     raise MobileError(429, "too_many_streams", "当前设备已达最大实时连接数")
                 gateway.sse_counts[did] = cur_cnt + 1
             try:
-                self.request.settimeout(None)
+                self.request.settimeout(30)
                 self._headers(200, "text/event-stream; charset=utf-8", None,
                               X_Accel_Buffering="no", Connection="keep-alive")
                 raw_last = self.headers.get("Last-Event-ID") or (parse_qs(query).get("lastEventId") or [""])[0]
-                last_id = int(raw_last) if str(raw_last).isdigit() else 0
+                last_id = int(raw_last) if re.fullmatch("[0-9]{1,18}", raw_last) else 0
                 req_epoch = (parse_qs(query).get("epoch") or [""])[0]
                 need_resync = bool((req_epoch and req_epoch != gateway.epoch)
+                                   or last_id > gateway.ev_seq
                                    or (last_id > 0 and (not gateway.ev_ring or last_id < gateway.ev_ring[0]["id"] - 1)))
                 if need_resync:
                     payload = json.dumps({"epoch": gateway.epoch, "reason": "gap_or_epoch"}, ensure_ascii=False)
@@ -326,10 +347,14 @@ def mobile_handler(gateway, origin):
                             return
                         try:
                             gateway._load_device_in_tx(token)
-                        except MobileError:
-                            self.wfile.write(b"event: revoked\ndata: {}\n\n")
-                            self.wfile.flush()
-                            return
+                        except MobileError as exc:
+                            event = "suspended" if exc.code == "device_suspended" else "revoked"
+                        else:
+                            event = ""
+                    if event:
+                        self.wfile.write(("event: " + event + "\ndata: {}\n\n").encode())
+                        self.wfile.flush()
+                        return
                     pending = []
                     with gateway.ev_cond:
                         if gateway.ev_seq <= last_id:
@@ -352,10 +377,14 @@ def mobile_handler(gateway, origin):
                                 if "view" in gateway._effective_caps_in_tx(dev, r)
                             }
                             cat_ver = gateway._catalog_version_in_tx()
-                        except MobileError:
-                            self.wfile.write(b"event: revoked\ndata: {}\n\n")
-                            self.wfile.flush()
-                            return
+                        except MobileError as exc:
+                            event = "suspended" if exc.code == "device_suspended" else "revoked"
+                        else:
+                            event = ""
+                    if event:
+                        self.wfile.write(("event: " + event + "\ndata: {}\n\n").encode())
+                        self.wfile.flush()
+                        return
                     wrote_any = False
                     for ev in pending:
                         last_id = ev["id"]
@@ -419,9 +448,14 @@ def mobile_handler(gateway, origin):
                         current_version=qs_upd.get("currentVersion", ""),
                         force=(qs_upd.get("force") == "1"),
                     )
-                    return self._json(info)
                 except Exception as exc:
-                    raise MobileError(502, "update_check_failed", str(exc)[:220]) from exc
+                    gateway.server.security.note("update", "apk_blocked")
+                    message = str(exc)[:220] if isinstance(exc, RuntimeError) else "安卓更新检查未通过，请检查电脑端版本与网络"
+                    raise MobileError(502, "update_check_failed", message) from exc
+                with gateway.store.lock:
+                    gateway._load_device_in_tx(token)
+                gateway.server.security.note("update", "apk_verified")
+                return self._json(info)
             if path == PREFIX + "/app-update/apk":
                 with gateway.store.lock:
                     dev = gateway._load_device_in_tx(token)
@@ -431,8 +465,14 @@ def mobile_handler(gateway, origin):
                 try:
                     apk_path, meta = gateway.apk_updater.ensure_verified_apk(force=(qs_upd.get("force") == "1"))
                 except Exception as exc:
-                    raise MobileError(502, "update_download_failed", str(exc)[:220]) from exc
+                    gateway.server.security.note("update", "apk_blocked")
+                    raise MobileError(502, "update_download_failed", "未取得已验证的安卓安装包，请重新检查更新") from exc
+                with gateway.store.lock:
+                    gateway._load_device_in_tx(token)
                 size = apk_path.stat().st_size
+                if size != meta["size"]:
+                    raise MobileError(502, "update_download_failed", "安装包大小发生改变")
+                gateway.server.security.note("update", "downloaded")
                 self._headers(
                     200,
                     "application/vnd.android.package-archive",
@@ -442,9 +482,12 @@ def mobile_handler(gateway, origin):
                 )
                 try:
                     with apk_path.open("rb") as fh:
-                        for blk in iter(lambda: fh.read(65536), b""):
+                        for i, blk in enumerate(iter(lambda: fh.read(65536), b"")):
+                            if i % 8 == 0:
+                                with gateway.store.lock:
+                                    gateway._load_device_in_tx(token)
                             self.wfile.write(blk)
-                except (ConnectionError, TimeoutError, OSError):
+                except (MobileError, ConnectionError, TimeoutError, OSError):
                     self.close_connection = True
                 return
             if not path.startswith(PREFIX + "/spaces/"):
@@ -544,7 +587,7 @@ def mobile_handler(gateway, origin):
 
             body = self._body()
             if path == PREFIX + "/pair":
-                prev_sec = (self.headers.get("X-AgentChat-Pair") or "").strip()[:130] or self._cookie(PAIR_COOKIE)
+                prev_sec = self._pair_secret()
                 info, secret = gateway.begin_pair(
                     field(body, "code", 100), field(body, "label", 48), prev_sec)
                 if self._is_native():
@@ -552,7 +595,7 @@ def mobile_handler(gateway, origin):
                     return self._json(info)
                 return self._json(info, cookie=(PAIR_COOKIE, secret))
             if path == PREFIX + "/pair/finish":
-                p_sec = (self.headers.get("X-AgentChat-Pair") or "").strip()[:130] or self._cookie(PAIR_COOKIE)
+                p_sec = self._pair_secret()
                 info, secret = gateway.finish_pair(p_sec)
                 if self._is_native():
                     return self._json(info)
@@ -631,17 +674,38 @@ def mobile_handler(gateway, origin):
                 return self._json(gateway.register_workspace_artifact(token, m[1], body))
             raise MobileError(404, "not_found", "页面或接口不存在")
 
+        def _check_transport(self, preflight=False):
+            if not clean_headers(self.headers) or not self.path.startswith("/"):
+                raise MobileError(400, "headers", "请求头或地址无效")
+            if "Tailscale-Funnel-Request" in self.headers:
+                gateway._note("origin")
+                raise MobileError(403, "public_funnel", "此入口仅接受私网连接")
+            if self.command != "POST" and self.headers.get("Content-Length", "0") != "0":
+                raise MobileError(400, "headers", "仅写入请求允许请求体")
+            if self.client_address[0] != "127.0.0.1" or gateway.listener is not self.server:
+                raise MobileError(503, "disabled", "此连接已经停用")
+            expected = (host, f"127.0.0.1:{self.server.server_port}", f"{host}:443" if ":" not in host else host)
+            if self.headers.get("Host", "").lower() not in expected:
+                raise MobileError(403, "bad_host", "移动入口地址不匹配")
+            if self.headers.get("X-Forwarded-Proto", "https").strip().lower() != "https":
+                raise MobileError(403, "bad_origin", "仅允许 HTTPS 私网转发")
+            if not preflight and "Origin" in self.headers and not self._allowed_origin():
+                raise MobileError(403, "bad_origin", "请求来源无效")
+            if not self._is_native() and not preflight and self.path.startswith(PREFIX + "/"):
+                if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):
+                    raise MobileError(403, "bad_origin", "不接受跨站浏览器请求")
+            url = urlsplit(self.path)
+            if url.scheme or url.netloc or url.fragment:
+                raise MobileError(400, "bad_path", "请求地址无效")
+            params = parse_qs(url.query, keep_blank_values=True, max_num_fields=32)
+            if any(k.lower() in {"token", "pairsecret", "access_token", "authorization"}
+                   or len(v) != 1 for k,v in params.items()):
+                raise MobileError(400, "query", "请勿在网址中传递凭据或重复参数")
+            return url
+
         def _serve(self, post=False):
             try:
-                expected = (host, f"127.0.0.1:{self.server.server_port}",
-                            f"{host}:443" if ":" not in host else host)
-                if self.headers.get("Host", "").lower() not in expected:
-                    raise MobileError(403, "bad_host", "移动入口地址不匹配")
-                if gateway.listener is not self.server:
-                    raise MobileError(503, "disabled", "远程手机控制已关闭")
-                url = urlsplit(self.path)
-                if url.scheme or url.netloc:
-                    raise MobileError(400, "bad_path", "请求地址无效")
+                url = self._check_transport()
                 token = self._auth_token()
                 if post:
                     self._post(url.path, token)
@@ -650,6 +714,10 @@ def mobile_handler(gateway, origin):
             except (ConnectionError, TimeoutError):
                 self.close_connection = True
             except MobileError as err:
+                if err.status in (400, 401, 403, 429):
+                    action = ("origin" if err.code in ("bad_origin", "bad_host") else "limited"
+                              if err.status == 429 else "request" if err.status == 400 else "denied")
+                    gateway._note(action)
                 payload = {"error": str(err), "code": err.code}
                 if err.extra:
                     payload.update({k: v for k, v in err.extra.items() if k not in ("error", "code")})
@@ -659,14 +727,21 @@ def mobile_handler(gateway, origin):
             except ArtifactError as err:
                 self._json({"error": str(err), "code": "artifact_unavailable"}, err.status)
             except ValueError as err:
-                self._json({"error": str(err) or "请求格式无效", "code": "bad_request"}, 400)
+                self._json({"error": "请求格式无效", "code": "bad_request"}, 400)
             except Exception:
-                logger.exception("Mobile request failed")
+                _diagnostics.failure()
                 self._json({"error": "电脑端暂时无法完成此请求", "code": "internal"}, 500)
 
         def do_OPTIONS(self):
+            try:
+                url = self._check_transport(preflight=True)
+            except (ValueError, MobileError):
+                self.send_response(403)
+                self.end_headers()
+                return
             req_orig = (self.headers.get("Origin") or "").strip()
-            if req_orig in NATIVE_ORIGINS:
+            if (req_orig in NATIVE_ORIGINS and url.path.startswith(PREFIX + "/")
+                    and self.headers.get("Access-Control-Request-Method", "GET") in ("GET","POST")):
                 self.send_response(204)
                 self.send_header("Access-Control-Allow-Origin", req_orig)
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

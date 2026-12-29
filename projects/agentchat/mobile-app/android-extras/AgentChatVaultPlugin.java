@@ -11,6 +11,8 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.URI;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import javax.crypto.KeyGenerator;
@@ -80,6 +82,19 @@ public final class AgentChatVaultPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("设备无法读取安全配对记录。请检查系统密钥库，或重新扫码配对。");
         }
+    }
+
+    @PluginMethod
+    public void verifyPrivate(PluginCall call) {
+        new Thread(() -> {
+            try {
+                String origin = AgentChatPairing.canonicalOrigin(call.getString("origin", ""));
+                AgentChatPairing.requirePrivate(InetAddress.getAllByName(URI.create(origin).getHost()));
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("无法确认私网地址，请检查 Tailscale 或局域网连接。");
+            }
+        }, "AgentChat-private-endpoint").start();
     }
 
     @PluginMethod

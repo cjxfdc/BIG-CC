@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/ui/collaboration.css">
 <link rel="stylesheet" href="/ui/workbench.css">
 <link rel="stylesheet" href="/ui/mobile-admin.css">
+<link rel="stylesheet" href="/ui/security.css">
 <link rel="stylesheet" href="/ui/workspace-tools.css">
 </head>
 <body>
@@ -1045,13 +1046,14 @@
 
 <!-- 对话框设置弹窗（外观与字体 / 提醒与通知 / 对话与窗口） -->
 <div class="mask" id="themeMask" data-ac-click="closeBackdrop" data-ac-arg="all">
-  <div class="modal" style="max-width:580px">
+  <div class="modal" style="max-width:660px">
     <h2>偏好设置</h2>
-    <p style="margin-bottom:6px">所有设置均持久化保存到本地数据库，重启后自动生效。</p>
+    <p style="margin-bottom:6px">设置保存在本机。安全策略会立即用于后续请求。</p>
     <div class="set-tabs">
       <button class="set-tab active" id="stTab1" data-ac-click="switchSetTab" data-ac-arg="1"><svg class="ic sm"><use href="#i-palette"/></svg>外观与字体</button>
       <button class="set-tab" id="stTab2" data-ac-click="switchSetTab" data-ac-arg="2"><svg class="ic sm"><use href="#i-bell"/></svg>提醒与通知</button>
       <button class="set-tab" id="stTab3" data-ac-click="switchSetTab" data-ac-arg="3"><svg class="ic sm"><use href="#i-kbd"/></svg>对话与窗口</button>
+      <button class="set-tab" id="stTab5" data-ac-click="switchSetTab" data-ac-arg="5"><svg class="ic sm"><use href="#i-shield"/></svg>安全中心</button>
       <button class="set-tab" id="stTab4" data-ac-click="switchSetTab" data-ac-arg="4"><svg class="ic sm"><use href="#i-info"/></svg>关于与更新</button>
     </div>
 
@@ -1182,6 +1184,10 @@
       </div>
     </div>
 
+    <div class="set-pane" id="stPane5">
+      <div id="security-center" aria-label="安全中心"></div>
+      <div id="security-feedback" role="status"></div>
+    </div>
     <div class="set-pane" id="stPane4">
       <div class="set-row">
         <div class="st-l">
@@ -1302,6 +1308,7 @@
 <script src="/ui/matrix.js"></script>
 <script src="/ui/verification.js"></script>
 <script src="/ui/updates.js"></script>
+<script src="/ui/security.js"></script>
 <script src="/ui/workspace-tools.js"></script>
 <script src="/ui/js/workspace.js"></script>
 </body>

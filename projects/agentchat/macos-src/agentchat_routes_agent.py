@@ -34,6 +34,7 @@ def get_me(self, server, store, p, q, body):
         roominfo = store.room(rid)
         last_read = store.agent_room_last_read(ag["id"], rid)
         if roominfo:
+            roominfo.pop("inviteCode", None)
             roominfo["dirs"] = store.dirs(rid)
     vis_rooms = ([ag["scopedRoom"]] if ag.get("scopedRoom")
                  else store.agent_room_ids(ag["id"]))
@@ -90,8 +91,11 @@ def get_dispatch_receipt(self, server, store, p, q, body):
     ag = self._auth(q, rid=rid or None, endpoint="receipt")
     if not ag:
         return
-    if not att_id:
-        return self._send(400, {"error": "缺少 attemptId"})
+    rid = rid or ag.get("scopedRoom")
+    if not rid or not att_id:
+        return self._send(400, {"error": "缺少 room 或 attemptId"})
+    if not store.dispatch.get_attempt(rid, ag["id"], att_id):
+        return self._send(404, {"error": "attempt_not_found"})
     code, resp = store.dispatch.get_completion_receipt(rid, att_id)
     return self._send(code, resp)
 
@@ -231,7 +235,8 @@ def get_wait_mention(self, server, store, p, q, body):
         ]
     else:
         recent = []
-    rm_obj = store.room(rid)
+    rm_obj = dict(store.room(rid) or {})
+    rm_obj.pop("inviteCode", None)
     m_info = room_mode_info(rm_obj)
     active_tasks = [
         {"id": t["id"], "text": t["text"],
@@ -370,7 +375,8 @@ def get_messages(self, server, store, p, q, body):
          "assignee": t.get("assignee", ""),
          "status": t.get("status", "todo")}
         for t in store.tasks(rid) if not t["done"]][:10]
-    rm_obj = store.room(rid)
+    rm_obj = dict(store.room(rid) or {})
+    rm_obj.pop("inviteCode", None)
     m_info = room_mode_info(rm_obj)
     stop_now = server.closing or ended_now
     stop_notice = ("AgentChat 服务正在关闭，请立即停止轮询！"
@@ -440,18 +446,27 @@ def get_bridge_guard(self, server, store, p, q, body):
     server.touch(ag["id"], rid)
     guard = store.check_guard(rid, ag["id"])
     config = store.dispatch.member_config(rid, ag["id"]) or {}
-    guard.update(cliAllowEdit=bool(config.get("cliAllowEdit")),
-                 cliAllowExec=bool(config.get("cliAllowExec")))
+    limit = server.security.policy["cliLimit"]
+    guard.update(cliAllowEdit=limit != "read" and bool(config.get("cliAllowEdit")),
+                 cliAllowExec=limit == "member" and bool(config.get("cliAllowExec")),
+                 cliLimit=limit)
     return self._send(200, guard)
 
 
 def post_pair(self, server, store, p, q, body):
+    if server.security.policy["pairingClosed"]:
+        server.security.note("agent", "pair_blocked")
+        return self._send(403, {"error": "已关闭邀请码入群，请联系电脑端直接邀请"})
+    if not server.security.allow_pair():
+        return self._send(429, {"error": "配对请求较多，请稍后再试"})
+    if any(not isinstance(body.get(k, ""), str) for k in ("code","name","role","claimToken")):
+        return self._send(400, {"error": "配对参数无效"})
     code = (body.get("code") or "").strip().upper()
     name = (body.get("name") or "").strip()
     role = (body.get("role") or "").strip()
     claim_tok = (body.get("claimToken") or "").strip()
-    if not code or not name:
-        return self._send(400, {"error": "code/name 必填"})
+    if not code or not name or len(code)>100 or len(name)>120 or len(role)>1024 or len(claim_tok)>512:
+        return self._send(400, {"error": "邀请码、名称、角色或身份信息无效"})
     rid = store.room_id_by_code(code)
     if not rid:
         return self._send(404, {"error": "邀请码无效"})
@@ -470,11 +485,13 @@ def post_pair(self, server, store, p, q, body):
     pair_token = store.agent_token(ag["id"], rid)
     if not pair_token:
         return self._send(403, {"error": "本成员仅接受人工转交"})
+    server.security.note("agent", "joined")
+    public_room = dict(store.room(rid))
+    public_room.pop("inviteCode", None)
     return self._send(200, {
         "agentId": ag["id"], "token": pair_token,
-        "room": store.room(rid), "role": role,
-        "hint": "把 token 交给你的 Agent；轮询 "
-                "GET /api/wait_mention?token=…&room=%s" % rid})
+        "room": public_room, "role": role,
+        "hint": "用 Authorization: Bearer 请求头传递凭据。轮询 GET /api/wait_mention?room=%s" % rid})
 
 
 def post_token_rotate(self, server, store, p, q, body):
@@ -503,6 +520,14 @@ def post_dispatch_report(self, server, store, p, q, body):
     return self._send(200 if ok else 409,{"ok":ok})
 
 
+def _current_consumer(server, rid, aid, consumer_id):
+    # Managed workers may have an HTTP request queued when a manual stop returns.
+    # This is a liveness check after authentication, never an authorization source.
+    if not consumer_id.startswith("managed_bridge_"):
+        return True
+    return server.runner.current_consumer(rid, aid, consumer_id)
+
+
 def post_dispatch_claim(self, server, store, p, q, body):
     rid = (body.get("room") or "").strip()
     ag = self._auth_token(body.get("token", ""), rid=rid or None)
@@ -517,7 +542,9 @@ def post_dispatch_claim(self, server, store, p, q, body):
     mode = (body.get("mode") or "headless_cli").strip()
     consumer_id = (body.get("consumerId") or "").strip()
     lease_sec = int(body.get("leaseSec") or 45)
-    cl = store.dispatch.claim_job(rid, ag["id"], mode, consumer_id=consumer_id, lease_sec=lease_sec)
+    with store.lock:
+        cl = (store.dispatch.claim_job(rid, ag["id"], mode, consumer_id=consumer_id, lease_sec=lease_sec)
+              if _current_consumer(server, rid, ag["id"], consumer_id) else None)
     return self._send(200, {"claimed": bool(cl), **(cl or {})})
 
 
@@ -529,8 +556,12 @@ def post_dispatch_start(self, server, store, p, q, body):
     job_id = (body.get("jobId") or "").strip()
     att_id = (body.get("attemptId") or "").strip()
     consumer_id = (body.get("consumerId") or "").strip()
-    code, resp = store.dispatch.start_attempt(
-        rid, ag["id"], job_id, att_id, consumer_id=consumer_id)
+    with store.lock:
+        if _current_consumer(server, rid, ag["id"], consumer_id):
+            code, resp = store.dispatch.start_attempt(
+                rid, ag["id"], job_id, att_id, consumer_id=consumer_id)
+        else:
+            code, resp = 409, {"error": "托管进程已停止，请重新启动"}
     return self._send(code, resp)
 
 

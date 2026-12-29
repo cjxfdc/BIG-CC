@@ -221,6 +221,7 @@ class Store(ThreadDatabase):
             c.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('_ac_owner_enc',?)",
                       (__owner_enc__,))
             ensure_dispatch_schema(c)
+            vault.migrate_tokens(c)
             ensure_collaboration_schema(c)
             c.execute(
                 "UPDATE messages SET human_origin='relay' WHERE author_type='human' "
@@ -304,7 +305,7 @@ class Store(ThreadDatabase):
                             "INSERT OR IGNORE INTO agents(id,name,token,"
                             "created_at) VALUES(?,?,?,?)",
                             (a.get("id"), a.get("name", ""),
-                             a.get("token", ""), a.get("createdAt", now_ms())))
+                             vault.protect(self.conn, a.get("token", "")), a.get("createdAt", now_ms())))
                         stats["agents"] += 1
                         for rid in a.get("rooms", []):
                             self.conn.execute(
@@ -1296,7 +1297,7 @@ class Store(ThreadDatabase):
                 out_token = secrets.token_hex(24)
                 self.conn.execute(
                     "UPDATE agents SET token=?, token_disabled=0 WHERE id=?",
-                    (out_token, aid))
+                    (vault.protect(self.conn, out_token), aid))
             if commit:
                 self.conn.commit()
         return {"id": aid, "token": out_token}, created, member_created
@@ -1326,8 +1327,8 @@ class Store(ThreadDatabase):
                 }, 200, ""
             leg = self.conn.execute(
                 "SELECT id, name FROM agents "
-                "WHERE token IN (?,?) AND token<>'' AND COALESCE(token_disabled,0)=0",
-                (vault.fingerprint(tok), tok)).fetchone()
+                "WHERE token=? AND token<>'' AND COALESCE(token_disabled,0)=0",
+                (vault.fingerprint(tok),)).fetchone()
             if leg:
                 if rid and self.conn.execute(
                         "SELECT 1 FROM room_members WHERE room_id=? AND agent_id=? "
@@ -1361,6 +1362,7 @@ class Store(ThreadDatabase):
                         "WHERE room_id=? AND agent_id=?", (vault.protect(self.conn,nt), rid, aid))
                     self.conn.commit()
                     return nt
+                return None  # Never substitute a credential from a different space.
             r2 = self.conn.execute(
                 "SELECT m.room_token FROM room_members m "
                 "WHERE m.agent_id=? AND COALESCE(m.room_token,'')<>'' "
@@ -1370,7 +1372,7 @@ class Store(ThreadDatabase):
             r = self.conn.execute(
                 "SELECT token FROM agents WHERE id=? AND COALESCE(token_disabled,0)=0",
                 (aid,)).fetchone()
-        return r[0] if r else None
+            return vault.reveal(self.conn, r[0]) if r else None
 
     def rotate_member_token(self, rid, aid, disable_global=False):
         """轮换单个空间成员的空间级凭据并递增 token_ver。

@@ -49,7 +49,12 @@ from agentchat_winjob import (
     spawn_in_job,
 )
 
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class _LocalOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "禁止转发本机请求", headers, fp)
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalOnly)
 SECRET_RE = re.compile(
     r"(rtok_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{12,}|token=[A-Za-z0-9_-]{12,})",
     re.I,
@@ -511,7 +516,7 @@ def main():
     ap.add_argument("--model", default="", help="空间成员配置的 CLI 模型")
     ap.add_argument("--workspace", default="", help="未映射目录时使用的空间工作目录")
     args = ap.parse_args()
-    consumer_id = "bridge_%d" % os.getpid()
+    consumer_id = os.environ.pop("AGENTCHAT_MANAGED_CONSUMER", "") or "bridge_%d" % os.getpid()
 
     me = api(args.port, "/api/me", {"token": args.token, "room": args.room})
     room_init = me.get("room") or {}
@@ -922,6 +927,12 @@ def main():
                             raise ValueError("命令不支持该强度或已指定强度，请核实后改档")
                     if "{context_window}" in run_cmd:
                         run_cmd=run_cmd.replace("{context_window}",ctx_win or "default")
+                    # The owner may have reduced permissions while the prompt was being built.
+                    fresh = check_server_guard()
+                    if not fresh.get("allowed"):
+                        raise ValueError("安全策略已变更或暂时无法确认，已停止本次启动")
+                    allow_edit = allow_edit and fresh.get("cliAllowEdit", False)
+                    allow_exec = allow_exec and fresh.get("cliAllowExec", False)
                     cli_argv = parse_cmd_to_argv(
                         run_cmd, env=child_env,
                         allow_edit=allow_edit, allow_exec=allow_exec,

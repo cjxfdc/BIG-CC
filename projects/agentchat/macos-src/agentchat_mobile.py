@@ -14,7 +14,7 @@ from base64 import b64encode
 from collections import deque
 from dataclasses import dataclass
 from hashlib import sha256
-from http.server import ThreadingHTTPServer
+from agentchat_security import LocalServer
 import io
 import json
 import os
@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import ipaddress
 import subprocess
 import sys
 from threading import Condition, Lock, Thread
@@ -140,6 +141,13 @@ def ensure_mobile_schema(conn):
     """)
     # 兼容旧库增量列
     dev_cols = {r[1] for r in conn.execute("PRAGMA table_info(mobile_devices)")}
+    if "suspended_at_ms" not in dev_cols:
+        conn.execute("ALTER TABLE mobile_devices ADD COLUMN suspended_at_ms INTEGER NOT NULL DEFAULT 0")
+    if "issued_origin" not in dev_cols:
+        conn.execute("ALTER TABLE mobile_devices ADD COLUMN issued_origin TEXT NOT NULL DEFAULT ''")
+        # Preserve existing phone sessions at their last owner-selected address.
+        conn.execute("""UPDATE mobile_devices SET issued_origin=COALESCE(
+            (SELECT value FROM mobile_config WHERE key='origin'), '') WHERE revoked_at_ms=0""")
     if "scope_mode" not in dev_cols:
         conn.execute("ALTER TABLE mobile_devices ADD COLUMN scope_mode TEXT NOT NULL DEFAULT 'allowlist'")
     pr_cols = {r[1] for r in conn.execute("PRAGMA table_info(mobile_preview_reads)")}
@@ -360,13 +368,41 @@ def https_origin(value):
         port = url.port
         hostname = (url.hostname or "").lower()
         valid_host = re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", hostname)
-        if (url.scheme != "https" or not valid_host or port == 0 or url.path not in ("", "/")
+        labels = hostname.split(".")
+        if (any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in labels) or len(hostname)>253 or re.search(r"[\x00-\x20\\?#]",raw)
+                or url.scheme != "https" or not valid_host or port == 0 or url.path not in ("", "/")
                 or url.query or url.fragment
                 or url.netloc.lower() != hostname + (f":{port}" if port else "")):
             raise ValueError()
     except ValueError as err:
         raise MobileError(400, "bad_origin", "请输入私网 HTTPS 地址，例如 https://你的电脑.tailnet.ts.net") from err
     return f"https://{hostname}" + (f":{port}" if port not in (None, 443) else "")
+
+
+def is_tailnet(origin):
+    host = urlsplit(origin).hostname or ""
+    return host.endswith(".ts.net") and len(host.split(".")) >= 4
+
+
+def private_origin(value, tailnet_only=False, *, resolve=False):
+    """Permit a canonical Serve endpoint or a privately resolved HTTPS origin."""
+    origin = https_origin(value)
+    if is_tailnet(origin) and not resolve:
+        return origin
+    host = urlsplit(origin).hostname
+    if tailnet_only and not is_tailnet(origin):
+        raise MobileError(403, "private_only", "安全中心已限定使用 Tailscale 的设备域名")
+    networks = tuple(ipaddress.ip_network(x) for x in
+                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"))
+    try:
+        addresses = {ipaddress.ip_address(row[4][0]) for row in
+                     socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+        if addresses and all(any(ip in net for net in networks) for ip in addresses):
+            return origin
+    except (OSError, ValueError):
+        pass
+    raise MobileError(400, "private_only", "仅支持 Tailscale 设备域名或全部解析到私网的 HTTPS 入口")
 
 
 def _load_or_create_host_fingerprint(db_path):
@@ -379,7 +415,8 @@ def _load_or_create_host_fingerprint(db_path):
             host_secret = key_file.read_text("utf-8").strip()
         else:
             host_secret = secrets.token_hex(32)
-            key_file.write_text(host_secret, "utf-8")
+            from agentchat_auth import write_owner_file
+            write_owner_file(key_file, host_secret.encode("ascii"))
     except OSError:
         host_secret = secrets.token_hex(32)
     raw = f"{socket.gethostname().lower()}|{str(db_file).lower()}|{host_secret}"
@@ -457,9 +494,53 @@ def _extract_xlsx_preview(path, max_sheets=12, max_rows=80, max_cols=16):
     return sheets, warnings
 
 
-def tailscale_diagnostics():
+def serve_mapping(snapshot, dns, port, https_port=443):
+    """Match this machine's root HTTPS endpoint and exact target, never a substring."""
+    endpoint = f"{dns.rstrip('.').lower()}:{https_port}"
+    matches = conflict = public = False
+    roots = [snapshot]
+    while roots:
+        item = roots.pop()
+        if not isinstance(item, dict):
+            continue
+        for nested in ("Foreground", "Services"):
+            section = item.get(nested)
+            if isinstance(section, dict):
+                roots.extend(section.values())
+        tcp = (item.get("TCP") or {}).get(str(https_port), {})
+        tls = isinstance(tcp, dict) and tcp.get("HTTPS") is True
+        funnel = {str(k).lower() for k,v in (item.get("AllowFunnel") or {}).items() if v is True}
+        if endpoint in funnel:
+            public = True
+        for hp, cfg in (item.get("Web") or {}).items():
+            if not isinstance(cfg, dict):
+                continue
+            handlers = cfg.get("Handlers") or {}
+            where = str(hp).lower()
+            for prefix, handler in handlers.items():
+                if not isinstance(handler, dict):
+                    continue
+                proxy = str(handler.get("Proxy") or "").lower()
+                target = proxy in {f"http://{host}:{port}{suffix}"
+                                   for host in ("127.0.0.1", "localhost") for suffix in ("", "/")}
+                if where in funnel and target:
+                    public = True
+                if where == endpoint:
+                    if prefix == "/" and target and tls:
+                        matches = True
+                    else:
+                        # A second handler can shadow a portion of the shared origin.
+                        conflict = True
+        if tcp and not tls:
+            conflict = True
+    return {"serveReady": bool(matches and not conflict and not public),
+            "public": public, "conflict": conflict}
+
+
+def tailscale_diagnostics(port=DEFAULT_PORT, https_port=443):
     """只读探测本机 Tailscale Serve 私网 HTTPS 入口（静默执行，零控制台黑框）。"""
-    out = {"installed": False, "running": False, "dnsName": "", "serveUrl": "", "serveReady": False, "hint": ""}
+    out = {"installed": False, "running": False, "dnsName": "", "serveUrl": "", "serveReady": False,
+           "public": False, "conflict": False, "checked": False, "hint": ""}
     kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": 3}
     if sys.platform == "win32":
         si = subprocess.STARTUPINFO()
@@ -477,7 +558,7 @@ def tailscale_diagnostics():
             dns = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".")
             out["dnsName"] = dns
             if dns:
-                out["serveUrl"] = "https://" + dns
+                out["serveUrl"] = https_origin("https://" + dns + (f":{https_port}" if https_port != 443 else ""))
     except FileNotFoundError:
         out["hint"] = "未检测到 Tailscale，请先安装并登录同一 Tailscale 账号后执行 tailscale serve --bg http://127.0.0.1:7380"
         return out
@@ -488,20 +569,17 @@ def tailscale_diagnostics():
             p2 = subprocess.run([ts_exe, "serve", "status", "--json"], **kw)
             if p2.returncode == 0:
                 sv = json.loads(p2.stdout.decode("utf-8", "replace") or "{}")
-                web = sv.get("Web") or {}
-                for host_port, cfg in web.items():
-                    handlers = (cfg or {}).get("Handlers") or {}
-                    for h in handlers.values():
-                        proxy = str((h or {}).get("Proxy") or "")
-                        if "127.0.0.1:" in proxy or "localhost:" in proxy:
-                            h_clean = host_port.split(":")[0]
-                            out["serveUrl"] = "https://" + h_clean
-                            out["serveReady"] = True
-                            break
+                if isinstance(sv, dict) and out["dnsName"]:
+                    out.update(serve_mapping(sv, out["dnsName"], port, https_port))
+                    out["checked"] = True
         except Exception:
             _diagnostics.failure()
-    if not out["serveReady"] and out["dnsName"]:
-        out["hint"] = f"已检测到 Tailscale 域名 {out['dnsName']}，请在终端执行：tailscale serve --bg http://127.0.0.1:7380（并在 Tailscale ACL 仅放行本人设备）"
+    if out["public"]:
+        out["hint"] = "检测到此入口或目标端口允许公网 Funnel，已阻止连接。请先在 Tailscale 中停用该公网映射。"
+    elif out["conflict"]:
+        out["hint"] = "此 HTTPS 入口已有其他映射或子路径。请核对 Serve 配置，避免覆盖其他服务。"
+    elif not out["serveReady"] and out["dnsName"]:
+        out["hint"] = f"未核实到本机根路径转发至 127.0.0.1:{port} 的私网 HTTPS 服务，请检查 Tailscale Serve。"
     return out
 
 
@@ -624,6 +702,15 @@ def _preview_text_page(source, offset, limit):
 
 
 class MobileGateway:
+    is_tailnet = staticmethod(is_tailnet)
+
+    @property
+    def idle_ms(self):
+        return self.server.security.policy["mobileIdleHours"] * 3600000
+
+    def _note(self, action):
+        self.server.security.note("mobile", action)
+
     def __init__(self, server, ui_dir, clock_ms=None):
         self.server = server
         self.store = server.store
@@ -640,6 +727,8 @@ class MobileGateway:
         self.origin = ""
         self.epoch = ""
         self.auto_start_error = ""
+        self.serve_verified = False
+        self.serve_warning = ""
         self.invite = None  # (code_hash, expires_ms)
         self.pairs = {}     # secret_hash -> Pair
         self.pair_hits = deque()
@@ -655,6 +744,27 @@ class MobileGateway:
             "tripped": False,
             "tripReason": "",
         }
+        with self.store.write_transaction() as c:
+            # Keep the previous behavior for an existing installation that already
+            # has a private endpoint. New profiles require explicit consent.
+            c.execute("""INSERT OR IGNORE INTO mobile_config(key,value)
+                         SELECT 'auto_start', CASE WHEN EXISTS(
+                         SELECT 1 FROM mobile_config WHERE key='origin' AND value<>'')
+                         THEN '1' ELSE '0' END""")
+            row = c.execute("SELECT value FROM mobile_config WHERE key='remote_guard35'").fetchone()
+            if row:
+                try:
+                    g = json.loads(row[0])
+                    if (not isinstance(g, dict) or set(g) != set(self.remote_guard)
+                            or any(type(g[k]) is not type(v) for k, v in self.remote_guard.items())
+                            or any(g[k]<0 for k in ("maxCalls","usedCalls","maxMinutes","startedAt"))
+                            or g["maxCalls"] > 10000 or g["maxMinutes"] > 129600
+                            or (g["enabled"] and not (g["maxCalls"] or g["maxMinutes"]))
+                            or g["startedAt"] > self._now_ms() + 300000):
+                        raise ValueError()
+                    self.remote_guard = g
+                except (TypeError, ValueError, RecursionError):
+                    self.remote_guard.update(enabled=True, tripped=True, tripReason="派单保护配置异常，请在电脑端重新设置")
         # SSE 事件分发与环形缓冲
         self.ev_cond = Condition()
         self.ev_seq = 0
@@ -665,6 +775,7 @@ class MobileGateway:
             rolled = self.auth_guard.reconcile_in_tx(self.store.conn, self._now_ms())
             if rolled:
                 self._audit_in_tx("system", "", "rollback_detected", "guard", self.auth_guard.rollback_reason)
+                self._note("rollback")
             self.store.conn.commit()
 
     def _now_ms(self):
@@ -683,9 +794,7 @@ class MobileGateway:
     def _auto_start_enabled_in_tx(self):
         row = self.store.conn.execute(
             "SELECT value FROM mobile_config WHERE key='auto_start'").fetchone()
-        if not row or row[0] is None:
-            return True  # 默认启动 AgentChat 即自动开启远程手机控制
-        return str(row[0]).strip().lower() not in ("0", "false", "off", "no")
+        return bool(row and str(row[0]).strip().lower() in ("1", "true", "on", "yes"))
 
     def set_auto_start(self, enabled):
         flag = bool(enabled)
@@ -700,7 +809,7 @@ class MobileGateway:
         return self.admin_state()
 
     def auto_start_on_boot(self, allow_tailscale_probe=True):
-        """启动 AgentChat 时按配置默认开启远程手机控制（检测到回档告警时严禁自动开启）。"""
+        """Only explicitly enabled or previously configured gateways may restart."""
         with self.store.lock:
             if not self._auto_start_enabled_in_tx():
                 return False
@@ -719,7 +828,7 @@ class MobileGateway:
                         saved_port = p
         if saved_origin:
             try:
-                self.enable(saved_origin, saved_port, channel="tailscale")
+                self.enable(saved_origin, saved_port, channel="tailscale", automatic=True)
                 self.auto_start_error = ""
                 return True
             except MobileError as exc:
@@ -733,7 +842,7 @@ class MobileGateway:
         if allow_tailscale_probe:
             def _probe_and_enable():
                 try:
-                    info = tailscale_diagnostics()
+                    info = tailscale_diagnostics(saved_port)
                     url = str(info.get("serveUrl") or "").strip()
                     if not (info.get("serveReady") and url.startswith("https://")):
                         return
@@ -742,7 +851,7 @@ class MobileGateway:
                                 or self.listener
                                 or self.auth_guard.rollback_detected):
                             return
-                    self.enable(url, saved_port, channel="tailscale")
+                    self.enable(url, saved_port, channel="tailscale", automatic=True)
                     self.auto_start_error = ""
                 except MobileError as exc:
                     self.auto_start_error = exc.message
@@ -775,7 +884,38 @@ class MobileGateway:
             self.ev_cond.notify_all()
             return ev
 
-    def enable(self, origin, port=DEFAULT_PORT, channel="tailscale"):
+    @staticmethod
+    def inspect_serve(origin, port, strict):
+        if not is_tailnet(origin):
+            if strict:
+                raise MobileError(403, "private_only", "请使用已验证的 Tailscale Serve 入口")
+            return False, ""
+        info = tailscale_diagnostics(port, urlsplit(origin).port or 443)
+        if info["public"]:
+            raise MobileError(403, "public_funnel", info["hint"])
+        verified = info["serveReady"] and info["serveUrl"] == origin
+        if strict and not verified:
+            raise MobileError(403, "serve_unverified", info["hint"] or "入口与本机 Serve 地址不符")
+        return bool(verified), "" if verified else "未核实到本机对应的 Serve 映射，请在配对前核对私网地址与端口。"
+
+    def _watch_serve(self, listener, origin):
+        # An explicit Funnel marker is also rejected on every incoming request.
+        while True:
+            with self.ev_cond:
+                if self.ev_cond.wait_for(lambda: self.listener is not listener, timeout=60):
+                    return
+            try:
+                verified, warning = self.inspect_serve(origin, listener.server_port,
+                                                       self.server.security.policy["tailnetOnly"])
+                with self.store.lock:
+                    if self.listener is listener:
+                        self.serve_verified, self.serve_warning = verified, warning
+            except MobileError as exc:
+                self._note("origin")
+                self.disable(only_if=listener, reason=exc.message)
+                return
+
+    def enable(self, origin, port=DEFAULT_PORT, channel="tailscale", *, automatic=False):
         from agentchat_mobile_http import mobile_handler
 
         ch = str(channel or "tailscale").strip().lower()
@@ -783,11 +923,18 @@ class MobileGateway:
             raise MobileError(
                 400, "cloudflare_deferred",
                 "公网免 VPN（Cloudflare Access）入口按审计要求暂缓放行：须完成原生登录续期与边缘 JWT 验签联验后方可启用；当前请使用私网 Tailscale Serve。")
-        origin = https_origin(origin)
+        if ch != "tailscale":
+            raise MobileError(400, "bad_channel", "请使用已支持的私网通道")
+        origin = private_origin(origin, self.server.security.policy["tailnetOnly"])
         port = number(port, DEFAULT_PORT)
-        if port > 65535:
+        if port > 65535 or 0 < port < 1024:
             raise MobileError(400, "bad_port", "请输入有效的移动端口")
+        current = self.listener
+        actual = port or (current.server_port if current else 0)
+        verified, warning = self.inspect_serve(origin, actual, self.server.security.policy["tailnetOnly"])
         with self.lifecycle, self.store.lock:
+            if self.server.security.policy["tailnetOnly"] and not verified:
+                raise MobileError(403, "private_only", "安全中心已限定使用 Tailscale 的设备域名")
             if self.listener:
                 if self.origin == origin and (port == 0 or port == self.listener.server_port):
                     self.auto_start_error = ""
@@ -797,20 +944,28 @@ class MobileGateway:
             else:
                 same_active = False
             if not same_active:
+                if automatic and (not self._auto_start_enabled_in_tx() or self.auth_guard.rollback_detected):
+                    raise MobileError(403, "disabled", "请在电脑端确认后手动开启")
                 rolled = self.auth_guard.reconcile_in_tx(self.store.conn, self._now_ms())
                 if rolled:
                     self._audit_in_tx("system", "", "rollback_detected", "enable", self.auth_guard.rollback_reason)
                     self.store.conn.commit()
                 if self.auth_guard.rollback_detected:
+                    if automatic:
+                        raise MobileError(403, "rollback", "请在电脑端确认恢复后重新开启")
                     # 电脑端用户显式重新开启网关即视为确认恢复：切换新授权代次，永久保留历史撤销记录
                     new_ep = self.auth_guard.confirm_recovery_in_tx(self.store.conn, self._now_ms())
                     self._audit_in_tx("system", "", "recovery_confirmed", "enable", f"epoch={new_ep}")
                     self.store.conn.commit()
+                # Pairings never silently follow a change of remote HTTPS origin.
+                self.pairs.clear()
+                self.invite = None
                 try:
-                    listener = ThreadingHTTPServer(("127.0.0.1", port), mobile_handler(self, origin))
+                    listener = LocalServer(("127.0.0.1", port), mobile_handler(self, origin), capacity=48)
                 except OSError as err:
                     raise MobileError(409, "bind_failed", "移动端口不可用，请更换端口") from err
                 self.listener = listener
+                self.serve_verified, self.serve_warning = verified, warning
                 self.origin = origin
                 self.epoch = secrets.token_urlsafe(18)
                 self.auto_start_error = ""
@@ -821,8 +976,16 @@ class MobileGateway:
                 Thread(target=listener.serve_forever, kwargs={"poll_interval": 0.1},
                        daemon=True, name="agentchat-mobile").start()
         if not same_active:
+            if is_tailnet(origin):
+                Thread(target=self._watch_serve, args=(listener, origin),
+                       daemon=True, name="agentchat-serve-check").start()
+            self._note("enabled")
             self.publish_event("enabled", force=True)
         return self.admin_state()
+
+    def _save_guard_in_tx(self, guard):
+        self.store.conn.execute("INSERT OR REPLACE INTO mobile_config(key,value) VALUES('remote_guard35',?)",
+                                (json.dumps(guard, ensure_ascii=False),))
 
     def _remote_guard_status(self):
         g = dict(self.remote_guard)
@@ -833,6 +996,10 @@ class MobileGateway:
         else:
             g["elapsedMinutes"] = 0.0
             g["remainingMinutes"] = 0
+        if g["enabled"] and not g["tripped"] and (
+                (g["maxCalls"] and g["usedCalls"] >= g["maxCalls"]) or
+                (g["maxMinutes"] and self._now_ms() >= g["startedAt"] + g["maxMinutes"] * 60000)):
+            g.update(tripped=True, tripReason="已达远程派单限额或时限，请在电脑端重新设置")
         return g
 
     def _check_remote_guard_in_tx(self, count, *, preview=False):
@@ -862,16 +1029,27 @@ class MobileGateway:
 
     def configure_remote_guard(self, enabled, max_calls=0, max_minutes=0):
         with self.lifecycle, self.store.lock:
-            en = bool(enabled)
-            self.remote_guard = {
+            if type(enabled) is not bool:
+                raise MobileError(400, "bad_guard", "派单保护开关无效")
+            en = enabled
+            calls, minutes = number(max_calls, 0), number(max_minutes, 0)
+            if calls > 10000 or minutes > 129600:
+                raise MobileError(400, "bad_guard", "派单上限为 10000 次，时限最长 90 天")
+            if en and not (calls or minutes):
+                raise MobileError(400, "bad_guard", "请至少指定一个派单限额或时间上限")
+            updated = {
                 "enabled": en,
-                "maxCalls": max(0, int(max_calls or 0)),
-                "maxMinutes": max(0, int(max_minutes or 0)),
+                "maxCalls": calls,
+                "maxMinutes": minutes,
                 "usedCalls": 0,
                 "startedAt": self._now_ms() if en else 0,
                 "tripped": False,
                 "tripReason": "",
             }
+            with self.store.conn:
+                self._save_guard_in_tx(updated)
+            self.remote_guard = updated
+        self._note("budget")
         self.publish_event("remote_guard_changed", force=True)
         return self.admin_state()
 
@@ -882,8 +1060,12 @@ class MobileGateway:
             self.store.conn.commit()
         return self.admin_state()
 
-    def disable(self, revoke_all=False):
+    def disable(self, revoke_all=False, *, only_if=None, reason=""):
         with self.lifecycle:
+            if only_if is not None and self.listener is not only_if:
+                return
+            self.serve_warning = reason
+            self.serve_verified = False
             self.keep_alive.set_enabled(False)
             with self.store.lock:
                 listener, self.listener = self.listener, None
@@ -904,6 +1086,7 @@ class MobileGateway:
             with self.ev_cond:
                 self.ev_cond.notify_all()
             if listener:
+                self._note("disabled")
                 listener.shutdown()
                 listener.server_close()
         return self.admin_state()
@@ -913,11 +1096,15 @@ class MobileGateway:
             raise MobileError(503, "disabled", "请在电脑端开启远程手机控制")
 
     def _prune_in_tx(self):
+        inherited = self.store.conn.in_transaction
         now = self._now_ms()
         # 优先核对脱库授权代次与撤销账本（防同机备份回档复活旧设备）
         rolled = self.auth_guard.reconcile_in_tx(self.store.conn, now)
         if rolled:
             self._audit_in_tx("system", "", "rollback_detected", "prune", self.auth_guard.rollback_reason)
+            self._note("rollback")
+            self.pairs.clear()
+            self.invite = None
             if self.listener:
                 # 发现回档立即关闭远程入口
                 lst, self.listener = self.listener, None
@@ -926,6 +1113,8 @@ class MobileGateway:
                 with self.ev_cond:
                     self.ev_cond.notify_all()
                 Thread(target=lambda l=lst: (l.shutdown(), l.server_close()), daemon=True).start()
+        if self.invite and self.invite[1] <= now:
+            self.invite = None
         # 清理内存待配对
         for key, pair in list(self.pairs.items()):
             if pair.expires_ms <= now:
@@ -937,7 +1126,7 @@ class MobileGateway:
             "  host_fingerprint<>? OR (? - last_active_at_ms) >= ? OR (? - created_at_ms) >= ? "
             "  OR (expires_at_ms > 0 AND ? >= expires_at_ms)"
             ")",
-            (self.host_fingerprint, now, IDLE_TTL_MS, now, SESSION_TTL_MS, now)).fetchall()]
+            (self.host_fingerprint, now, self.idle_ms, now, SESSION_TTL_MS, now)).fetchall()]
         if expired_ids:
             self.store.conn.execute(
                 "UPDATE mobile_devices SET revoked_at_ms=? "
@@ -945,8 +1134,13 @@ class MobileGateway:
                 "  host_fingerprint<>? OR (? - last_active_at_ms) >= ? OR (? - created_at_ms) >= ? "
                 "  OR (expires_at_ms > 0 AND ? >= expires_at_ms)"
                 ")",
-                (now, self.host_fingerprint, now, IDLE_TTL_MS, now, SESSION_TTL_MS, now))
+                (now, self.host_fingerprint, now, self.idle_ms, now, SESSION_TTL_MS, now))
             self.auth_guard.record_change_in_tx(self.store.conn, now, revoked_ids=expired_ids)
+            self._bump_catalog_version_in_tx()
+            self._note("expired")
+        if not inherited and (expired_ids or rolled):
+            # Persist a revocation even when authentication immediately fails.
+            self.store.conn.commit()
 
     def _active_devices_in_tx(self):
         self._prune_in_tx()
@@ -954,11 +1148,11 @@ class MobileGateway:
         rows = self.store.conn.execute(
             "SELECT device_id,label,grants_json,created_at_ms,last_active_at_ms,"
             "COALESCE(scope_mode,'allowlist'),COALESCE(default_caps_json,'[\"view\"]'),"
-            "COALESCE(group_grants_json,'{}'),COALESCE(expires_at_ms,0) "
+            "COALESCE(group_grants_json,'{}'),COALESCE(expires_at_ms,0),suspended_at_ms,issued_origin "
             "FROM mobile_devices WHERE revoked_at_ms=0 AND host_fingerprint=? ORDER BY created_at_ms DESC",
             (self.host_fingerprint,)).fetchall()
         out = []
-        for did, label, gj, created, active, smode, dcg, ggj, exp_ms in rows:
+        for did, label, gj, created, active, smode, dcg, ggj, exp_ms, suspended, issuer in rows:
             try:
                 grants = json.loads(gj or "{}")
             except Exception:
@@ -972,9 +1166,11 @@ class MobileGateway:
             except Exception:
                 ggrants = {}
             hard_exp = min(created + SESSION_TTL_MS, exp_ms) if exp_ms > 0 else (created + SESSION_TTL_MS)
-            rem_ms = min(active + IDLE_TTL_MS, hard_exp) - now
+            rem_ms = min(active + self.idle_ms, hard_exp) - now
             out.append({
                 "id": did, "label": label, "grants": grants,
+                "suspended": bool(suspended), "originMismatch": bool(self.listener and issuer != self.origin),
+                "inUse": bool(self.sse_counts.get(did)), "idleExpiresAt": active + self.idle_ms,
                 "scopeMode": smode, "defaultCaps": dcaps, "groupGrants": ggrants,
                 "createdAt": created, "lastActiveAt": active, "expiresAt": hard_exp,
                 "expiresIn": max(0, int(rem_ms // 1000)),
@@ -1022,6 +1218,11 @@ class MobileGateway:
             return {
                 "enabled": bool(self.listener),
                 "autoStart": self._auto_start_enabled_in_tx(),
+                "readOnly": self.server.security.policy["mobileReadOnly"],
+                "idleHours": self.server.security.policy["mobileIdleHours"],
+                "serveVerified": self.serve_verified, "serveWarning": self.serve_warning,
+                "inviteActive": bool(self.invite),
+                "inviteExpiresIn": max(0, (self.invite[1]-now)//1000) if self.invite else 0,
                 "autoStartError": self.auto_start_error,
                 "origin": self.origin or saved_origin,
                 "port": self.listener.server_port if self.listener else saved_port,
@@ -1058,6 +1259,7 @@ class MobileGateway:
             self.invite = (digest(token), self._now_ms() + PAIR_TTL_MS)
             self.pairs = {k: p for k, p in self.pairs.items() if p.grants is not None}
             url = self.origin + "/#pair=" + token
+        self._note("invite")
         qr = qrcode.make(url, image_factory=SvgPathFillImage).to_string()
         return {"url": url, "qr": "data:image/svg+xml;base64," + b64encode(qr).decode(),
                 "expiresIn": PAIR_TTL_MS // 1000}
@@ -1087,6 +1289,49 @@ class MobileGateway:
             self.pairs[digest(secret)] = Pair(
                 secrets.token_urlsafe(16), confirmation, label, invitation[0], invitation[1])
             return {"confirmation": confirmation, "pending": True}, secret
+
+    def reject_pair(self, pair_id=None):
+        """Cancel one pending or approved-but-uncollected request or invalidate the open QR."""
+        with self.store.lock:
+            self._prune_in_tx()
+            if pair_id is None:
+                self.invite = None
+                self.pairs = {k:p for k,p in self.pairs.items() if p.grants is not None}
+            else:
+                key = next((k for k,p in self.pairs.items() if p.id == pair_id and not p.issued_token), None)
+                if key is None:
+                    raise MobileError(409, "pair_changed", "此请求已变化或已领取，请刷新设备列表")
+                del self.pairs[key]
+            self.store.conn.commit()
+        self._note("rejected")
+        return self.admin_state()
+
+    def suspend_device(self, device_id, suspended):
+        """Pause access without resetting the expiry, token, or stored grants."""
+        with self.store.lock:
+            self._prune_in_tx()
+            now = self._now_ms()
+            with self.store.conn:
+                updated = self.store.conn.execute(
+                    "UPDATE mobile_devices SET suspended_at_ms=? WHERE device_id=? "
+                    "AND host_fingerprint=? AND revoked_at_ms=0",
+                    (now if suspended else 0, device_id, self.host_fingerprint))
+                if not updated.rowcount:
+                    raise MobileError(404, "no_device", "设备已失效，请刷新")
+                self.auth_guard.record_change_in_tx(self.store.conn, now)
+                self._bump_catalog_version_in_tx()
+                action = "suspended" if suspended else "resumed"
+                self._audit_in_tx(device_id, "", action, device_id)
+        self._note(action)
+        self.publish_event("rights_changed", force=True)
+        return self.admin_state()
+
+    @staticmethod
+    def _ttl(value):
+        duration = number(value)
+        if duration is None or not 1 <= duration <= MAX_TTL_HOURS:
+            raise MobileError(400, "bad_duration", "授权时间须为 1 至 2160 小时")
+        return duration
 
     def _validate_caps(self, values, *, allow_empty=False):
         if not isinstance(values, list) or any(not isinstance(v, str) or v not in CAPABILITIES for v in values):
@@ -1147,7 +1392,7 @@ class MobileGateway:
             ggrants = self._group_grants(group_grants)
             if sm == "allowlist" and not grants:
                 raise MobileError(400, "empty_grants", "至少授权一个空间，或选择「自动同步现有及新增空间」")
-            ttl_h = max(1, min(int(ttl_hours or DEFAULT_TTL_HOURS), MAX_TTL_HOURS))
+            ttl_h = self._ttl(ttl_hours)
             for p in self.pairs.values():
                 if (p.id == pair_id and p.grants is None and self.invite
                         and p.invitation == self.invite[0] and now < self.invite[1]):
@@ -1191,9 +1436,12 @@ class MobileGateway:
                          now, now, self.host_fingerprint, pair.scope_mode,
                          json.dumps(pair.default_caps or ["view"], ensure_ascii=False),
                          json.dumps(pair.group_grants or {}, ensure_ascii=False), exp_ms))
+                    self.store.conn.execute("UPDATE mobile_devices SET issued_origin=? WHERE device_id=?",
+                                            (self.origin, did))
                     self.auth_guard.record_change_in_tx(self.store.conn, now, issued_id=did)
                     self._bump_catalog_version_in_tx()
                     self._audit_in_tx(did, "", "paired", did, f"{pair.label} ({pair.scope_mode})")
+                self._note("paired")
                 pair.issued_token = token
             return {"pending": False, "token": pair.issued_token}, pair.issued_token
 
@@ -1223,7 +1471,7 @@ class MobileGateway:
                     sm = ("all_spaces" if scope_mode == "all_spaces" else "allowlist") if scope_mode is not None else row[2]
                     dcaps = self._validate_caps(default_caps) if default_caps is not None else json.loads(row[3] or '["view"]')
                     ggrants = self._group_grants(group_grants) if group_grants is not None else json.loads(row[4] or "{}")
-                    exp_ms = (now + max(1, min(int(ttl_hours), MAX_TTL_HOURS)) * 3600 * 1000) if ttl_hours else int(row[5] or 0)
+                    exp_ms = now + self._ttl(ttl_hours) * 3600000 if ttl_hours is not None else int(row[5] or 0)
                     self.store.conn.execute(
                         "UPDATE mobile_devices SET grants_json=?,scope_mode=?,default_caps_json=?,"
                         "group_grants_json=?,expires_at_ms=? WHERE device_id=?",
@@ -1237,6 +1485,7 @@ class MobileGateway:
                                               json.dumps(grants.get(rid, []), ensure_ascii=False))
                     if sm != row[2]:
                         self._audit_in_tx(device_id, "", "scope_changed", device_id, sm)
+        self._note("revoked" if revoke else "rights")
         self.publish_event("rights_changed", force=True)
         return self.admin_state()
 
@@ -1264,14 +1513,18 @@ class MobileGateway:
         row = self.store.conn.execute(
             "SELECT device_id,label,grants_json,created_at_ms,last_active_at_ms,"
             "COALESCE(scope_mode,'allowlist'),COALESCE(default_caps_json,'[\"view\"]'),"
-            "COALESCE(group_grants_json,'{}'),COALESCE(expires_at_ms,0) "
+            "COALESCE(group_grants_json,'{}'),COALESCE(expires_at_ms,0),suspended_at_ms,issued_origin "
             "FROM mobile_devices WHERE token_hash=? AND revoked_at_ms=0 AND host_fingerprint=?",
             (digest(token), self.host_fingerprint)).fetchone()
         if not row:
             raise MobileError(401, "session_expired", "手机授权已失效，请重新配对")
-        did, label, gj, created, last_act, smode, dcg, ggj, exp_ms = row
+        did, label, gj, created, last_act, smode, dcg, ggj, exp_ms, suspended, issuer = row
+        if issuer != self.origin:
+            raise MobileError(401, "origin_changed", "此设备未在当前入口配对，请核对电脑地址")
+        if suspended:
+            raise MobileError(423, "device_suspended", "电脑端已暂停此设备，请恢复授权后重新连接")
         hard_exp = min(created + SESSION_TTL_MS, exp_ms) if exp_ms > 0 else (created + SESSION_TTL_MS)
-        if now - last_act >= IDLE_TTL_MS or now >= hard_exp:
+        if now - last_act >= self.idle_ms or now >= hard_exp:
             self.store.conn.execute("UPDATE mobile_devices SET revoked_at_ms=? WHERE device_id=?", (now, did))
             self.auth_guard.record_change_in_tx(self.store.conn, now, revoked_ids=[did])
             raise MobileError(401, "session_expired", "手机会话已过期，请在电脑重新配对")
@@ -1281,6 +1534,11 @@ class MobileGateway:
         grants = {rid: frozenset(caps) for rid, caps in (json.loads(gj or "{}")).items()}
         dcaps = frozenset(json.loads(dcg or '["view"]'))
         ggrants = {g: frozenset(c) for g, c in (json.loads(ggj or "{}")).items()}
+        if self.server.security.policy["mobileReadOnly"]:
+            visible = frozenset({"view"})
+            grants = {r: caps & visible for r, caps in grants.items()}
+            dcaps &= visible
+            ggrants = {g: caps & visible for g, caps in ggrants.items()}
         return {
             "id": did, "label": label, "grants": grants, "scopeMode": smode,
             "defaultCaps": dcaps, "groupGrants": ggrants,
@@ -1388,15 +1646,16 @@ class MobileGateway:
             dev = self._load_device_in_tx(token, active=active)
             self.store.conn.commit()
             now = self._now_ms()
-            remaining_ms = min(dev["lastActiveAt"] + IDLE_TTL_MS, dev["hardExpiresAt"]) - now
+            remaining_ms = min(dev["lastActiveAt"] + self.idle_ms, dev["hardExpiresAt"]) - now
             return {
                 "id": dev["id"],
                 "label": dev["label"],
                 "scopeMode": dev["scopeMode"],
+                "readOnly": self.server.security.policy["mobileReadOnly"],
                 "hostName": self.host_name,
                 "serverTime": now,
                 "expiresIn": max(1, int(remaining_ms // 1000)),
-                "expiresAt": min(dev["lastActiveAt"] + IDLE_TTL_MS, dev["hardExpiresAt"]),
+                "expiresAt": min(dev["lastActiveAt"] + self.idle_ms, dev["hardExpiresAt"]),
                 "keepAlive": self.keep_alive.status(),
                 "desktopFocus": self._visible_focus_in_tx(dev),
             }
@@ -1462,7 +1721,7 @@ class MobileGateway:
                     },
                 })
             dcaps = dev.get("defaultCaps") or frozenset()
-            can_global_pause = ("control" in dcaps) or any("control" in c for c in room_caps.values())
+            can_global_pause = dev["scopeMode"] == "all_spaces" and "control" in dcaps
             can_create_space = (dev["scopeMode"] == "all_spaces") and (("control" in dcaps) or ("write" in dcaps))
             return {
                 "hostName": self.host_name,
@@ -1471,6 +1730,10 @@ class MobileGateway:
                 "catalogVersion": cat_ver,
                 "eventCursor": self.ev_seq,
                 "scopeMode": dev["scopeMode"],
+                "readOnly": self.server.security.policy["mobileReadOnly"],
+                "idleHours": self.server.security.policy["mobileIdleHours"],
+                "expiresAt": min(dev["lastActiveAt"] + self.idle_ms, dev["hardExpiresAt"]),
+                "hardExpiresAt": dev["hardExpiresAt"],
                 "globalPaused": bool(self.store.global_paused()),
                 "canGlobalPause": bool(can_global_pause),
                 "canCreateSpace": bool(can_create_space),
@@ -2118,7 +2381,7 @@ class MobileGateway:
         if not OP_ID.fullmatch(str(operation_id or "")):
             raise MobileError(400, "bad_operation", "请求标识无效")
         with self.store.lock:
-            dev, _, caps = self._access_in_tx(token, rid, "view", active=True)
+            dev, _, caps = self._access_in_tx(token, rid, "write", active=True)
             conn = self.store.conn
             row = conn.execute(
                 "SELECT action,fingerprint,required_caps,receipt,created_at FROM mobile_operations "
@@ -2237,17 +2500,14 @@ class MobileGateway:
         }
 
     def set_global_pause(self, token, paused):
-        """手机端全局总熔断开关（需具备任一空间或默认控场权）。"""
+        """手机端全局总熔断开关，仅全空间控场授权可用。"""
         from agentchat_core import server_notify_refresh
         flag = bool(paused)
         with self.store.lock:
             dev = self._load_device_in_tx(token, active=True)
             dcaps = dev.get("defaultCaps") or frozenset()
-            has_ctrl = "control" in dcaps or any(
-                "control" in self._effective_caps_in_tx(dev, r) for r in self.store.rooms()
-            )
-            if not has_ctrl:
-                raise MobileError(403, "no_capability", "需要「控场」权限才可切换全局总熔断")
+            if dev["scopeMode"] != "all_spaces" or "control" not in dcaps:
+                raise MobileError(403, "no_capability", "需要全空间默认控场权限才能操作全局开关")
             res = self.store.set_global_paused(flag)
             with self.store.conn:
                 self._audit_in_tx(dev["id"], "", "global_pause", "global", f"paused={res}")
@@ -2410,7 +2670,7 @@ class MobileGateway:
 
     def member_bridge_log(self, token, rid, agent_id):
         with self.store.lock:
-            self._access_in_tx(token, rid, "view")
+            self._access_in_tx(token, rid, "ops")
             self.store.conn.commit()
             if not any(m["id"] == agent_id for m in self.store.members(rid)):
                 raise MobileError(404, "no_member", "成员不存在于当前空间")
@@ -3006,9 +3266,12 @@ class MobileGateway:
                         "requires_dispatch,required_caps,message_id,receipt,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (dev["id"], rid, operation, action, fingerprint, int(needs_dispatch),
                          json.dumps(req_caps), message_id, json.dumps(receipt, ensure_ascii=False), self._now_ms()))
-                    conn.commit()
+                    next_guard = self.remote_guard
                     if charged and self.remote_guard.get("enabled"):
-                        self.remote_guard["usedCalls"] += charged
+                        next_guard = dict(self.remote_guard, usedCalls=self.remote_guard["usedCalls"] + charged)
+                        self._save_guard_in_tx(next_guard)
+                    conn.commit()
+                    self.remote_guard = next_guard
                     if action == "pause" and message_id:
                         pause_version = self.record_pause(rid, targets)
             except MobileError:
@@ -3151,11 +3414,13 @@ class MobileGateway:
         if action == "enable":
             return self.enable(data.get("origin"), data.get("port"), channel=data.get("channel", "tailscale"))
         if action == "disable":
-            if data.get("disableAutoStart"):
+            if data.get("disableAutoStart") or data.get("revokeAll"):
                 self.set_auto_start(False)
-            return self.disable(revoke_all=bool(data.get("revokeAll", False)))
+            return self.disable(revoke_all=data.get("revokeAll") is True)
         if action == "auto-start":
-            return self.set_auto_start(bool(data.get("enabled", True)))
+            if type(data.get("enabled")) is not bool:
+                raise MobileError(400, "bad_switch", "启动开关无效")
+            return self.set_auto_start(data["enabled"])
         if action == "confirm-recovery":
             return self.confirm_recovery()
         if action == "remote-guard":
@@ -3166,6 +3431,12 @@ class MobileGateway:
             )
         if action == "invite":
             return self.issue_invite()
+        if action == "cancel-invite":
+            return self.reject_pair()
+        if action == "reject":
+            return self.reject_pair(field(data, "pairId", 80))
+        if action in ("suspend", "resume"):
+            return self.suspend_device(field(data, "deviceId", 80), action == "suspend")
         if action == "approve":
             return self.approve(
                 field(data, "pairId", 80), data.get("grants"),
@@ -3186,14 +3457,30 @@ class MobileGateway:
         if action == "focus":
             return self.update_desktop_focus(data)
         if action == "diagnostics":
-            return tailscale_diagnostics()
+            port = self.listener.server_port if self.listener else number(data.get("port"), DEFAULT_PORT)
+            if not 1024 <= port <= 65535:
+                raise MobileError(400, "bad_port", "请输入有效的移动端口")
+            return tailscale_diagnostics(port)
         if action == "keepalive":
             raw_h = data.get("hours") if "hours" in data else 720
             return self.keep_alive.set_enabled(bool(data.get("enabled", False)), hours=raw_h)
         if action == "tailscale-serve":
             port = self.listener.server_port if self.listener else number(data.get("port"), DEFAULT_PORT)
-            return tailscale_serve_control(port, enable=bool(data.get("enable", True)))
+            if not 1024 <= port <= 65535 or data.get("enable", True) is not True:
+                raise MobileError(400, "bad_port", "仅支持为指定的手机端口启用 Serve")
+            info = tailscale_diagnostics(port)
+            if info["public"] or info["conflict"] or not info["checked"]:
+                raise MobileError(409, "serve_conflict", info["hint"] or "无法核对现有映射，未更改 Serve")
+            if info["serveReady"]:
+                return {"ok": True, "serveUrl": info["serveUrl"]}
+            result = tailscale_serve_control(port, enable=True)
+            if result.get("ok"):
+                checked = tailscale_diagnostics(port)
+                if not checked.get("serveReady"):
+                    raise MobileError(409, "serve_unverified", checked.get("hint") or "尚未确认映射，请重新检测")
+                return {"ok": True, "serveUrl": checked["serveUrl"]}
+            return result
         if action == "health-probe":
             target = data.get("origin") or self.origin
-            return probe_origin_health(https_origin(target))
+            return probe_origin_health(private_origin(target, self.server.security.policy["tailnetOnly"], resolve=True))
         raise MobileError(404, "not_found", "未知手机连接操作")

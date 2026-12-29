@@ -1,0 +1,51 @@
+#themeMask .set-tabs {flex-wrap:wrap}
+#themeMask .set-tab {padding-inline:6px; white-space:nowrap; min-width:max-content}
+#security-center {font-size:13px;line-height:1.5}
+#security-center[aria-busy=true] {opacity:.7;cursor:progress}
+#security-center button, #security-center select {font-size:12px;flex-shrink:0;white-space:nowrap}
+#security-center select {max-width:100%;width:auto;padding:5px 8px}
+#security-center button:focus-visible,#security-center :is(input,select,summary):focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.sc-nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:10px 0}
+#security-center .sc-nav button {display:grid;grid-template-rows:auto auto;justify-content:start;align-content:center;line-height:1.4;height:auto;min-height:56px;gap:2px;text-align:left;background:var(--panel2);border-radius:10px;padding:9px 12px;font-size:13px;color:var(--ink);font-weight:600;box-shadow:inset 0 0 0 1px var(--hairline)}
+#security-center .sc-nav button[aria-pressed=true] {background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent)}
+.sc-nav small {font-size:11.5px;line-height:1.4;font-weight:400;color:var(--ink2);max-width:100%;text-overflow:ellipsis;overflow:hidden}
+.sc-panel,.sc-log {border:1px solid var(--hairline-strong);border-radius:12px;padding:0 14px}
+.sc-row,.sc-heading,.sc-form {display:flex;gap:12px;align-items:center}
+#security-center .sc-row {justify-content:space-between;border-bottom:1px solid var(--hairline);padding:11px 0;margin:0}
+.sc-copy {display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.sc-copy b {font-weight:600;color:var(--ink)}
+.sc-copy span,.sc-note {font-size:12px;color:var(--ink2);line-height:1.55}
+#security-center .sc-row:last-child {border:0}
+#security-center label.sc-row, .sc-budget summary {cursor:pointer;font-size:13px}
+#security-center input.sc-switch {appearance:none;cursor:pointer;width:34px;height:20px;flex:0 0 34px;border:0;border-radius:12px;background:var(--ink3);padding:3px;box-shadow:none;margin:0 2px}
+#security-center .sc-switch:checked {background:var(--accent)}
+#security-center .sc-switch::before {display:block;content:"";width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .14s}
+#security-center .sc-switch:checked::before {transform:translateX(14px)}
+#security-center .sc-switch::after {display:none}
+.sc-note {padding:8px 0}
+.sc-heading {margin:16px 0 8px;gap:6px;flex-wrap:wrap}
+.sc-heading b {margin-right:auto;font-weight:600}
+.sc-budget {padding:12px 0}
+.sc-budget summary {font-weight:600}
+.sc-form {flex-wrap:wrap;align-items:end;gap:8px}
+#security-center .sc-form label {display:grid;gap:4px;color:var(--ink2);font-size:12px;margin:0}
+#security-center .sc-form input {width:98px;padding:6px 9px;background:var(--panel);color:var(--ink);border:1px solid var(--hairline-strong);border-radius:7px}
+.sc-log {max-height:152px;overflow:auto;overscroll-behavior:contain;font-size:12px}
+.sc-event {display:grid;grid-template-columns:86px 76px minmax(0,1fr);column-gap:4px;padding:7px 0;border-bottom:1px solid var(--hairline)}
+.sc-event time,.sc-event>span:first-of-type {color:var(--ink2);font-variant-numeric:tabular-nums}
+.sc-event:last-child {border:none}
+.sc-alert,.sc-attention {color:var(--danger-ink)}
+.sc-alert,#security-feedback:not(:empty) {padding:8px 12px;margin:6px 0;border-radius:8px;background:var(--danger-soft);font-size:12px}
+#security-feedback:not(:empty):not(.sc-alert) {background:var(--accent-soft)}
+#security-feedback:not(:empty) {position:relative;box-shadow:inset 0 0 0 100px var(--panel2);border-left:3px solid var(--accent)}
+#security-feedback.sc-alert:not(:empty) {border-color:var(--danger)}
+@media (max-width:560px) {
+  .sc-nav {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #security-center .sc-row {flex-wrap:wrap;gap:7px}
+  #security-center label.sc-row {flex-wrap:nowrap}
+  .sc-event {grid-template-columns:1fr 1fr}
+  .sc-event>span:last-child {grid-column:1/-1}
+  .sc-panel,.sc-log {padding:0 10px}
+  #themeMask .set-tab {flex-basis:29%}
+}
+

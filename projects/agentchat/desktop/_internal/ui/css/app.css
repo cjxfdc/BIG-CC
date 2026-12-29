@@ -726,7 +726,7 @@
   /* ---------- 弹窗、Sheet 与设置控件 ---------- */
   .mask{
     position:fixed;inset:0;background:rgba(6,9,14,.52);backdrop-filter:blur(4px);
-    display:none;align-items:center;justify-content:center;padding:12px;z-index:50;animation:macFade .14s ease-out;
+    display:none;align-items:center;justify-content:center;padding:12px;z-index:100;animation:macFade .14s ease-out;
   }
   html[data-kind=light] .mask,html[data-kind=warm] .mask{background:rgba(15,23,42,.26)}
   .mask.show{display:flex}

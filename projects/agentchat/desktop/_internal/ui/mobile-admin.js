@@ -6,16 +6,16 @@
   dlg.setAttribute("aria-label", "远程手机控制与独立 App 接入");
   dlg.innerHTML = `
     <div class="acm-head">
-      <h2>远程手机控制（独立监听 · 进程内逻辑隔离）</h2>
+      <h2>远程手机控制</h2>
       <button type="button" class="ghost" id="mobile-close">关闭</button>
     </div>
     <p class="acm-meta" id="mobile-admin-state">正在读取手机网关状态…</p>
     <div class="acm-box acm-autostart" id="mobile-autostart-box">
       <label class="acm-autostart-label">
-        <input type="checkbox" id="mobile-autostart-chk" checked>
+        <input type="checkbox" id="mobile-autostart-chk">
         <strong>启动 AgentChat 时默认开启远程手机控制</strong>
       </label>
-      <span class="acm-meta" id="mobile-autostart-hint" style="margin:0">已启用：每次启动电脑端自动恢复私网手机网关；取消勾选可改为手动开启。</span>
+      <span class="acm-meta" id="mobile-autostart-hint" style="margin:0">正在读取自启设置…</span>
       <span class="acm-meta" id="mobile-autostart-err" style="margin:2px 0 0;color:var(--warn,#d97706)" hidden></span>
     </div>
     <div id="mobile-rollback-warn" class="acm-box" style="border-color:var(--danger,#e5484d)" hidden></div>
@@ -23,7 +23,7 @@
       <div class="acm-row">
         <button type="button" class="ghost" id="mobile-detect-ts">🔍 自动检测 Tailscale Serve</button>
         <button type="button" class="ghost" id="mobile-ts-start">⚡ 一键启用 Tailscale Serve</button>
-        <span class="acm-meta" id="mobile-ts-hint" style="margin:0;flex:1">当前首版默认走 Tailscale Serve 私网加密通道（公网免 VPN 通道按审计暂缓放行）。</span>
+        <span class="acm-meta" id="mobile-ts-hint" style="margin:0;flex:1">使用 Tailscale Serve 提供私网 HTTPS。请勿启用公网 Funnel。</span>
       </div>
       <form id="mobile-enable-form">
         <div class="acm-row">
@@ -32,10 +32,10 @@
           <button type="submit" class="primary">开启手机网关</button>
         </div>
       </form>
-      <p class="acm-meta" style="margin-bottom:0">移动端口严格仅绑定 <code>127.0.0.1</code>。在 Tailscale ACL 中限制仅放行本人设备后，安卓/iPhone 走 4G/5G 即可安全连回本机。</p>
+      <p class="acm-meta" style="margin-bottom:0">移动端口严格仅绑定 <code>127.0.0.1</code>。请在 Tailscale 中仅放行本人设备，先核对地址和映射端口，再配对手机。</p>
     </div>
     <div id="mobile-manage" hidden>
-      <div class="acm-box">
+      <div class="acm-box" id="mobile-listener">
         <div class="acm-row">
           <span>私网入口：<strong id="mobile-private"></strong></span>
           <button type="button" class="primary" id="mobile-invite">生成 5 分钟配对二维码</button>
@@ -59,14 +59,16 @@
           <img id="mobile-qr" alt="配对二维码">
           <div style="flex:1;min-width:200px">
             <p class="acm-meta">手机扫码打开后输入设备名，将在下方出现 8 位确认码；核对一致并配置同步范围与权限后批准。</p>
-            <input type="text" id="mobile-link" readonly style="width:100%">
+            <input type="text" id="mobile-link" aria-label="临时配对链接" readonly style="width:100%">
+            <div class="acm-row"><span id="mobile-qr-ttl"></span><button type="button" class="ghost" id="mobile-cancel-qr">作废二维码</button></div>
           </div>
         </div>
       </div>
-      <h3>待核对确认的设备</h3>
+      <div id="mobile-policy-hint" class="acm-meta"></div>
+      <h3 id="mobile-check-title">待核对确认的设备</h3>
       <div id="mobile-pending"></div>
       <div id="mobile-editor"></div>
-      <h3>已配对设备（脱库代次防回档 · 仅存哈希 · 默认 30 天长连 / 到期自动失效）</h3>
+      <h3>已配对设备</h3>
       <div id="mobile-devices"></div>
       <details style="margin-top:10px">
         <summary style="cursor:pointer;font-size:12.5px;color:var(--ink2)">空间隐私排除（勾选「仅限本机」后对所有手机完全隐藏）</summary>
@@ -136,9 +138,9 @@
     if (view && !view.checked) line.querySelectorAll("input").forEach((c) => { c.checked = false; });
   }
 
-  function permissionForm(existing) {
+  function permissionForm(existing, rows = null) {
     const wrap = document.createElement("div");
-    const visibleSpaces = (state.spaces || []).filter((r) => !r.mobilePrivate);
+    const visibleSpaces = rows || (state.spaces || []).filter((r) => !r.mobilePrivate);
     for (const room of visibleSpaces) {
       const line = document.createElement("div");
       line.className = "acm-room";
@@ -146,13 +148,14 @@
       const title = document.createElement("strong");
       title.textContent = (room.groupName ? `[${room.groupName}] ` : "") + room.name;
       line.append(title);
-      const caps = existing[room.id] || [];
+      const caps = Object.hasOwn(existing, room.id) && Array.isArray(existing[room.id]) ? existing[room.id] : [];
       for (const p of PERMS) {
         const lbl = document.createElement("label");
         lbl.title = p.tip;
         const inp = document.createElement("input");
         inp.type = "checkbox";
         inp.value = p.id;
+        inp.setAttribute("aria-label", title.textContent + " " + p.label);
         inp.checked = caps.includes(p.id);
         inp.onchange = () => wireCapDeps(line, inp);
         lbl.append(inp, document.createTextNode(p.label));
@@ -160,7 +163,7 @@
       }
       wrap.append(line);
     }
-    if (!visibleSpaces.length) {
+    if (!rows && !visibleSpaces.length) {
       const p = document.createElement("p");
       p.className = "acm-meta";
       p.textContent = "暂无可授权的开放空间（已归档或设为「仅限本机」的空间不在此列）。";
@@ -181,6 +184,7 @@
   }
 
   function showEditor(item, isApproval) {
+    feedback("");
     edit = { id: item.id, isApproval };
     const host = $m("mobile-editor");
     const box = document.createElement("div");
@@ -192,81 +196,74 @@
       ? `核对并授权设备：${item.label}（确认码 ${item.confirmation}）`
       : `修改「${item.label}」的同步范围与权限`;
 
-    // 同步范围与有效期选择（审计 §五.1）
     const scopeRow = document.createElement("div");
     scopeRow.className = "acm-row";
-    scopeRow.style.marginBottom = "8px";
-    const curScope = item.scopeMode || (isApproval ? "all_spaces" : "allowlist");
-    const curDefCaps = new Set(item.defaultCaps || ["view"]);
-    const curDefaultDl = curDefCaps.has("download");
-    const curFullCtrl = ["view", "write", "dispatch", "control", "decide", "download", "upload", "ops"].every((c) => curDefCaps.has(c));
     scopeRow.innerHTML = `
-      <label style="font-size:12.5px">同步范围：
+      <label>同步范围
         <select id="ed-scope-mode">
-          <option value="allowlist" ${curScope === "allowlist" ? "selected" : ""}>指定空间白名单（仅下方勾选空间可见）</option>
-          <option value="all_spaces" ${curScope === "all_spaces" ? "selected" : ""}>自动同步现有与今后新建空间（私密空间除外）</option>
+          <option value="allowlist">仅指定空间</option>
+          <option value="all_spaces">所有非私密空间，含今后新建的空间</option>
         </select>
       </label>
-      <label style="font-size:12.5px">本次有效期：
+      <label>有效期
         <select id="ed-ttl-hours">
-          <option value="24">24 小时（临时设备）</option>
-          <option value="168">7 天</option>
-          <option value="720" selected>30 天（一个月 · 主力手机）</option>
-          <option value="2160">90 天（三个月）</option>
+          ${isApproval ? "" : '<option value="">保留原到期时间</option>'}
+          <option value="1">1 小时</option><option value="8">8 小时</option>
+          <option value="24">24 小时</option><option value="168">7 天</option>
+          <option value="720">30 天</option><option value="2160">90 天</option>
         </select>
-      </label>
-      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;border:1px solid var(--accent,#07c160);background:rgba(7,193,96,.10)" title="一键授予与电脑一致的全权操控（查看/发言/派单/控场/拍板/WPS下载/上传/值守启停）；修改CLI命令与任意系统目录仍仅限电脑端">
-        <input type="checkbox" id="ed-full-control" ${curFullCtrl ? "checked" : ""}> <strong>⚡ 主力全权操控（与电脑功能同步）</strong>
-      </label>
-      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px" title="开启后手机端可直接用 WPS 等外部应用打开空间文档原件（下载后无法远程收回）">
-        <input type="checkbox" id="ed-default-download" ${curDefaultDl ? "checked" : ""}> 允许手机用 WPS/外部应用打开原件
-      </label>
-    `;
-    const fullChk = scopeRow.querySelector("#ed-full-control");
-    const dlChk = scopeRow.querySelector("#ed-default-download");
-    const scopeSel = scopeRow.querySelector("#ed-scope-mode");
-    fullChk.onchange = () => {
-      if (fullChk.checked) {
-        scopeSel.value = "all_spaces";
-        dlChk.checked = true;
-      }
-    };
-
-    // 可信项目组预授发言+派单（仅全同步模式可选）
+      </label>`;
+    const scope = scopeRow.querySelector("#ed-scope-mode");
+    scope.value = item.scopeMode || "allowlist";
+    scopeRow.querySelector("#ed-ttl-hours").value = isApproval ? "24" : "";
     const grpBox = document.createElement("div");
-    grpBox.style.marginBottom = "8px";
-    const groups = state.groups || [];
-    const oldG = item.groupGrants || {};
-    if (groups.length) {
-      grpBox.innerHTML = `<div class="acm-meta" style="margin:2px 0">可选：对以下可信项目组的新空间预授「查看+发言+派单」（拍板/控场/下载/上传仍须单空间确认）：</div>` +
-        `<div class="acm-row">${groups.map((g) => `<label style="font-size:12px"><input type="checkbox" class="ed-grp-chk" value="${esc(g)}" ${(oldG[g] || []).includes("dispatch") ? "checked" : ""}> ${esc(g)}</label>`).join("")}</div>`;
-    }
-
+    const defaults = permissionForm({ common: item.defaultCaps || ["view"] }, [{ id: "common", name: "默认权限" }]);
+    const quick = document.createElement("div");
+    quick.className = "acm-row";
+    const mark = full => defaults.querySelectorAll("input").forEach(c => { c.checked = full || c.value === "view"; });
+    quick.append(mkBtn("默认只读", "ghost", () => mark(false)), mkBtn("选择全部权限", "ghost", () => mark(true)));
+    const groupIds = [...new Set([...(state.groups || []), ...Object.keys(item.groupGrants || {})])];
+    const groups = permissionForm(item.groupGrants || {}, groupIds.map(g => ({ id: g, name: "项目组 · " + g })));
     const note = document.createElement("p");
     note.className = "acm-meta";
-    note.textContent = "说明：下方可为每个空间精细覆盖权限。修改 CLI 命令、文件编辑/任意命令授权、目录映射等高危操作永不对手机开放。";
     const form = permissionForm(item.grants || {});
+    const label = document.createElement("p");
+    label.className = "acm-meta";
+    label.textContent = "默认权限也适用于今后新建的非私密空间。项目组设置覆盖默认权限，单个空间设置优先。";
+    grpBox.append(label, quick, defaults, groups);
+    scope.onchange = () => {
+      grpBox.hidden = scope.value !== "all_spaces";
+      note.textContent = grpBox.hidden
+        ? "勾选要授权的空间，未勾选的空间不可见。派单可能产生模型费用，下载的文件无法远程收回。"
+        : "单个空间未勾选时继承上方权限。要彻底隐藏空间，请改为「仅指定空间」或将空间设为仅限本机。";
+    };
+    scope.onchange();
+    function collect(container) {
+      const grants = Object.create(null);
+      for (const line of container.querySelectorAll("[data-room]")) {
+        const picked = [...line.querySelectorAll("input:checked")].map(c => c.value);
+        if (picked.length) grants[line.dataset.room] = picked;
+      }
+      return grants;
+    }
     const acts = document.createElement("div");
     acts.className = "acm-actions";
     acts.append(
       mkBtn(isApproval ? "确认配对并生效" : "保存权限变更", "primary", () => run(async () => {
-        const grants = {};
-        for (const line of form.querySelectorAll("[data-room]")) {
-          const picked = [...line.querySelectorAll("input:checked")].map((c) => c.value);
-          if (picked.length) grants[line.dataset.room] = picked;
-        }
-        const scopeMode = box.querySelector("#ed-scope-mode").value;
-        const ttlHours = Number(box.querySelector("#ed-ttl-hours").value || 720);
-        const fullCtrl = Boolean(box.querySelector("#ed-full-control")?.checked);
-        const allowDefaultDl = fullCtrl || Boolean(box.querySelector("#ed-default-download")?.checked);
-        const ALL_CAPS = ["view", "write", "dispatch", "control", "decide", "download", "upload", "ops"];
-        const defaultCaps = fullCtrl ? ALL_CAPS : (allowDefaultDl ? ["view", "download"] : ["view"]);
-        const groupGrants = {};
-        box.querySelectorAll(".ed-grp-chk:checked").forEach((c) => {
-          groupGrants[c.value] = fullCtrl ? ALL_CAPS : (allowDefaultDl ? ["view", "write", "dispatch", "download"] : ["view", "write", "dispatch"]);
-        });
+        const grants = collect(form);
+        const scopeMode = scope.value;
+        const all = scopeMode === "all_spaces";
+        if (!all && !Object.keys(grants).length) return feedback("请至少选择一个空间。要停止访问，可暂停或撤销设备。");
+        const defaultCaps = all ? collect(defaults).common : ["view"];
+        if (!defaultCaps) return feedback("请为新空间选择默认权限，至少需要查看权限。");
+        const groupGrants = all ? collect(groups) : {};
+        const ttl = box.querySelector("#ed-ttl-hours").value;
+        const powerful = new Set([...Object.values(grants).flat(), ...Object.values(groupGrants).flat(), ...defaultCaps]);
+        const names = PERMS.filter(p => p.id !== "view" && powerful.has(p.id)).map(p => p.label);
+        const desc = all ? "所有现有及今后新建的非私密空间" : Object.keys(grants).length + " 个指定空间";
+        if ((all || names.length) && !confirm(`请核对设备「${item.label}」\n范围为${desc}。\n${names.length ? "包含以下额外权限：" + names.join("、") : "仅查看"}。\n确认保存？`)) return;
         state = await postAdmin(isApproval ? "approve" : "grants", {
-          grants, scopeMode, defaultCaps, groupGrants, ttlHours,
+          grants, scopeMode, defaultCaps, groupGrants, ...(ttl ? { ttlHours: Number(ttl) } : {}),
           [isApproval ? "pairId" : "deviceId"]: item.id,
         });
         if (isApproval) clearCode();
@@ -312,9 +309,9 @@
     }
     const autoErr = $m("mobile-autostart-err");
     if (autoErr) {
-      if (!state.enabled && state.autoStartError) {
+      if (state.serveWarning || (!state.enabled && state.autoStartError)) {
         autoErr.hidden = false;
-        autoErr.textContent = "⚠ 本次启动自动开启未成功：" + state.autoStartError;
+        autoErr.textContent = state.serveWarning || ("本次自启未完成，" + state.autoStartError);
       } else {
         autoErr.hidden = true;
         autoErr.textContent = "";
@@ -339,13 +336,19 @@
     }
 
     $m("mobile-config").hidden = state.enabled;
-    $m("mobile-manage").hidden = !state.enabled;
+    $m("mobile-listener").hidden = !state.enabled;
+    $m("mobile-manage").hidden = false;
+    $m("mobile-check-title").hidden = $m("mobile-pending").hidden = !state.enabled;
+    $m("mobile-policy-hint").textContent = (state.serveVerified ? "已核对本机 Serve 映射 · " : "") + (state.readOnly ? "全局只读生效中 · " : "") +
+      "空闲 " + state.idleHours + " 小时后过期 · 单次配对最长 90 天。暂停设备不会延长授权。";
+    if (!state.inviteActive) clearCode();
+    else $m("mobile-qr-ttl").textContent = "剩余 " + state.inviteExpiresIn + " 秒，勿转发链接";
     if (!state.enabled) {
       if (state.origin && !$m("mobile-origin").value) $m("mobile-origin").value = state.origin;
-      if (state.port) $m("mobile-port").value = state.port;
-      closeEditor();
+      if (state.port && !$m("mobile-port").dataset.changed && document.activeElement !== $m("mobile-port")) {
+        $m("mobile-port").value = state.port;
+      }
       clearCode();
-      return;
     }
     if (edit && !(edit.isApproval ? state.pending : state.devices).some((x) => x.id === edit.id)) {
       closeEditor();
@@ -370,13 +373,20 @@
     if (ka.lidWarning) { kw.hidden = false; kw.textContent = "⚠ " + ka.lidWarning; }
     else kw.hidden = true;
 
+    function reject(item) {
+      return mkBtn("拒绝", "ghost", () => run(async () => {
+        state = await postAdmin("reject", { pairId: item.id });
+        render();
+        feedback("已拒绝该设备的本次配对。");
+      }));
+    }
     const pend = $m("mobile-pending");
     const pendNodes = (state.pending || []).map((item) => {
       const card = document.createElement("div");
       card.className = "acm-request";
       const txt = document.createElement("span");
       txt.innerHTML = `<strong>${esc(item.label)}</strong> · 8 位确认码 <code style="font-size:15px">${esc(item.confirmation)}</code>`;
-      card.append(txt, mkBtn("核对并授权", "primary", () => showEditor(item, true)));
+      card.append(txt, mkBtn("核对并授权", "primary", () => showEditor(item, true)), reject(item));
       return card;
     });
     for (const item of (state.approving || [])) {
@@ -385,7 +395,7 @@
       card.style.borderColor = "var(--accent, #07c160)";
       const txt = document.createElement("span");
       txt.innerHTML = `✅ <strong>${esc(item.label)}</strong>（确认码 <code>${esc(item.confirmation)}</code>）已批准，正等待手机自动领取凭据（余 ${Number(item.expiresIn || 0)} 秒；若手机停在等待页，请在手机点「立即检查授权状态」）`;
-      card.append(txt);
+      card.append(txt, reject(item));
       pendNodes.push(card);
     }
     pend.replaceChildren(...(pendNodes.length ? pendNodes : [
@@ -397,17 +407,32 @@
       const card = document.createElement("div");
       card.className = "acm-request";
       const spCount = Object.keys(item.grants || {}).length;
-      const scopeTag = item.scopeMode === "all_spaces" ? "全空间自动同步（新对话默认只读）" : `指定 ${spCount} 个空间`;
-      const remSec = Number(item.expiresIn || 0);
-      const remLabel = remSec >= 86400 * 2
-        ? `${Math.floor(remSec / 86400)} 天 ${Math.floor((remSec % 86400) / 3600)} 小时`
-        : `${Math.max(1, Math.ceil(remSec / 3600))} 小时`;
-      const txt = document.createElement("span");
-      txt.innerHTML = `<strong>${esc(item.label)}</strong> · ${esc(scopeTag)} · 剩余约 ${remLabel}`;
+      const defaults = PERMS.filter(p => (item.defaultCaps || []).includes(p.id)).map(p => p.label);
+      const scopeTag = item.scopeMode === "all_spaces"
+        ? "全部开放空间 · 默认" + defaults.join("、") + " · " + Object.keys(item.groupGrants || {}).length + " 个项目组、" + spCount + " 个空间另设权限"
+        : `指定 ${spCount} 个空间`;
+      const txt = document.createElement("div");
+      txt.className = "acm-device-info";
+      const name = document.createElement("strong");
+      name.textContent = item.label;
+      const badge = document.createElement("span");
+      badge.textContent = item.suspended ? "已暂停" : item.originMismatch ? "入口不符" : item.inUse ? "连接中" : "未连接";
+      badge.className = "acm-status" + (item.suspended || item.originMismatch ? " acm-attention" : item.inUse ? " acm-connected" : "");
+      const sub = document.createElement("div");
+      sub.className = "acm-meta";
+      const date = ms => new Date(ms).toLocaleString("zh-CN", { hour12: false });
+      sub.textContent = scopeTag + "\n最近使用 " + date(item.lastActiveAt) + " · 授权至 " + date(item.expiresAt) +
+        (item.idleExpiresAt < item.expiresAt ? "\n若保持空闲，将于 " + date(item.idleExpiresAt) + " 失效" : "");
+      txt.append(name, badge, sub);
       const ops = document.createElement("span");
-      ops.style.display = "inline-flex";
-      ops.style.gap = "6px";
+      ops.className = "acm-device-actions";
       ops.append(
+        mkBtn(item.suspended ? "恢复访问" : "暂停访问", "ghost", () => run(async () => {
+          if (item.suspended && !confirm(`恢复「${item.label}」的已有授权？`)) return;
+          state = await postAdmin(item.suspended ? "resume" : "suspend", { deviceId: item.id });
+          render();
+          feedback(item.suspended ? "已恢复授权，请在手机上重新连接。" : "已暂停该设备，其他手机不受影响。");
+        })),
         mkBtn("修改权限", "ghost", () => showEditor(item, false)),
         mkBtn("撤销设备", "ghost", () => run(async () => {
           if (!confirm(`确认立即撤销「${item.label}」的远程权限并断开其连接？`)) return;
@@ -520,11 +545,18 @@
   };
 
   $m("mobile-close").onclick = () => dlg.close();
-  dlg.onclose = () => { clearInterval(timer); timer = null; };
+  dlg.onclose = () => { clearInterval(timer); timer = null; clearCode(); closeEditor(); };
+  $m("mobile-port").oninput = () => { $m("mobile-port").dataset.changed = "1"; };
+  $m("mobile-cancel-qr").onclick = () => run(async () => {
+    state = await postAdmin("cancel-invite");
+    clearCode();
+    render();
+    feedback("已作废本次配对链接及尚未批准的请求。");
+  });
 
   $m("mobile-detect-ts").onclick = () => run(async () => {
     $m("mobile-ts-hint").textContent = "正在检测本机 Tailscale Serve…";
-    const info = await api("/api/human/mobile/diagnostics");
+    const info = await postAdmin("diagnostics", { port: Number($m("mobile-port").value || 7380) });
     if (info.serveUrl) $m("mobile-origin").value = info.serveUrl;
     $m("mobile-ts-hint").textContent = info.serveReady
       ? `✅ 已就绪：${info.serveUrl}（可直接开启手机网关）`
@@ -533,7 +565,9 @@
 
   $m("mobile-ts-start").onclick = () => run(async () => {
     const port = Number($m("mobile-port").value || 7380);
+    if (!confirm(`仅为 127.0.0.1:${port} 启用 Tailscale Serve？请先核对 Tailscale 访问规则。`)) return;
     const res = await postAdmin("tailscale-serve", { port, enable: true });
+    if (res.serveUrl) $m("mobile-origin").value = res.serveUrl;
     feedback(res.ok ? `Tailscale Serve 已指向 127.0.0.1:${port}` : ("启用失败：" + (res.stderr || "请先登录 Tailscale")));
   });
 
@@ -552,9 +586,11 @@
 
   $m("mobile-invite").onclick = () => run(async () => {
     const inv = await postAdmin("invite", {});
+    if (!dlg.open) return;
     $m("mobile-qr").src = inv.qr;
     $m("mobile-link").value = inv.url;
     $m("mobile-code").hidden = false;
+    await load();
     feedback("已生成 5 分钟单次配对二维码（配对确认后原码自动失效）。");
   });
 

@@ -9,7 +9,7 @@ if test_marker:
     datas.append((test_marker, '.'))
 binaries = []
 hiddenimports = [
-    'agentchat_artifacts', 'agentchat_auth', 'agentchat_board_index', 'agentchat_bridge', 'agentchat_collaboration',
+    'agentchat_artifacts', 'agentchat_auth', 'agentchat_security', 'agentchat_board_index', 'agentchat_bridge', 'agentchat_collaboration',
     'agentchat_comparison', 'agentchat_compose', 'agentchat_config', 'agentchat_core', 'agentchat_db',
     'agentchat_delivery', 'agentchat_dispatch', 'agentchat_events', 'agentchat_files',
     'agentchat_gate_migration', 'agentchat_integrations', 'agentchat_lead_patrol', 'agentchat_log', 'agentchat_matrix',

@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 import secrets
-from agentchat_auth import protect
+from agentchat_auth import protect, fingerprint, seal_task, reveal_task
 import time
 
 LEAD_ROLE_KEYWORDS = ("主笔", "负责人", "总负责人", "协调人", "牵头")
@@ -2476,7 +2476,7 @@ class DispatchEngine:
                         "op_id, created_at, updated_at) "
                         "VALUES(?,?,?,?,?,'window_push','desktop_push','started','payload_issued',0,?,0,?,?,1,?,?,?,?)",
                         (new_att, job_id, rid, aid, cur_ver, now,
-                         str(prompt_body or ""), atok, aexp, op_id, now, now))
+                         str(prompt_body or ""), seal_task(c, atok), aexp, op_id, now, now))
                     c.commit()
                     full_prompt = compose_fn(str(prompt_body or ""), job_id, new_att, atok, use_term)
                     return 200, {
@@ -2506,7 +2506,7 @@ class DispatchEngine:
                     a_id, a_st, a_sub, a_inv, a_body, a_tok, a_tver, a_exp, a_op = arow
                     if (attempt_id and attempt_id != a_id) or (not attempt_id and a_op != op_id):
                         return 409, {"error": "stale_operation"}
-                    full_prompt = compose_fn(a_body or str(prompt_body or ""), job_id, a_id, a_tok or "", bool(a_tok))
+                    full_prompt = compose_fn(a_body or str(prompt_body or ""), job_id, a_id, reveal_task(c, a_tok), bool(a_tok))
                     return 200, {
                         "ok": True,
                         "idempotent": True,
@@ -2656,6 +2656,7 @@ class DispatchEngine:
                 exp_ver = int(expected_token_ver or 0)
                 # 1) 同一续期操作回包丢失后的幂等重放：返回当前已签发的新凭据，不二次作废
                 if renew_op_id == last_rop and exp_ver == cur_tver - 1:
+                    a_tok = reveal_task(c, a_tok)
                     full_prompt = compose_fn(a_body, job_id, attempt_id, a_tok, True)
                     return 200, {
                         "ok": True,
@@ -2678,7 +2679,7 @@ class DispatchEngine:
                     "UPDATE dispatch_attempts SET attempt_token=?, attempt_token_ver=?, "
                     "attempt_token_expires_at=?, last_renew_op_id=?, updated_at=? "
                     "WHERE attempt_id=?",
-                    (new_tok, new_ver, new_exp, renew_op_id, now, attempt_id))
+                    (seal_task(c, new_tok), new_ver, new_exp, renew_op_id, now, attempt_id))
                 c.commit()
                 full_prompt = compose_fn(a_body, job_id, attempt_id, new_tok, True)
                 return 200, {
@@ -2969,14 +2970,15 @@ class DispatchEngine:
         tok = str(token or "").strip()
         if not tok.startswith("atok_"):
             return 0, None  # 非 attempt_token，交由常规鉴权处理
-        if endpoint in ("wait_mention", "get_messages", "token_rotate"):
+        if (endpoint not in {"receipt", "post_message", "dispatch_complete", "progress"}
+                or not rid or not attempt_id or (endpoint != "receipt" and not job_id)):
             return 403, {"error": "attempt_token_forbidden"}
         with self.store.lock:
             row = self.store.conn.execute(
                 "SELECT attempt_id, job_id, room_id, agent_id, status, invalidated_at, "
                 "COALESCE(attempt_token_expires_at,0), outcome_type, payload_hash, "
                 "COALESCE(completed_at,0) "
-                "FROM dispatch_attempts WHERE attempt_token=?", (tok,)).fetchone()
+                "FROM dispatch_attempts WHERE attempt_token=?", (fingerprint(tok),)).fetchone()
             if not row:
                 return 401, {"error": "attempt_token_expired"}
             a_id, j_id, a_rid, a_aid, a_st, a_inv, a_exp, a_out, a_phash, a_comp_at = row

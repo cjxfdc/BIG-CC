@@ -143,6 +143,8 @@ class UpdateController:
             trust = stored(ledger_file) if ledger_file else {}
             persist = (lambda state: json_write(ledger_file, state)) if ledger_file else None
             selection = select_release(self.policy, self.installed, trust, persist=persist)
+            self.server.security.note("update", "verified" if selection.get("verified") else
+                                      "current" if selection.get("status") == "current" else "failed")
             with self.lock:
                 self.selection = selection
                 should_stage = (self.automatic or self.install_now_pending) and selection.get("verified") and self.installer
@@ -161,6 +163,7 @@ class UpdateController:
             if should_stage and not ready:
                 download(self.policy, selection["packageUrl"], self.installer.root / "download.zip",
                          selection["manifest"], on_progress=self._on_download_progress)
+                self.server.security.note("update", "downloaded")
                 with self.lock:
                     if self.automatic or self.install_now_pending:
                         self.installer.worker()
@@ -178,6 +181,7 @@ class UpdateController:
                         self.stage = "installing"
                         trigger_exit_after = True
         except (UpdateError, OSError, KeyError, TypeError, ValueError) as exc:
+            self.server.security.note("update", "failed")
             with self.lock:
                 self.prepared = None
                 self.install_now_pending = False

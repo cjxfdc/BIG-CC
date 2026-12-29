@@ -1029,11 +1029,11 @@ async function wizAddRole(autoLaunch) {
         dirRule +
         `你是群「${roomName}」的「${agentName}」，分工角色：${role}${chosenModel ? `（模型：${chosenModel}）` : ''}。\n` +
         `1) 阻塞等待被 @（单次等待 ${pollTimeout}s，客户端上限 ${maxTimeSec}s）：\n` +
-        `   curl -s --max-time ${maxTimeSec} -H "Authorization: Bearer ${r.token}" "${base}/api/wait_mention?room=${wizRoomId}&after=0&timeout=${pollTimeout}&protocolVer=2&consumerId=win"\n` +
+        `   以下接口统一使用请求头 Authorization: Bearer ${r.token}。切勿把凭据放入链接、日志或聊天正文。\n   GET ${base}/api/wait_mention?room=${wizRoomId}&after=0&timeout=${pollTimeout}&protocolVer=2&consumerId=win\n` +
         `2) 领取到 jobId 与 attemptId 后先确认开始。若有 pipelineInput，使用其中上一步的正文。\n` +
-        `   POST ${base}/api/dispatch/start {"token":"${r.token}","room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}\n` +
-        `3) 正式回帖（携带 jobId 与 attemptId；thought 放完整思考过程，text 保持精炼结论并附成果链接）：\n` +
-        `   POST ${base}/api/messages {"token":"${r.token}","room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","text":"结论与依据…","thought":"完整思考过程…"}`;
+        `   POST ${base}/api/dispatch/start {"room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","consumerId":"win"}\n` +
+        `3) 正式回帖（携带 jobId 与 attemptId；thought 放核查要点，text 保持精炼结论并附成果链接）：\n` +
+        `   POST ${base}/api/messages {"room":"${wizRoomId}","jobId":"<jobId>","attemptId":"<attemptId>","text":"结论与依据…","thought":"核查要点…"}`;
     wizRoles.push({ agentId: r.agentId, name: agentName, role, model: chosenModel, clientType: clientId, listenMode, pollTimeout, convTitle, setupPrompt });
     $('#wRoleName').value = '';
     $('#wMemberName').value = '';

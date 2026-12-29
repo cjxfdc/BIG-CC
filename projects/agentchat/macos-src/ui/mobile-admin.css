@@ -92,3 +92,19 @@ html[data-kind=warm] dialog#mobile-admin::backdrop {
 #mobile-admin .acm-autostart { display: flex; flex-direction: column; gap: 4px; }
 #mobile-admin .acm-autostart-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 #mobile-admin .acm-audit { font-size: 11.5px; color: var(--ink3); max-height: 160px; overflow: auto; margin: 6px 0 0; padding-left: 16px; line-height: 1.6; }
+
+#mobile-admin [hidden]{display:none!important}
+#mobile-admin .acm-device-info{min-width:0;flex:1 1 285px;overflow-wrap:anywhere}
+#mobile-admin .acm-device-info .acm-meta{white-space:pre-line;margin:4px 0 0;font-size:12px}
+#mobile-admin .acm-status{font-size:11px;margin-left:6px;border-radius:5px;color:var(--ink2);background:var(--hover);padding:2px 6px}
+#mobile-admin .acm-status.acm-attention{color:var(--danger-ink);background:var(--danger-soft)}
+#mobile-admin .acm-status.acm-connected{color:var(--ink);background:var(--accent-soft)}
+#mobile-admin .acm-device-actions{display:flex;flex-wrap:wrap;gap:6px}
+#mobile-admin .acm-row label,#mobile-admin select{max-width:100%;font-size:12.5px;overflow-wrap:anywhere}
+#mobile-admin .acm-room strong{overflow-wrap:anywhere}
+#mobile-admin #mobile-manage .acm-room{flex-wrap:wrap}
+#mobile-admin #mobile-admin-feedback{overflow-wrap:anywhere}
+@media(max-width:540px){
+  dialog#mobile-admin{padding:14px}
+  #mobile-admin .acm-room strong{flex-basis:100%}
+}

@@ -12,6 +12,7 @@
 import agentchat_log as _diagnostics
 import os
 import signal
+import uuid
 import subprocess
 import sys
 import threading
@@ -178,7 +179,7 @@ class BridgeRunner:
         p = rec["p"]
         rc = self._terminate_proc_tree(p)
         if rc is not None:
-            self._release_worker(key,p.pid)
+            self._release_worker(key, rec["consumer"])
         with self.lock:
             self.stopping.pop(key, None)
             self.last_exited[key] = {
@@ -186,14 +187,21 @@ class BridgeRunner:
                 "since": int(rec["started"]), "log": rec["log"],
                 "exitCode": rc, "exitedAt": int(time.time())}
 
-    def _release_worker(self,key,pid):
+    def current_consumer(self, room, agent, consumer):
+        # Launcher and worker PIDs may differ on Windows. Bind checks and
+        # cleanup to the same launch, including after an automatic restart.
+        with self.lock:
+            rec = self.procs.get((room, agent))
+            return bool(rec and rec["consumer"] == consumer and rec["p"].poll() is None)
+
+    def _release_worker(self, key, consumer):
         # The dead PID can no longer return a start acknowledgement. Never replay a started CLI.
         with self.store.lock, self.store.conn:
             c=self.store.conn
             now=int(time.time()*1000)
             rows=c.execute("""SELECT job_id,attempt_id,status FROM dispatch_attempts WHERE
                 room_id=? AND agent_id=? AND mode='headless_cli' AND consumer_id=?
-                AND status IN ('claimed','started') AND correction_required=0""",(*key,"bridge_%d"%pid)).fetchall()
+                AND status IN ('claimed','started') AND correction_required=0""",(*key,consumer)).fetchall()
             for jid,attempt,status in rows:
                 launched=status=='started'
                 c.execute("UPDATE dispatch_attempts SET status=?,updated_at=?,invalidation_reason='bridge_exit' WHERE attempt_id=?",
@@ -205,7 +213,7 @@ class BridgeRunner:
         for retry in range(2):
             proc=rec["p"]
             code=proc.wait()
-            self._release_worker(key,proc.pid)
+            self._release_worker(key, rec["consumer"])
             if retry or not code:
                 return
             time.sleep(0.6)
@@ -221,8 +229,10 @@ class BridgeRunner:
                 with open(rec["log"],"a",encoding="utf8") as lf:
                     lf.write("托管监听意外退出 %s，尝试恢复一次。已启动任务不重发。\n"%code)
                     lf.flush()
+                    env["AGENTCHAT_MANAGED_CONSUMER"] = "managed_bridge_" + uuid.uuid4().hex
                     rec["p"]=spawn_in_job(argv,job_obj=self.root_job,stdout=lf,stderr=subprocess.STDOUT,
                                           stdin=subprocess.DEVNULL,cwd=None,env=env)
+                    rec["consumer"] = env["AGENTCHAT_MANAGED_CONSUMER"]
                     rec["started"]=time.time()
         return
 
@@ -287,6 +297,7 @@ class BridgeRunner:
                                      allow_exec=allow_exec, model=model)
             env = build_child_env({
                 "AGENTCHAT_WORKER_TOKEN":token,
+                "AGENTCHAT_MANAGED_CONSUMER": "managed_bridge_" + uuid.uuid4().hex,
                 "PYTHONUTF8": "1",
                 "PYTHONIOENCODING": "utf-8",
             })
@@ -300,6 +311,7 @@ class BridgeRunner:
                     stdin=subprocess.DEVNULL, cwd=None, env=env)
             self.procs[key] = {
                 "p": p, "room": room_id, "agent": agent_id,
+                "consumer": env["AGENTCHAT_MANAGED_CONSUMER"],
                 "preset": preset or "custom",
                 "cmd": cmd, "started": time.time(), "log": log, "config":config}
             threading.Thread(target=self._watch,args=(key,self.procs[key],argv,env),daemon=True).start()

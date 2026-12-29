@@ -19,6 +19,7 @@ function buildCommandItems(query) {
     { sec: '快捷操作', icon: 'bolt', label: '本群 Token 与进程监控', sub: '查看用量与自动值守状态', kbd: '', run: () => openGuardModal() },
     { sec: '快捷操作', icon: 'link', label: '远程手机控制设置', sub: '扫码配对与权限管理', kbd: '', run: () => openMobileAdmin() },
     { sec: '快捷操作', icon: 'palette', label: '切换深色 / 浅色主题', sub: '立即切换明暗外观', kbd: '', run: () => { const cur = localStorage.getItem('ac_theme') || 'dark'; applyTheme(cur === 'light' ? 'dark' : 'light'); toast(cur === 'light' ? '已切换至 macOS 深空黑' : '已切换至 macOS 银白'); } },
+    { sec: '快捷操作', icon: 'shield', label: '打开安全中心', sub: '桌面会话、私网设备、Agent 权限与安全记录', kbd: '', run: () => openSettingsModal(5) },
     { sec: '快捷操作', icon: 'gear', label: '打开偏好设置', sub: '主题、字体、通知与更新', kbd: '', run: () => openSettingsModal() },
   ];
   for (const r of (state.rooms || [])) {

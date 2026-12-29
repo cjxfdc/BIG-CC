@@ -466,6 +466,9 @@
       meConn.textContent = isOnline ? `已连接${msTxt}` : "未连接 · 点击测通";
       meConn.className = "me-row-val " + (isOnline ? "ok" : "warn");
     }
+    if ($("#me-access-val")) {
+      $("#me-access-val").textContent = st.device?.readOnly ? "临时只读" : st.spaces.length + " 个空间";
+    }
     const meAuth = $("#me-auth-remain");
     if (meAuth) {
       meAuth.textContent = remTxt ? `剩余 ${remTxt}` : (st.device ? "有效" : "未连接");
@@ -520,7 +523,7 @@
     const t = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
     try {
       const headers = { ...(extraHeaders || {}) };
-      if (NATIVE?.getHeaders) Object.assign(headers, await NATIVE.getHeaders());
+      if (NATIVE?.getHeaders) Object.assign(headers, await NATIVE.getHeaders(path));
       const opts = { signal: ctrl.signal, cache: "no-store", redirect: "error", headers };
       if (rawBody !== null) {
         opts.method = "POST";
@@ -532,9 +535,13 @@
         headers["X-AgentChat-Mobile"] = "1";
         opts.body = JSON.stringify(body);
       }
+      const session = st.sessionEpoch;
       const res = await fetch(apiBase() + path, opts);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (session === st.sessionEpoch && data.code === "device_suspended") {
+          showSuspension();
+        }
         throw Object.assign(new Error(data.error || "电脑端暂不可用"), { status: res.status, code: data.code, data });
       }
       return data;
@@ -825,7 +832,7 @@
   }
 
   async function fetchAuthedBlobUrl(path, rid = "") {
-    const hdrs = NATIVE?.getHeaders ? await NATIVE.getHeaders() : {};
+    const hdrs = NATIVE?.getHeaders ? await NATIVE.getHeaders(path) : {};
     const res = await fetch(apiBase() + path, { headers: hdrs, redirect: "error", cache: "no-store" });
     if (!res.ok) throw new Error("获取文件失败（HTTP " + res.status + "）");
     const blob = await res.blob();
@@ -882,6 +889,8 @@
       }
       for (const c of st.artCache.values()) c.stale = true;
       refresh("resync");
+    } else if (evName === "suspended") {
+      showSuspension();
     } else if (evName === "revoked") {
       signedOut("此设备的远程权限已被电脑端撤销。", true);
     }
@@ -916,9 +925,11 @@
       st.sseAbort = ctrl;
       (async () => {
         try {
-          const hdrs = await NATIVE.getHeaders();
+          const hdrs = await NATIVE.getHeaders("/stream");
           if (st.sseLastId) hdrs["Last-Event-ID"] = String(st.sseLastId);
           const res = await fetch(url, { headers: hdrs, redirect: "error", signal: ctrl.signal, cache: "no-store" });
+          if (ctrl.signal.aborted || st.sseAbort !== ctrl) return;
+          if (res.status === 423) { showSuspension(); return; }
           if (res.status === 401) { signedOut("手机授权已失效，请重新配对。", true); return; }
           if (!res.ok || !res.body) throw new Error("SSE stream failed");
           const reader = res.body.getReader();
@@ -938,7 +949,7 @@
                 else if (line.startsWith("id:")) evId = line.slice(3).trim();
                 else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
               }
-              if (dataLines.length || evName === "revoked" || evName === "resync") {
+              if (dataLines.length || evName === "suspended" || evName === "revoked" || evName === "resync") {
                 handleSseEvent(evName, dataLines.join("\n"), evId);
               }
             }
@@ -961,6 +972,7 @@
       es.addEventListener("hello", (ev) => handleSseEvent("hello", ev.data, ev.lastEventId));
       es.addEventListener("update", (ev) => handleSseEvent("update", ev.data, ev.lastEventId));
       es.addEventListener("resync", (ev) => handleSseEvent("resync", ev.data, ev.lastEventId));
+      es.addEventListener("suspended", () => { if (st.sse === es) showSuspension(); });
       es.addEventListener("revoked", (ev) => handleSseEvent("revoked", ev.data, ev.lastEventId));
       es.onerror = () => {
         stopSSE();
@@ -970,6 +982,13 @@
         setTimeout(() => { if (st.device && !document.hidden) connectSSE(); }, wait);
       };
     } catch (_) {}
+  }
+
+  function showSuspension() {
+    pairCode = null;
+    signedOut("电脑端已暂停此设备。请在电脑端恢复访问后，点下方按钮重新连接，无需再次扫码。");
+    if ($("#pair-retry-row")) $("#pair-retry-row").hidden = false;
+    setOnline(false, "已暂停");
   }
 
   function signedOut(msg, wipeStorage = false) {
@@ -1068,7 +1087,7 @@
     try {
       const info = await api("/activity", {});
       if (info.expiresAt || info.expiresIn) {
-        st.expiresAt = info.expiresAt || (Date.now() + info.expiresIn * 1000);
+        st.expiresAt = Date.now() + info.expiresIn * 1000;
       }
       st.keepAlive = info.keepAlive || st.keepAlive;
       updateSyncMeta(true);
@@ -3271,6 +3290,9 @@
       st.spaceActivitySig.set(s.id, sig);
     }
     st.spaces = newSpaces;
+    if (sp.expiresAt && sp.serverTime) st.expiresAt = Date.now() + sp.expiresAt - sp.serverTime;
+    Object.assign(st.device, { scopeMode: sp.scopeMode || st.device.scopeMode,
+      readOnly: Boolean(sp.readOnly), idleHours: sp.idleHours, hardExpiresAt: sp.hardExpiresAt });
     applyRoomGrants(newSpaces, allowedSet, reason==="rights" || reason==="resume");
     if (["resume","online","manual"].includes(reason)) {
       for (const r of st.rooms.values()) if (!r.taskBusy) r.checkedTask = "";
@@ -3466,7 +3488,7 @@
     const dev = await api("/device", undefined, { timeoutMs });
     st.device = dev;
     st.pendingPair = false;
-    st.expiresAt = dev.expiresAt || (Date.now() + (dev.expiresIn || 3600) * 1000);
+    st.expiresAt = Date.now() + (dev.expiresIn || 3600) * 1000;
     st.keepAlive = dev.keepAlive || null;
     st.desktopFocus = dev.desktopFocus || null;
     document.body.dataset.signedIn = "true";
@@ -3504,6 +3526,7 @@
     try {
       await bootSignedIn(12000);
     } catch (err) {
+      if (err.code === "device_suspended") return;
       if (err.status === 401) {
         if (NATIVE?.hasPairSecret && !NATIVE.hasPairSecret()) {
           signedOut("当前尚未配对或授权已失效，请重新扫码配对。", true);
@@ -5626,6 +5649,22 @@
       $("#composer-more-btn").setAttribute("aria-expanded", String(next));
     };
   }
+  if ($("#me-access-row")) $("#me-access-row").onclick = () => {
+    const device = st.device;
+    if (!device) return;
+    const caps = { view: "查看", write: "发言", dispatch: "派单", control: "控场", decide: "拍板",
+      download: "下载预览", upload: "上传", ops: "成员运维" };
+    const scope = device.scopeMode === "all_spaces" ? "同步现有和今后新建的非私密空间" : "仅同步指定空间";
+    const deadline = device.hardExpiresAt ? "授权最晚于 " + new Date(device.hardExpiresAt).toLocaleString() + " 失效。" : "";
+    const idle = device.idleHours ? "空闲 " + Number(device.idleHours) + " 小时后失效。" : "";
+    const items = st.spaces.map(space => {
+      const rights = Object.keys(caps).filter(k => space.capabilities?.includes(k)).map(k => caps[k]);
+      return `<li class="card"><strong>${esc(space.name)}</strong><div class="meta">${esc(rights.join(" · ") || "暂无可用操作")}</div></li>`;
+    });
+    openSheet("本机访问权限", `<div class="card"><strong>${device.readOnly ? "全局临时只读" : scope}</strong>
+      <div class="meta">${esc(deadline + idle)}</div><div class="meta">调整权限或暂停设备，请在电脑端打开「远程手机控制」。</div></div>
+      <ul class="access-list">${items.join("")}</ul>`);
+  };
   if ($("#me-conn-row")) $("#me-conn-row").onclick = () => { probeHealth(); refresh(); connectSSE(); };
   if ($("#me-follow-row")) $("#me-follow-row").onclick = () => toggleFollowDesktop();
   if ($("#me-workboard-row")) $("#me-workboard-row").onclick = () => openWorkboardSheet();

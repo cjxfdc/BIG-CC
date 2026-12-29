@@ -11,7 +11,7 @@
   const ORIGIN_KEY = "ac_native_origin";
   const TOKEN_KEY = "ac_native_token";
   const PAIR_KEY = "ac_native_pair_secret";
-  const FALLBACK_APP_VERSION = "2.6.34.3";
+  const FALLBACK_APP_VERSION = "2.6.35.0";
   const cap = window.Capacitor;
   const CapUpdater = cap?.Plugins?.AgentChatUpdater;
   const vault = cap?.Plugins?.AgentChatVault;
@@ -32,13 +32,36 @@
 
   function normalizeOrigin(raw) {
     const u = new URL(String(raw || "").trim());
-    if (u.protocol !== "https:" || u.username || u.password) throw new Error("仅允许连接 HTTPS 私网入口");
+    const input = String(raw || "").trim();
+    if (u.protocol !== "https:" || u.username || u.password || u.search || u.pathname !== "/" ||
+        !/^https:\/\/[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?\/?(?:#pair=[A-Za-z0-9_-]{1,160})?$/i.test(input)) {
+      throw new Error("仅允许连接 HTTPS 私网入口，请使用电脑生成的原始链接");
+    }
     return u.origin;
   }
 
   function requireVault() {
     if (!vault || !IS_CAP_NATIVE) throw new Error("设备安全存储未就绪，已停止配对。请检查应用版本。");
     return vault;
+  }
+
+  let checkedOrigin = "", checkedAt = 0, checking = null;
+  async function verifyPrivate(origin) {
+    if (cap?.getPlatform?.() !== "android") return;
+    const age = Date.now() - checkedAt;
+    if (checkedOrigin === origin && age >= 0 && age < 8000) return;
+    if (checking?.origin === origin) return checking.promise;
+    const current = { origin, promise: requireVault().verifyPrivate({ origin }) };
+    checking = current;
+    try {
+      await current.promise;
+      if (checking === current) {
+        checkedOrigin = origin;
+        checkedAt = Date.now();
+      }
+    } finally {
+      if (checking === current) checking = null;
+    }
   }
 
   async function loadPairing() {
@@ -72,8 +95,9 @@
     const origin = normalizeOrigin(link);
     const pair = new URLSearchParams(u.hash.slice(1)).get("pair");
     switching = true;
-    cachedToken = cachedPairSecret = cachedOrigin = "";
     try {
+      await verifyPrivate(origin);
+      cachedToken = cachedPairSecret = cachedOrigin = "";
       if (iosPrefs) {
         await iosPrefs.remove({ key: TOKEN_KEY });
         await iosPrefs.remove({ key: PAIR_KEY });
@@ -302,7 +326,8 @@
     if (!base || !cachedToken) throw new Error("尚未连接电脑端，请先扫码配对后再在应用内检查更新");
     const curVer = await getCurrentAppVersion();
     if (previewBuild) throw new Error("测试版不接收正式版更新");
-    const headers = await window.AgentChatNative.getHeaders();
+    const headers = await window.AgentChatNative.getHeaders("/app-update/check");
+    if (!headers.Authorization || base !== cachedOrigin || switching) throw new Error("配对已变化，请重试");
     const q = `currentVersion=${encodeURIComponent(curVer)}${force ? "&force=1" : ""}`;
     const res = await fetch(`${base}/api/mobile/v1/app-update/check?${q}`, { cache: "no-store", redirect: "error", headers });
     const data = await res.json().catch(() => ({}));
@@ -319,7 +344,15 @@
       }
       throw new Error(rawErr || `检查更新失败（HTTP ${res.status}）`);
     }
-    return data;
+    if (data.verified !== true || !/^[0-9a-f]{64}$/.test(data.sha256 || "") ||
+        !Number.isSafeInteger(data.size) || data.size <= 0 || data.size > 80 * 1024 * 1024 ||
+        typeof data.hasUpdate !== "boolean" || data.currentVersion !== curVer ||
+        !/^[1-9][0-9]{0,2}(?:[.](?:0|[1-9][0-9]?)){3}$/.test(data.latestVersion || "") ||
+        data.assetName !== "AgentChat-" + data.latestVersion + "-android-release.apk" ||
+        data.versionCode !== data.latestVersion.split(".").reduce((n,s) => 100*n + Number(s), 0)) {
+      throw new Error("电脑未返回已验证的正式版清单，请先将电脑端更新至 2.6.35.0 或更高版本。");
+    }
+    return { ...data, pairedOrigin: base };
   }
 
   function fmtBytesMb(n) {
@@ -390,6 +423,8 @@
     const runCheck = async (force) => {
       if (downloading) return;
       statusEl.textContent = "正在通过电脑端查询 GitHub 最新版本…";
+      latestInfo = null;
+      metaEl.hidden = true;
       installBtn.hidden = true;
       recheckBtn.disabled = true;
       try {
@@ -402,13 +437,11 @@
         fileLine.textContent = `${info.assetName} · ${fmtBytesMb(info.size)} · SHA-256 ${String(info.sha256 || "").slice(0, 12)}…`;
         notesEl.textContent = info.releaseNotes || "暂无更新说明";
         statusEl.textContent = info.hasUpdate
-          ? "电脑端将自动拉取并校验 SHA-256 后经私网加密传输到手机安装（手机无需翻墙）。"
-          : "无需更新；如需重装当前版本也可点击下方按钮。";
-        installBtn.hidden = false;
-        installBtn.disabled = false;
-        installBtn.textContent = info.hasUpdate
-          ? `⬇️ 立即下载并安装 v${info.latestVersion}`
-          : `重新下载并安装 v${info.latestVersion}`;
+          ? "电脑已核对发布签名。安装前还将检查文件摘要、应用包名、版本和签名。"
+          : "未发现更高版本，无需安装。";
+        installBtn.hidden = !info.hasUpdate;
+        installBtn.disabled = !info.hasUpdate;
+        installBtn.textContent = "下载并安装 v" + info.latestVersion;
         const updBadge = document.querySelector("#me-update-badge");
         const navMeDot = document.querySelector("#nav-me-dot");
         const verVal = document.querySelector("#me-version-val");
@@ -423,7 +456,7 @@
     };
 
     installBtn.onclick = async () => {
-      if (!latestInfo || downloading) return;
+      if (!latestInfo?.hasUpdate || downloading) return;
       if (!CapUpdater?.downloadAndInstall) {
         statusEl.textContent = "当前设备无法使用 Android 原生更新器，已停止下载。";
         return;
@@ -446,12 +479,16 @@
             }
           });
         }
-        if (latestInfo.downloadPath && latestInfo.downloadPath !== "/app-update/apk") {
+        if (latestInfo.pairedOrigin !== cachedOrigin || !cachedToken || switching) throw new Error("配对已变化，请重新检查");
+        if (latestInfo.downloadPath !== "/app-update/apk") {
           throw new Error("电脑端返回的安装包路径无效。");
         }
         const res = await CapUpdater.downloadAndInstall({
           url: window.AgentChatNative.getApiBase() + "/app-update/apk",
           expectedSha256: latestInfo.sha256,
+          expectedSize: latestInfo.size,
+          expectedVersion: latestInfo.latestVersion,
+          expectedCode: latestInfo.versionCode,
         });
         progBar.style.width = "100%";
         if (res?.needsInstallPermission) {
@@ -690,12 +727,15 @@
     getApiBase() {
       return cachedOrigin + "/api/mobile/v1";
     },
-    async getHeaders() {
+    async getHeaders(path = "") {
       await readyPromise;
-      if (switching || !cachedOrigin) throw new Error("请重新扫码配对。");
+      const origin = cachedOrigin;
+      if (switching || !origin) throw new Error("请重新扫码配对。");
+      await verifyPrivate(origin);
+      if (switching || cachedOrigin !== origin) throw new Error("电脑入口已切换，请重新配对。");
       const h = { "X-AgentChat-Native": "1", "X-AgentChat-Mobile": "1" };
-      if (cachedToken) h.Authorization = "Bearer " + cachedToken;
-      if (cachedPairSecret) h["X-AgentChat-Pair"] = cachedPairSecret;
+      if (cachedToken && path !== "/pair" && path !== "/pair/finish") h.Authorization = "Bearer " + cachedToken;
+      if (cachedPairSecret && path === "/pair/finish") h["X-AgentChat-Pair"] = cachedPairSecret;
       return h;
     },
     async savePairSecret(secret) {

@@ -309,7 +309,7 @@ def launch_ui(port, data_dir, server=None):
     enable_hidpi_awareness()
     url = "http://127.0.0.1:%d/" % port
     if server:
-        url += "#launch="+server.launch_code
+        url += "#launch=" + server.renew_launch()
     try:
         import webview  # pywebview
     except Exception:
@@ -608,9 +608,7 @@ def launch_ui(port, data_dir, server=None):
             print("[UI] pywebview 启动失败，改用浏览器应用模式",
                   flush=True)
     if server:
-        import secrets
-        server.launch_code = secrets.token_urlsafe(32)
-        url = url.split('#', 1)[0] + "#launch=" + server.launch_code
+        url = url.split('#', 1)[0] + "#launch=" + server.renew_launch()
     browser = find_app_browser()
     if browser:
         profile = os.path.join(data_dir, "browser-profile")
@@ -767,6 +765,7 @@ def main():
     if args.server_only:
         from agentchat_auth import write_owner_file
         session_file=Path(data_dir)/'session.token'
+        server.session_file = session_file
         write_owner_file(session_file,server.session_token.encode("ascii"))
         atexit.register(session_file.unlink,missing_ok=True)
     server.updates = UpdateController(server, app_version(HERE), policy, installer)
@@ -780,8 +779,8 @@ def main():
     server.presets = preset_list()
     atexit.register(runner.shutdown)
     handler = server.make_handler()
-    from http.server import ThreadingHTTPServer
-    server.httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    from agentchat_security import LocalServer
+    server.httpd = LocalServer(("127.0.0.1", port), handler)
     threading.Thread(target=server.httpd.serve_forever,
                      daemon=True).start()
     print("[服务] http://127.0.0.1:%d （数据：%s）" % (port, db_path))

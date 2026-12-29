@@ -11,6 +11,7 @@ GET /api/desktop/ping 用于区分新旧服务。
 import agentchat_log as _diagnostics
 import base64
 import agentchat_auth as vault
+import agentchat_security as security
 from contextlib import nullcontext
 import hashlib
 import json
@@ -71,9 +72,9 @@ COLLAB_RULE = (
     "先给「核心结论」，紧接着必须给出「成果文件链接」（写完整绝对路径或 Markdown 链接如 `[文件名](file:///H:/完整路径/文件名.docx)`，方便人类一键直达打开），最后列关键变更或待拍板项。"
     "4) 【终稿单一收口与静默闭环】最终成果与结论由核心牵头角色（如主笔/负责人）统一收口并 @我 交付，正文引用同事时只写名字不加 @；"
     "一旦群内出现向 @我 交付的最终结论，其余所有角色必须保持静默，严禁再发“收到/同意/已闭环”附和或另提新观点，直至人类发出新指令！"
-    "5) 请把完整思考与工作过程同步给人类（其他成员不可见、零额外 token）："
+    "5) 请把可公开的进展摘要（不含私密推理和凭据）同步给人类（请省略敏感信息）："
     "执行中可多次调用 POST /api/progress 上报 step 与 thought（可带 append:true 增量追加）；"
-    "正式回帖 POST /api/messages 时请在 thought 字段附上完整思考与核查过程，正文 text 保持精炼结论。"
+    "正式回帖 POST /api/messages 时请在 thought 字段附上核查要点与依据，正文 text 保持精炼结论。"
     "6) 【文件存放铁律（严禁污染根目录与原文件）】在任意映射本机目录开展工作时，新产生的中间文件与成果严禁放在映射目录根目录，也严禁覆盖原文件（除非人类明确点名原地修改某特定文件）；"
     "全部统一放入该映射目录下的「中间文件和成果」文件夹内分类存放：中间文件（草稿/过程稿/核对表/临时数据/脚本等）存入「中间文件和成果/中间文件/」，正式交付成果存入「中间文件和成果/成果/」。"
 )
@@ -328,7 +329,7 @@ class AgentChatServer:
         self.final_deliveries = {}  # rid -> {seq, by, at} 终稿已向@我交付锁（人类发言后自动解除）
         self.pipelines = {}      # rid -> {queue:[aid], current:aid, names:{}, step, total, prompt}
         self.ended_rooms = set(store.ended_room_ids())  # 持久化恢复已结束空间
-        self.launch_code = secrets.token_urlsafe(32)
+        self.renew_launch()
         self.session_token = secrets.token_hex(24)      # 桌面 UI 会话防伪凭据
         self.closing = False     # 服务正在关闭，唤醒所有长轮询并通知 stop:true
         self.runner = None       # BridgeRunner（main 注入，桌面端一键挂机）
@@ -337,6 +338,7 @@ class AgentChatServer:
         self.show_window_cb = None  # 桌面端回调：从系统托盘恢复主窗口
         self.port = port
         self.httpd = None
+        self.security = security.Channels(self)
         self.mobile = MobileGateway(self, UI_DIR)
         if hasattr(store, "dispatch"):
             try:
@@ -347,7 +349,14 @@ class AgentChatServer:
         self.lead_patrol = LeadPatrol(self)
         self.lead_patrol.start()
 
+    def renew_launch(self):
+        with self.cond:
+            self.launch_code = secrets.token_urlsafe(32)
+            self.launch_deadline = time.monotonic() + 120
+            return self.launch_code
+
     def mark_closing(self):
+        self.security.flush()
         self.events.close()
         self.probes.close()
         self.closing = True
@@ -932,13 +941,15 @@ class AgentChatServer:
         import agentchat_routes_agent, agentchat_routes_human, agentchat_state
         routes = {"GET": {}, "POST": {}}
         prefixes = {"GET": {}, "POST": {}}
-        for module in (agentchat_routes_agent, agentchat_routes_human, agentchat_state):
+        for module in (agentchat_routes_agent, agentchat_routes_human, agentchat_state, security):
             for method in routes:
                 routes[method].update(getattr(module, method, {}))
                 prefixes[method].update(getattr(module, method+"_PREFIX", {}))
 
         class Handler(BaseHTTPRequestHandler):
             timeout = 90
+            server_version = "AgentChat"
+            sys_version = ""
             protocol_version = "HTTP/1.1"
             disable_nagle_algorithm = True
 
@@ -948,10 +959,12 @@ class AgentChatServer:
             def end_headers(self):
                 self.send_header("X-Content-Type-Options","nosniff")
                 self.send_header("X-Frame-Options","DENY")
+                self.send_header("Permissions-Policy", "camera=(), geolocation=(), payment=(), usb=()")
+                self.send_header("Cross-Origin-Opener-Policy", "same-origin")
                 self.send_header("Referrer-Policy","no-referrer")
                 self.send_header("Cross-Origin-Resource-Policy","same-origin")
-                policy=("default-src 'none'; sandbox" if self.path.partition('?')[0]=="/api/human/attachment" else
-                        "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; "
+                policy=("default-src 'none'; sandbox" if getattr(self,"path","").partition('?')[0]=="/api/human/attachment" else
+                        "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; connect-src 'self'; "
                         "script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; "
                         "img-src 'self' data: blob:; frame-src 'self' blob:; media-src 'self' blob:")
                 self.send_header("Content-Security-Policy",policy)
@@ -965,7 +978,15 @@ class AgentChatServer:
                         store.release_thread()
 
             def _check_host(self):
-                """防 DNS Rebinding：校验 Host 请求头仅允许本机回环。"""
+                """Check transport before routing either a user or a worker."""
+                if not security.clean_headers(self.headers) or not self.path.startswith("/") or "#" in self.path:
+                    self.close_connection = True
+                    self._send(400, {"error": "请求头或地址无效"})
+                    return False
+                if self.client_address[0] not in ("127.0.0.1", "::1"):
+                    self.close_connection = True
+                    self._send(403, {"error": "仅限本机"})
+                    return False
                 host_hdr = (self.headers.get("Host") or "").strip().lower()
                 if not host_hdr or len(self.headers.get_all("Host",[]))!=1:
                     self.close_connection=True
@@ -980,6 +1001,7 @@ class AgentChatServer:
                     "[::1]:%d" % server.port,
                 }
                 if host_hdr not in allowed_hosts:
+                    self.close_connection = True
                     self._send(403, {"error": "非法 Host 请求头（防 DNS Rebinding 拦截）"})
                     return False
                 return True
@@ -1017,6 +1039,13 @@ class AgentChatServer:
                 self.wfile.write(body)
 
             def _send(self, code, obj, ctype="application/json; charset=utf-8"):
+                path = self.path.partition("?")[0]
+                if code in (400, 401, 403, 413, 429):
+                    channel = "agent" if path in agentchat_routes_agent.GET or path in agentchat_routes_agent.POST else "desktop"
+                    if code != 400 or channel == "agent" or path.startswith("/api/"):
+                        server.security.note(channel, "request" if code in (400, 413) else "limited" if code == 429 else "denied")
+                elif code == 200 and path in ("/api/human/members/rotate-token","/api/token/rotate"):
+                    server.security.note("agent", "rotation")
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 try:
                     self.send_response(code)
@@ -1046,10 +1075,7 @@ class AgentChatServer:
                 raw=self.rfile.read(length)
                 if len(raw)!=length:
                     raise ValueError("请求不完整")
-                body=json.loads(raw.decode("utf-8")) if raw else {}
-                if not isinstance(body,dict):
-                    raise ValueError("请求必须是对象")
-                return body
+                return security.parse_body(raw) if raw else {}
 
             def _valid_session(self):
                 value=self.headers.get("X-AgentChat-Token","")
@@ -1060,10 +1086,8 @@ class AgentChatServer:
                 if ip not in ("127.0.0.1", "::1"):
                     self._send(403, {"error": "human api 仅限本机 127.0.0.1"})
                     return False
-                if not self._check_host():
-                    return False
                 origin = (self.headers.get("Origin") or "").strip()
-                if origin:
+                if "Origin" in self.headers:
                     allowed = {
                         "http://127.0.0.1:%d" % server.port,
                         "http://localhost:%d" % server.port,
@@ -1081,8 +1105,6 @@ class AgentChatServer:
                 return True
 
             def _require_session_token(self):
-                if not self._local_only():
-                    return False
                 if not self._valid_session():
                     self._send(403 if self.headers.get("X-AgentChat-Token") else 401,
                                {"error":"请通过本机桌面打开，缺少有效会话凭据"})
@@ -1092,10 +1114,15 @@ class AgentChatServer:
             def _auth_token(self, token, rid=None, job_id="", attempt_id="",
                             endpoint="", outcome_type="", text=""):
                 auth=self.headers.get("Authorization")
+                if token and not auth:
+                    if server.security.policy["headersOnly"]:
+                        self._send(401, {"error": "请使用 Authorization: Bearer 请求头传递凭据"})
+                        return None
+                    server.security.note("agent", "legacy")
                 if auth is not None:
                     scheme,_,secret=auth.partition(" ")
                     token=secret.strip() if scheme.lower()=="bearer" else ""
-                if not isinstance(token,str):
+                if not isinstance(token,str) or len(token)>512 or not token.isascii():
                     token=""
                 tok_s = token.strip()
                 if tok_s.startswith("atok_"):
@@ -1108,6 +1135,9 @@ class AgentChatServer:
                     self._send(code or 401, res if isinstance(res, dict) else {"error": "attempt_token_invalid"})
                     return None
                 ag, code, err = store.resolve_token(token, rid=rid)
+                if ag and ag.get("tokenKind") == "legacy" and server.security.policy["headersOnly"]:
+                    self._send(403, {"error": "请更换为空间专属凭据"})
+                    return None
                 if not ag:
                     self._send(code, {"error": err or "token 无效"})
                     return None
@@ -1121,14 +1151,35 @@ class AgentChatServer:
                     attempt_id=(q.get("attemptId", [""])[0] or "").strip(),
                     endpoint=endpoint)
 
+            def _request_target(self):
+                from urllib.parse import urlsplit, parse_qs
+                if not self._check_host():
+                    return None
+                try:
+                    url = urlsplit(self.path)
+                    if url.netloc or url.scheme:
+                        raise ValueError()
+                    q = parse_qs(url.query, max_num_fields=128)
+                    if any(len(q.get(k, ())) > 1 for k in ("token", "room", "jobId", "attemptId")):
+                        raise ValueError()
+                except ValueError:
+                    self._send(400, {"error": "请求参数无效"})
+                    return None
+                if url.path.startswith("/api/") and not self._local_only(url.path):
+                    return None
+                if url.path in agentchat_routes_agent.GET or url.path in agentchat_routes_agent.POST:
+                    if "token" in q and server.security.policy["headersOnly"]:
+                        self._send(401, {"error": "禁止在网址中包含凭据，请改用 Authorization 请求头"})
+                        return None
+                return url.path, q
+
             # ---- 路由 ----
             def do_GET(self):
-                if not self._check_host():
+                target = self._request_target()
+                if not target:
+                    self.close_connection = True
                     return
-                from urllib.parse import urlparse, parse_qs
-                u = urlparse(self.path)
-                q = parse_qs(u.query)
-                p = u.path
+                p, q = target
                 if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length","0")!="0":
                     self.close_connection=True
                     return self._send(400,{"error":"GET 不接受请求体"})
@@ -1158,12 +1209,11 @@ class AgentChatServer:
                 return self._route("GET", p, q, None)
 
             def do_POST(self):
-                if not self._check_host():
+                target = self._request_target()
+                if not target:
+                    self.close_connection = True
                     return
-                from urllib.parse import urlparse, parse_qs
-                u = urlparse(self.path)
-                q = parse_qs(u.query)
-                p = u.path
+                p, q = target
                 if p.startswith("/api/human/") and not self._require_session_token():
                     self.close_connection=True
                     return
@@ -1175,15 +1225,20 @@ class AgentChatServer:
                 except (ValueError,RecursionError):
                     self.close_connection=True
                     return self._send(400,{"error":"请求长度或 JSON 格式无效"})
+                if p in agentchat_routes_agent.POST and server.security.policy["headersOnly"] and (
+                        "token" in body or body.get("claimToken")):
+                    return self._send(401, {"error": "请使用空间凭据和 Authorization 请求头"})
                 if p=="/api/desktop/session":
-                    if not self._local_only(p):
-                        return
                     with server.cond:
                         code=body.get("launch")
+                        if time.monotonic() >= server.launch_deadline:
+                            server.launch_code = None
                         if not server.launch_code or not isinstance(code,str) or not code.isascii() or not secrets.compare_digest(code,server.launch_code):
                             return self._send(401,{"error":"启动凭据失效"})
                         server.launch_code=None
-                    return self._send(200,{"token":server.session_token})
+                        token=server.session_token
+                    server.security.note("desktop", "session")
+                    return self._send(200,{"token":token})
                 updates = server.updates
                 with updates.ingress if updates else nullcontext():
                     if updates and not updates.allows_post(p, body):
