@@ -72,6 +72,7 @@
     text-rendering:geometricPrecision;font-synthesis-weight:none;
   }
   body.font-sys{-webkit-font-smoothing:auto;text-rendering:auto;font-synthesis-weight:auto}
+  body[data-ui-complexity="simple"] .ui-advanced-only{display:none!important}
   ::selection{background:rgba(var(--accent-rgb),.30)}
   ::-webkit-scrollbar{width:7px;height:7px}
   ::-webkit-scrollbar-thumb{background:rgba(130,140,154,.24);border:2px solid transparent;background-clip:padding-box;border-radius:99px}

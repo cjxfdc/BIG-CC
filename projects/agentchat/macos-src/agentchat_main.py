@@ -764,12 +764,6 @@ def main():
     write_port_info(data_dir, port)
 
     server = AgentChatServer(store, "127.0.0.1", port)
-    if args.server_only:
-        from agentchat_auth import write_owner_file
-        session_file=Path(data_dir)/'session.token'
-        server.session_file = session_file
-        write_owner_file(session_file,server.session_token.encode("ascii"))
-        atexit.register(session_file.unlink,missing_ok=True)
     server.updates = UpdateController(server, app_version(HERE), policy, installer)
     exit_requested = threading.Event()
     if args.server_only and policy.environment == "test":
@@ -780,6 +774,19 @@ def main():
     server.runner = runner
     server.presets = preset_list()
     atexit.register(runner.shutdown)
+    # 在对外开放 HTTP /health 与写入 session.token 前先完成手机网关开机自启，避免启动瞬间竞态
+    try:
+        if server.mobile.auto_start_on_boot(allow_tailscale_probe=(not args.server_only)):
+            print("[手机网关] 已默认开启：127.0.0.1:%d (%s)" % (
+                server.mobile.listener.server_port, server.mobile.origin), flush=True)
+    except Exception:
+        _diagnostics.failure()
+    if args.server_only:
+        from agentchat_auth import write_owner_file
+        session_file=Path(data_dir)/'session.token'
+        server.session_file = session_file
+        write_owner_file(session_file,server.session_token.encode("ascii"))
+        atexit.register(session_file.unlink,missing_ok=True)
     handler = server.make_handler()
     from agentchat_security import LocalServer
     server.httpd = LocalServer(("127.0.0.1", port), handler)
@@ -788,12 +795,6 @@ def main():
     print("[服务] http://127.0.0.1:%d （数据：%s）" % (port, db_path))
     # Only after HTTP is listening can a managed worker claim queued work.
     server.wake_pending_rooms()
-    try:
-        if server.mobile.auto_start_on_boot(allow_tailscale_probe=(not args.server_only)):
-            print("[手机网关] 已默认开启：127.0.0.1:%d (%s)" % (
-                server.mobile.listener.server_port, server.mobile.origin), flush=True)
-    except Exception:
-        _diagnostics.failure()
 
     try:
         if args.server_only:

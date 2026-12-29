@@ -156,7 +156,7 @@ function syncPrefsFromServer(p) {
   }
   if (p.fontSize) applyFontSize(p.fontSize, true);
   if (p.uiZoom) applyUiZoom(p.uiZoom, true);
-  for (const k of ['flashOnMention', 'soundOnMention', 'showDoneBar', 'crispFont', 'bubbleWidth', 'sendKey', 'closeToTray']) {
+  for (const k of ['flashOnMention', 'soundOnMention', 'showDoneBar', 'crispFont', 'bubbleWidth', 'sendKey', 'closeToTray', 'uiComplexity']) {
     if (p[k] !== undefined) uiPrefs[k] = p[k];
   }
   document.body.classList.toggle('font-sys', uiPrefs.crispFont === false);

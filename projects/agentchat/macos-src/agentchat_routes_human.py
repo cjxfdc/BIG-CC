@@ -681,7 +681,7 @@ def get_resilience(self, server, store, p, q, body):
     if p.endswith("/compat"):
         caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
         return self._send(200, res.evaluate_client_capabilities(
-            q.get("hostVersion", ["3.0.0.0"])[0],
+            q.get("hostVersion", ["3.0.0.1"])[0],
             q.get("clientKind", ["mobile"])[0],
             q.get("clientVersion", [""])[0],
             declared_caps=caps,
@@ -888,7 +888,13 @@ def post_artifacts_register(self, server, store, p, q, body):
             )
         elif p.endswith("/checklist"):
             if body.get("itemId"):
-                result = store.artifacts.bind_delivery_item(rid, str(body.get("itemId") or ""), str(body.get("versionId") or ""))
+                result = store.artifacts.update_delivery_item(
+                    rid,
+                    str(body.get("itemId") or ""),
+                    version_id=body.get("versionId") if "versionId" in body else None,
+                    required=body.get("required") if "required" in body else None,
+                    title=body.get("title") if "title" in body else None,
+                )
             else:
                 result = store.artifacts.create_delivery_item(
                     rid, str(body.get("title") or ""),

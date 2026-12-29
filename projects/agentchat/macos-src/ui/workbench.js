@@ -544,6 +544,20 @@ async function openArtifacts(rid = currentRoom) {
           </section>
         </div>
       </details>
+      <details id="wb-memory-tools" style="margin:8px 0"><summary>项目记忆与上下文审阅 · 确认 / 禁用 / 装配预览</summary>
+        <div class="wb-form" style="margin-top:8px;display:grid;gap:8px">
+          <div id="wb-mem-list" class="wb-meta">展开后可管理本空间项目记忆条目。</div>
+          <form class="wb-form" id="wb-mem-add-form">
+            <label>主题<input id="wb-mem-subject" placeholder="例如：税率口径" maxlength="120"></label>
+            <label>记忆内容<textarea id="wb-mem-content" placeholder="填写已确认的项目事实或口径约束" required></textarea></label>
+            <div class="wb-actions">
+              <button type="submit">保存为候选记忆</button>
+              <button type="button" id="wb-mem-preview-btn">预览当前装配上下文</button>
+            </div>
+          </form>
+          <div id="wb-mem-preview" class="wb-meta"></div>
+        </div>
+      </details>
       <details id="manualRegister" ${fromDetail||source||!artifacts.length?'open':''}><summary>登记文件 · 登记前核对相对路径与摘要</summary>
       ${dirs.length ? `<form class="wb-form" id="wb-register">
         <label>映射目录<select id="wb-dir">${dirs.map((d) => `<option value="${esc(d.id)}">${esc(d.label || d.path)}</option>`).join('')}</select></label>
@@ -706,6 +720,14 @@ async function openArtifacts(rid = currentRoom) {
       finally { submit.disabled = false; }
     };
     // R10: 绑定交付清单、正式导出、安全副本写入与跨文件对照交互路径
+    let latestChecklistItems = [];
+    const artifactVersionOpts = artifacts.flatMap(a =>
+      a.versions.map(v => ({ id: v.id, label: `${a.path} · ${v.id.slice(0, 12)}` }))
+    );
+    const renderVersionOptions = (selectedVid = '') =>
+      `<option value="">未绑定版本</option>` + artifactVersionOpts.map(o =>
+        `<option value="${esc(o.id)}"${o.id === selectedVid ? ' selected' : ''}>${esc(o.label)}</option>`
+      ).join('');
     const loadChecklist = async () => {
       const box = $('#wb-checklist-items');
       if (!box) return;
@@ -713,27 +735,63 @@ async function openArtifacts(rid = currentRoom) {
         const res = await wbGet('artifacts/checklist', { room: rid });
         if (!wb.open || wbState.revision !== generation) return;
         const clItems = res.items || [];
+        latestChecklistItems = clItems;
         if (!clItems.length) { box.textContent = '暂无交付清单项。'; return; }
         box.innerHTML = clItems.map(it =>
-          `<div>${it.required ? '【必交】' : '【可选】'}<strong>${esc(it.title)}</strong> · ${it.versionId ? esc(it.versionId) + (it.accepted ? ' · 已批准' : ' · 待批准') : '未绑定版本'}</div>`
+          `<div class="wb-cl-row" data-cl-id="${esc(it.id)}" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0">` +
+            `<span>${it.required ? '【必交】' : '【可选】'}<strong>${esc(it.title)}</strong> · ${it.versionId ? esc(it.versionId.slice(0, 16)) + (it.accepted ? ' · 已批准' : ' · 待批准') : '未绑定版本'}</span>` +
+            `<select class="wb-cl-row-ver" aria-label="为 ${esc(it.title)} 绑定版本">${renderVersionOptions(it.versionId || '')}</select>` +
+            `<button type="button" data-cl-bind="${esc(it.id)}">绑定版本</button>` +
+            `<button type="button" data-cl-req="${esc(it.id)}">${it.required ? '改为可选' : '设为必交'}</button>` +
+          `</div>`
         ).join('');
       } catch (err) {
         if (wb.open && wbState.revision === generation) box.textContent = '加载清单失败：' + err.message;
       }
     };
     loadChecklist();
+    if ($('#wb-checklist-items')) {
+      $('#wb-checklist-items').onclick = async (e) => {
+        const bindBtn = e.target.closest('button[data-cl-bind]');
+        const reqBtn = e.target.closest('button[data-cl-req]');
+        if (!bindBtn && !reqBtn) return;
+        const itemId = (bindBtn || reqBtn).dataset.clBind || (bindBtn || reqBtn).dataset.clReq;
+        const cur = latestChecklistItems.find(x => x.id === itemId);
+        if (!cur) return;
+        const row = (bindBtn || reqBtn).closest('.wb-cl-row');
+        const selVer = row?.querySelector('.wb-cl-row-ver')?.value ?? (cur.versionId || '');
+        try {
+          await wbPost('artifacts/checklist', {
+            roomId: rid,
+            itemId: cur.id,
+            title: cur.title,
+            required: reqBtn ? !cur.required : Boolean(cur.required),
+            versionId: bindBtn ? selVer : (cur.versionId || ''),
+          });
+          toast(bindBtn ? '已绑定清单项版本' : '已更新必交属性');
+          await loadChecklist();
+        } catch (err) { toast(err.message); }
+      };
+    }
     if ($('#wb-checklist-form')) {
       $('#wb-checklist-form').onsubmit = async (e) => {
         e.preventDefault();
         try {
+          const title = $('#wb-cl-title').value.trim();
+          const required = Boolean($('#wb-cl-req')?.checked);
+          const versionId = $('#wb-cl-ver')?.value || '';
+          const existingUnbound = versionId
+            ? latestChecklistItems.find(x => x.title === title && !x.versionId)
+            : null;
           await wbPost('artifacts/checklist', {
             roomId: rid,
-            title: $('#wb-cl-title').value.trim(),
-            required: Boolean($('#wb-cl-req')?.checked),
-            versionId: $('#wb-cl-ver')?.value || '',
+            ...(existingUnbound ? { itemId: existingUnbound.id } : {}),
+            title,
+            required,
+            versionId,
           });
           $('#wb-cl-title').value = '';
-          toast('已更新交付清单');
+          toast(existingUnbound ? '已为已有清单项绑定版本' : '已更新交付清单');
           await loadChecklist();
         } catch (err) { toast(err.message); }
       };
@@ -778,22 +836,89 @@ async function openArtifacts(rid = currentRoom) {
       $('#wb-cross-compare-form').onsubmit = async (e) => {
         e.preventDefault();
         try {
+          const fieldVal = $('#wb-cc-field').value.trim();
           const res = await wbPost('artifacts/cross-compare', {
             roomId: rid,
             firstVersionId: $('#wb-cc-v1').value,
             secondVersionId: $('#wb-cc-v2').value,
             mappings: [{
-              field: $('#wb-cc-field').value.trim(),
+              label: fieldVal,
+              field: fieldVal,
               leftKey: $('#wb-cc-k1').value.trim(),
               rightKey: $('#wb-cc-k2').value.trim(),
             }],
           });
-          const rows = (res.results || []).map(c => `${c.field || ''}：${c.status || ''}（${c.reason || ''}）`).join('；');
+          const rows = (res.results || []).map(c => `${c.label || c.field || ''}：${c.status || ''}（${c.reason || ''}）`).join('；');
           $('#wb-cc-result').textContent = rows || '对照完成';
           toast('跨文件对照完成');
         } catch (err) {
           $('#wb-cc-result').textContent = '对照失败：' + err.message;
           toast(err.message);
+        }
+      };
+    }
+    // AC-80-03/04/06: 项目记忆候选审阅、禁用/删除与上下文装配预览入口
+    const loadMemories = async () => {
+      const box = $('#wb-mem-list');
+      if (!box) return;
+      try {
+        const res = await wbGet('memory', { room: rid, all: '1' });
+        if (!wb.open || wbState.revision !== generation) return;
+        const list = res.entries || res.memories || [];
+        if (!list.length) { box.textContent = '暂无项目记忆条目。'; return; }
+        box.innerHTML = list.map((m) =>
+          `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0">` +
+            `<span>[${esc(m.scope)} · ${esc(m.status)} · r${m.revision || 1}] <strong>${esc(m.subject || '未命名')}</strong>：${esc(String(m.content || '').slice(0, 120))}</span>` +
+            (m.status === 'candidate' ? `<button type="button" data-mem-act="confirm" data-mem-id="${esc(m.id)}">确认生效</button>` : '') +
+            (m.status === 'active' ? `<button type="button" data-mem-act="disable" data-mem-id="${esc(m.id)}">停用</button>` : '') +
+            `<button type="button" data-mem-act="delete" data-mem-id="${esc(m.id)}">删除</button>` +
+          `</div>`
+        ).join('');
+      } catch (err) {
+        if (wb.open && wbState.revision === generation) box.textContent = '加载记忆失败：' + err.message;
+      }
+    };
+    if ($('#wb-memory-tools')) {
+      $('#wb-memory-tools').ontoggle = () => { if ($('#wb-memory-tools').open) loadMemories(); };
+    }
+    if ($('#wb-mem-list')) {
+      $('#wb-mem-list').onclick = async (e) => {
+        const btn = e.target.closest('button[data-mem-act]');
+        if (!btn) return;
+        try {
+          await wbPost('memory/update', { roomId: rid, id: btn.dataset.memId, action: btn.dataset.memAct });
+          toast('记忆状态已更新');
+          await loadMemories();
+        } catch (err) { toast(err.message); }
+      };
+    }
+    if ($('#wb-mem-add-form')) {
+      $('#wb-mem-add-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await wbPost('memory', {
+            roomId: rid, scope: 'project',
+            subject: $('#wb-mem-subject').value.trim(),
+            content: $('#wb-mem-content').value.trim(),
+            confirm: false,
+          });
+          $('#wb-mem-subject').value = '';
+          $('#wb-mem-content').value = '';
+          toast('已记录候选记忆，请确认后生效');
+          await loadMemories();
+        } catch (err) { toast(err.message); }
+      };
+    }
+    if ($('#wb-mem-preview-btn')) {
+      $('#wb-mem-preview-btn').onclick = async () => {
+        try {
+          const pv = await wbPost('memory/assemble-preview', { roomId: rid });
+          const inc = (pv.included || []).filter((x) => x.kind === 'memory').length;
+          $('#wb-mem-preview').textContent = pv.blocked
+            ? `装配受阻：${pv.blockReason || '存在口径冲突或超预算'}`
+            : `只读装配预览：纳入有效记忆 ${inc} 条，省略 ${(pv.omitted || []).length} 条，字符 ${pv.usedChars}/${pv.maxChars}（摘要 ${pv.assemblyStamp || ''}）`;
+        } catch (err) {
+          $('#wb-mem-preview').textContent = '预览失败：' + err.message;
         }
       };
     }
@@ -804,12 +929,26 @@ async function openArtifacts(rid = currentRoom) {
 
 function wbArtifact(art) {
   const current = art.currentVersionId || art.versions[0].id;
-  const isReviewed = (v) => v.decisions.some((d) => !d.superseded && !d.requiresConfirmation);
-  const hasReview = art.versions.some(isReviewed);
+  const activeDec = (v) => v.decisions.find((d) => !d.superseded && !d.requiresConfirmation) || null;
+  const verStateBadge = (v, hasAnyApproved) => {
+    const d = activeDec(v);
+    if (!d) return v.id === current && hasAnyApproved ? '当前版本待复审' : '待拍板';
+    const k = d.decisionKind || d.working?.decisionKind || 'pending_review';
+    return {
+      approve: '已批准验收（可正式交付）',
+      return: '已退回修改（禁止交付）',
+      comment: '仅留意见（待核）',
+      pending_review: '待核（旧记录需重新确认）',
+    }[k] || '待核';
+  };
+  const lastApprovedVer = art.versions.find((v) => {
+    const d = activeDec(v);
+    return d && (d.decisionKind || d.working?.decisionKind) === 'approve';
+  }) || null;
   const heading = art.displayTitle || art.path;
-  return `<details class="wb-artifact" ${art.dirId !== '@delivery' ? 'open' : ''}><summary>${esc(heading)} · ${art.versions.length} 个版本</summary>
+  return `<details class="wb-artifact" ${art.dirId !== '@delivery' ? 'open' : ''}><summary>${esc(heading)} · ${art.versions.length} 个版本${lastApprovedVer ? ' · 上次验收版 ' + esc(lastApprovedVer.id.slice(0, 10)) : ''}</summary>
     ${art.versions.map((v) => `<article>
-      <div><strong>${v.id === current ? '最近登记版本' : '历史版本'}</strong> · ${isReviewed(v) ? '已拍板' : v.id === current && hasReview ? '当前版本待复审' : '待拍板'}</div>
+      <div><strong>${v.id === current ? '最近登记版本' : (lastApprovedVer && v.id === lastApprovedVer.id ? '上次验收版' : '历史版本')}</strong> · ${esc(verStateBadge(v, Boolean(lastApprovedVer)))}</div>
       <p class="wb-meta">${esc(wbWhen(v.id === current ? art.registeredAt : v.at))} · SHA-256 ${esc(v.sha256.slice(0, 12))}…</p>
       <p class="wb-meta">${esc(v.id)} · ${esc(v.working.label)}</p>
       <div class="wb-actions">${wbBtn('定位批注与重做','annotate',v.id)}${v.id === current && art.dirId !== '@delivery' ? wbBtn('打开工作原件', 'open-file', v.id, 'working') : ''}

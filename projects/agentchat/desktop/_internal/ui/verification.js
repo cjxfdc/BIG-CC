@@ -65,6 +65,8 @@ function renderVerification(job) {
       ${(v.supplements||[]).map(s=>`<p class="wb-text">${esc(s.text)}</p>`).join('')}
       ${v.supplementPending?'<p>等待补证及逐项复审</p>':''}
       <div class="wb-actions">${v.state!=='sealed'?wbBtn('退回补证或重做','quote-supplement',v.versionId):''}
+      ${v.state==='disputed' && (!dr || dr.state!=='active') ? wbBtn('发起一轮分歧讨论','quote-dispute-start',job.batchId) : ''}
+      ${dr && dr.state==='active' ? wbBtn('提前结束讨论交人裁决','quote-dispute-stop',job.batchId) : ''}
       ${(job.decisions||[]).filter(d=>!d.answer).map(d=>wbBtn('手填决定 · '+d.question,'quote-manual',d.id)).join('')}</div></section>`;
   }
   return `<section class="quote-box"><h3>局部重做 · ${esc(v.item)}</h3>
@@ -266,6 +268,14 @@ async function quoteAction(action,key,extra) {
     const choice=prompt('填写本次口径、金额和依据，将作为人工决定回写群聊');
     if (!choice?.trim()) return;
     await collaborationPost('decide',job.roomId,{jobId:job.jobId,decisionId:key,choice,manual:true});
+  }
+  if (action==='quote-dispute-start') {
+    await wbPost('adjudication/dispute-start', { roomId: job.roomId, batchId: key || job.batchId, maxRounds: 1 });
+    toast('已发起限轮分歧讨论（默认 1 轮，仅发送争议字段）');
+  }
+  if (action==='quote-dispute-stop') {
+    await wbPost('adjudication/dispute-stop', { roomId: job.roomId, batchId: key || job.batchId, reason: '人工提前结束分歧讨论，转由负责人裁决' });
+    toast('已结束分歧讨论，请直接裁决');
   }
   if (action==='quote-resume') await collaborationPost('resume-redo',job.roomId,{batchId:job.batchId});
   if (action==='quote-approve') {

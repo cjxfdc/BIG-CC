@@ -251,6 +251,7 @@ def safe_write_copy(target_path, content, *, base_sha256="", allow_replace=False
             raise OSError("写回后摘要校验不一致")
         return {
             "ok": True,
+            "mode": "candidate_copy" if save_as_copy else "direct",
             "writtenPath": str(dest),
             "writtenSha256": written_sha,
             "originalPath": str(target),

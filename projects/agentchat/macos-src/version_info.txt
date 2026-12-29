@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(3, 0, 0, 0),
-    prodvers=(3, 0, 0, 0),
+    filevers=(3, 0, 0, 1),
+    prodvers=(3, 0, 0, 1),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'AgentChat'),
             StringStruct('FileDescription', 'AgentChat Desktop — 多 Agent 协作桌面版'),
-            StringStruct('FileVersion', '3.0.0.0'),
+            StringStruct('FileVersion', '3.0.0.1'),
             StringStruct('InternalName', 'AgentChat'),
             StringStruct('LegalCopyright', 'Copyright (c) 2026 AgentChat. All Rights Reserved.'),
             StringStruct('OriginalFilename', 'AgentChat.exe'),
             StringStruct('ProductName', 'AgentChat Desktop'),
-            StringStruct('ProductVersion', '3.0.0.0'),
+            StringStruct('ProductVersion', '3.0.0.1'),
             StringStruct('Comments', 'AgentChat Desktop')
           ]
         )

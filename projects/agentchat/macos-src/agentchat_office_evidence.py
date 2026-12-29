@@ -1186,7 +1186,7 @@ def cross_file_compare(left_path, right_path, mappings, *, left_version_id="", r
             continue
         lkey = str(mp.get("leftKey") or "").strip()
         rkey = str(mp.get("rightKey") or "").strip()
-        label = str(mp.get("label") or mp.get("targetField") or "").strip()
+        label = str(mp.get("label") or mp.get("targetField") or mp.get("field") or "").strip()
         lrec = left_doc["records"].get(lkey)
         rrec = right_doc["records"].get(rkey)
 

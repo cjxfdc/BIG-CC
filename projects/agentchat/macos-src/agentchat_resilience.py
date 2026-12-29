@@ -145,6 +145,38 @@ def prepare_upgrade_isolated_dir(data_dir):
                 backup_dir = root / f"pre-upgrade-backup-{_now_ms()}"
             manifest = backup_db_consistent(legacy_db, backup_dir)
             restore_db_to_empty_dir(backup_dir, v3_dir)
+            # R01 迁移隔离防护：旧库升级至 v3 时，把缺少显式 v3 来源的历史 work_checks 批准记录显式降级为待核
+            try:
+                v3_con = sqlite3.connect(str(v3_db))
+                try:
+                    has_wc = v3_con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_checks'"
+                    ).fetchone()
+                    if has_wc:
+                        rows = v3_con.execute("SELECT decision_id, check_json FROM work_checks").fetchall()
+                        changed = False
+                        for did, raw_chk in rows:
+                            try:
+                                obj = json.loads(raw_chk) if raw_chk else {}
+                            except Exception:
+                                obj = {}
+                            if isinstance(obj, dict) and obj.get("decisionSource") != "explicit_v3":
+                                prev_dk = str(obj.get("decisionKind") or "").strip().lower()
+                                if prev_dk in ("", "approve"):
+                                    obj["legacyDecisionKind"] = prev_dk or "unspecified"
+                                    obj["decisionKind"] = "pending_review"
+                                    obj["legacyUnverified"] = True
+                                    v3_con.execute(
+                                        "UPDATE work_checks SET check_json=? WHERE decision_id=?",
+                                        (json.dumps(obj, ensure_ascii=False), did),
+                                    )
+                                    changed = True
+                        if changed:
+                            v3_con.commit()
+                finally:
+                    v3_con.close()
+            except Exception:
+                pass
             pointer = {
                 "isolated": True,
                 "legacyDbPath": str(legacy_db),

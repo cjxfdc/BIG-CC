@@ -77,6 +77,17 @@ def ensure_remediation_schema(conn):
             PRIMARY KEY (room_id, operation_id)
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS remediation_preview_consumptions (
+            room_id TEXT NOT NULL,
+            preview_token TEXT NOT NULL,
+            operation_id TEXT NOT NULL DEFAULT '',
+            request_hash TEXT NOT NULL,
+            batch_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (room_id, preview_token)
+        )
+    """)
 
 
 # ==================== 72-01 问题清单（沿用 P# 编号、跨版迁移保留历史、禁整改说明代关闭证据） ====================
@@ -190,9 +201,13 @@ def migrate_issue_in_tx(store, rid, issue_id, new_version_id, *, relocated_key="
     return _read_issue(conn, rid, issue_id)
 
 
+_VALUE_CHANGE_VERBS = (
+    r"(?:改为|改成|改至|修改为|修改成|调整为|调整成|调至|调增为|调减为|上调为|下调为|"
+    r"核增为|核减为|更正为|更正成|修正为|修正成|变更为|变更成|更新为|更新成|换成|换为|替换为|应为|须为)"
+)
 _VALUE_CHANGE_PATTERNS = (
-    re.compile(r"(?:把|将|由|从)\s*(.+?)\s*(?:改为|修改为|调整为|更正为|变更为|更新为|换成|替换为)\s*(.+?)(?:[。，,;；！!]|$)"),
-    re.compile(r"(?:改为|修改为|调整为|更正为|变更为|更新为|应为)\s*(.+?)(?:[。，,;；！!]|$)"),
+    re.compile(r"(?:把|将|由|从)\s*(.+?)\s*" + _VALUE_CHANGE_VERBS + r"\s*(.+?)(?:[。，,;；！!]|$)"),
+    re.compile(_VALUE_CHANGE_VERBS + r"\s*(.+?)(?:[。，,;；！!]|$)"),
 )
 
 
@@ -224,13 +239,83 @@ def _extract_value_change_target(requirement):
     return {"raw": parsed["rawToken"], "parsed": parsed, "normKey": norm_key}
 
 
-def _quote_contains_target(text, target_info):
-    """判断给定证据文本中是否包含目标数值及等价单位。"""
+def _extract_target_subject(requirement, orig_quote=""):
+    """从整改要求或整改前原句提取目标科目名称（如“总投资”），防止用错误科目/字段的同值金额蒙混关单。"""
+    from agentchat_adjudication import _find_scopes_with_pos, _extract_local_subject
+    for text in (requirement, orig_quote):
+        s = str(text or "").strip()
+        if not s:
+            continue
+        hits = _find_scopes_with_pos(s)
+        if hits:
+            return hits[0][2]
+    # 若原句有“<科目>：1280万元”形式但不在固定词表内，兜底提取原句首个金额左侧的本地科目
+    from agentchat_office_evidence import _AMOUNT_RE
+    s_orig = str(orig_quote or "").strip()
+    if s_orig:
+        m = _AMOUNT_RE.search(s_orig)
+        if m:
+            subj = _extract_local_subject(s_orig[:m.start()])
+            if subj:
+                return subj
+    return ""
+
+
+_TRANSITION_OLD_TO_NEW_RE = re.compile(
+    r"(?:由|从)\s*([^，,。；;\n]{1,32}?)\s*"
+    r"(?:调整为|下调为|上调为|调减为|调增为|核减为|核增为|修改为|变更为|更正为|修正为|改为|减为|增为|降至|升至|调至|变为|改成|换为)"
+    r"\s*([^，,。；;\n]{1,32})"
+)
+_OLD_NEW_PAIR_RE = re.compile(
+    r"原(?:为|系|是|来|本|值|定)?\s*([^，,。；;\n]{1,32}?)\s*[，,；;\s]+\s*"
+    r"(?:现(?:调整为|下调为|上调为|修改为|变更为|更正为|改为|为|是)?|调整为|下调为|上调为|修改为|变更为|更正为|改为|核定为)"
+    r"\s*([^，,。；;\n]{1,32})"
+)
+
+
+def _collect_transition_spans(full_line):
+    """识别整行中的“由/从 旧值 调整/下调为 新值”及“原为 旧值，现为 新值”，返回 (old_spans, new_spans_with_trans_start)。"""
+    old_spans = []
+    new_spans = []
+    s = str(full_line or "")
+    for pat in (_TRANSITION_OLD_TO_NEW_RE, _OLD_NEW_PAIR_RE):
+        for m in pat.finditer(s):
+            old_spans.append((m.start(1), m.end(1)))
+            new_spans.append((m.start(2), m.end(2), m.start()))
+    return old_spans, new_spans
+
+
+def _quote_contains_target(text, target_info, target_subject="", full_line=""):
+    """R03: 基于留存原文整行与上下文核验目标数值；拒绝截短引文错归属、调整前旧值与无法确认归属的证据。"""
     from agentchat_office_evidence import _AMOUNT_RE, parse_number_and_unit, _MONEY_UNIT_SCALE
+    from agentchat_adjudication import (
+        _CLAUSE_SPLIT_RE, _extract_local_subject, _subject_matches_target, _resolve_parallel_subject,
+    )
     want_key = target_info["normKey"]
     want_dec = target_info["parsed"]["decimal"]
     want_unit = target_info["parsed"]["unit"]
-    for m in _AMOUNT_RE.finditer(str(text or "")):
+    q_s = str(text or "")
+    ctx = str(full_line or q_s)
+
+    # 定位引文在留存整行中的所有出现区间（防止只看截短引文丢掉左侧真实科目或变更前后文）
+    q_spans = []
+    if q_s and q_s in ctx:
+        idx = 0
+        while True:
+            pos = ctx.find(q_s, idx)
+            if pos < 0:
+                break
+            q_spans.append((pos, pos + len(q_s)))
+            idx = pos + 1
+    else:
+        q_spans = [(0, len(ctx))]
+
+    old_spans, new_spans = _collect_transition_spans(ctx)
+
+    for m in _AMOUNT_RE.finditer(ctx):
+        # 仅考察落入用户提交引文区间内的金额
+        if not any(qs <= m.start() and m.end() <= qe for qs, qe in q_spans):
+            continue
         p = parse_number_and_unit(m.group(0))
         if not p:
             continue
@@ -238,15 +323,48 @@ def _quote_contains_target(text, target_info):
             k = (p["decimal"] * _MONEY_UNIT_SCALE[p["unit"]], "元", p["currency"] or "CNY")
         else:
             k = (p["decimal"], p["unit"], p["currency"] or "")
-        if k == want_key:
-            return True
-        if not want_unit and p["decimal"] == want_dec:
-            return True
+        matched_val = (k == want_key) or (not want_unit and p["decimal"] == want_dec)
+        if not matched_val:
+            continue
+
+        # 1) 若该数值落在“由/从 <旧值> 调整/下调为 <新值>”或“原为 <旧值>”的旧值区间，绝不视为变更后当前值！
+        if any(os_ <= m.start() and m.end() <= oe_ for os_, oe_ in old_spans):
+            continue
+
+        # 2) 解析该金额在留存整行中的真实归属科目（优先并列“分别为”映射，再看变更句前主语，再看当前分句主语）
+        par = _resolve_parallel_subject(ctx, m.start(), m.end())
+        if par is not None:
+            p_kind, p_val = par
+            if p_kind == "ambiguous":
+                continue
+            gov = p_val
+        else:
+            trans_anchor = None
+            for ns_, ne_, t_start in new_spans:
+                if ns_ <= m.start() and m.end() <= ne_:
+                    trans_anchor = t_start
+                    break
+            search_end = trans_anchor if trans_anchor is not None else m.start()
+            clause_start = 0
+            for sep in _CLAUSE_SPLIT_RE.finditer(ctx, 0, search_end):
+                clause_start = sep.end()
+            left_in_clause = ctx[clause_start:search_end]
+            gov = _extract_local_subject(left_in_clause)
+
+        if target_subject:
+            # 必须能从留存原文明确归属到目标科目（无法确认归属的孤立数字或错科目均拒绝）
+            if not gov or not _subject_matches_target(gov, target_subject, target_subject):
+                continue
+            # 防止恶意提交不含主语的纯数字短引文（例如留存行有多个字段或变更句，仅截短传“1320 万元”）
+            q_stripped = q_s.strip()
+            if len(q_stripped) <= len(m.group(0).strip()) + 2 and target_subject not in q_stripped:
+                continue
+        return True
     return False
 
 
 def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=True):
-    """72-01/72-03/R03: 关闭问题必须具备证明目标变化的新证据且由获授权者放行；原句未变仍待整改，人工豁免另行记录。"""
+    """72-01/72-03/R03: 关闭问题必须具备证明目标变化的新证据且由获授权者放行；原句未变、同旧版、跨文件或错科目均拒关。"""
     if not authorized:
         raise PermissionError("仅获授权审校/负责人可执行关闭放行")
     conn = store.conn
@@ -265,7 +383,7 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
     if ev_loc not in items or ev_quote not in items[ev_loc][1]:
         raise ValueError("所提供的关闭证据与留存版本原文不符，已拒绝关闭")
 
-    # R03: 与问题创建时的整改前原句及版本比对，防止原句未改直接关单
+    # R03: 与问题创建时的整改前原句、原版本及所属成果文件比对
     created_rec = next((h for h in (cur.get("history") or []) if h.get("action") == "created"), None) or {}
     orig_vid = str(created_rec.get("versionId") or cur.get("versionId") or "").strip()
     orig_loc = str(created_rec.get("locationKey") or cur.get("locationKey") or "").strip()
@@ -274,19 +392,31 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
     norm_ev = _norm_ws(ev_quote)
     norm_line = _norm_ws(items[ev_loc][1])
 
+    # 1) 校验关闭证据属于同一逻辑成果文件（以问题当前绑定版本为准，支持显式跨版迁移后的新文件名，防止用未迁移的无关文件冒充关单）
+    bound_vid = str(cur.get("versionId") or orig_vid or "").strip()
+    if bound_vid:
+        bound_art = conn.execute("SELECT artifact_id FROM work_versions WHERE id=?", (bound_vid,)).fetchone()
+        ev_art = conn.execute("SELECT artifact_id FROM work_versions WHERE id=?", (ev_vid,)).fetchone()
+        if bound_art and ev_art and bound_art[0] != ev_art[0]:
+            raise ValueError("关闭证据须来自原问题所属同一成果文件（或已显式迁移的目标文件）的后续留存版本，不得使用其他无关文件关单")
+
+    # 2) 原句完全未变拒绝关单
     if norm_orig and (norm_ev == norm_orig or (ev_vid == orig_vid and ev_loc == orig_loc and norm_line == norm_orig)):
         raise ValueError("关闭证据与整改前原句完全一致，未能证明目标已变化，问题仍待整改；若确需豁免请使用人工豁免接口另行记录")
 
+    # 3) 同一不可变旧版本（含引用同一旧版其他行）不可证明文档已修改
+    if orig_vid and ev_vid == orig_vid:
+        raise ValueError("关闭证据须来自修改后的新留存版本，同一旧版本（含其他行）不可直接关单；若确需豁免请使用人工豁免接口另行记录")
+
+    # 4) 改值类问题：基于留存原文整行及上下文核验目标数值（防截短引文、错科目与调整前旧值蒙混关单）
     target_info = _extract_value_change_target(cur.get("requirement"))
     if target_info is not None:
-        if orig_vid and ev_vid == orig_vid and ev_loc == orig_loc:
-            raise ValueError("改值类问题须提供修改后的新留存版本证据，同一旧版本原位置不可直接关单")
-        if not _quote_contains_target(ev_quote, target_info):
+        target_subject = _extract_target_subject(cur.get("requirement"), orig_quote)
+        if not _quote_contains_target(ev_quote, target_info, target_subject=target_subject, full_line=items[ev_loc][1]):
+            subj_tip = f"（目标科目「{target_subject}」）" if target_subject else ""
             raise ValueError(
-                f"关闭证据未体现目标数值变化（要求改为「{target_info['raw']}」），问题仍待整改；若确需豁免请另行记录人工豁免"
+                f"关闭证据未体现目标数值变化{subj_tip}（要求改为「{target_info['raw']}」，短引文、调整前旧值及无法确认归属的证据不得自动关单），问题仍待整改；若确需豁免请另行记录人工豁免"
             )
-    elif orig_vid and ev_vid == orig_vid and ev_loc == orig_loc and orig_quote and orig_quote in items[ev_loc][1]:
-        raise ValueError("提交的是整改前同一版本同一位置的未变内容，未能证明完成整改，问题仍待整改")
 
     now = _now_ms()
     close_ev = {
@@ -464,10 +594,34 @@ def remediation_impact_preview(store, rid, body):
         shortfall = min_calls - pool["remainingDispatches"]
         blocks.append(f"空间派单预算不足：至少需要 {min_calls} 单，当前仅剩 {pool['remainingDispatches']} 单（缺口 {shortfall} 单）")
 
+    # R04: 预览令牌绑定材料（版本与内容摘要）、字段/根任务与操作范围，确保不同材料/新版修订的第二轮整改生成可执行新令牌，
+    # 而已消费的同一预览在预览阶段即明示阻断原因且执行阶段拒绝重放。
+    with store.lock:
+        changed_sha = ""
+        if changed_vid:
+            vrow = store.conn.execute("SELECT digest FROM work_versions WHERE id=?", (changed_vid,)).fetchone()
+            changed_sha = str(vrow[0] or "") if vrow else ""
+
     tok = hashlib.sha256(_jdump({
-        "batchId": batch_id, "selected": selected, "reused": [r["itemId"] for r in reused_accepted],
+        "batchId": batch_id,
+        "root": changed_root,
+        "changedVersionId": changed_vid,
+        "changedSha": changed_sha,
+        "changedFields": sorted(changed_fields),
+        "expandTasks": sorted(expand_tasks),
+        "selected": selected,
+        "reused": [r["itemId"] for r in reused_accepted],
         "unknown": [u["itemId"] for u in unknown_blocked],
     }).encode("utf-8")).hexdigest()[:24]
+
+    with store.lock:
+        prior_consumed = store.conn.execute(
+            "SELECT batch_id FROM remediation_preview_consumptions WHERE room_id=? AND preview_token=?",
+            (rid, tok),
+        ).fetchone()
+    already_consumed = bool(prior_consumed)
+    if already_consumed:
+        blocks.append(f"该材料与范围的整改预览已执行消费（批次 {prior_consumed[0]}），请更新材料版本或调整范围后重新预览")
 
     return {
         "readOnly": True,
@@ -483,6 +637,7 @@ def remediation_impact_preview(store, rid, body):
         "estimatedMaxCalls": max_calls,
         "budgetShortfall": shortfall,
         "blocked": blocks,
+        "alreadyConsumed": already_consumed,
         "canExecute": len(blocks) == 0 and len(selected) > 0,
         "previewToken": tok,
     }
@@ -519,8 +674,19 @@ def execute_scoped_remediation_in_tx(store, rid, body, *, actor="我", authorize
             return saved_res
 
     pv = remediation_impact_preview(store, rid, body)
-    if str(body.get("previewToken") or "").strip() != pv["previewToken"]:
+    preview_tok = str(body.get("previewToken") or "").strip()
+    if preview_tok != pv["previewToken"]:
         raise ValueError("影响预览已变化，请重新生成预览")
+
+    # R04: previewToken 一次性消费校验——不同 operationId 或省略 operationId 均不得复用已消费的预览令牌创建重复批次
+    consumed = conn.execute(
+        "SELECT operation_id, batch_id FROM remediation_preview_consumptions WHERE room_id=? AND preview_token=?",
+        (rid, preview_tok),
+    ).fetchone()
+    if consumed:
+        raise ValueError(
+            "operation_conflict: 该影响预览令牌（previewToken）已被执行消费，不得重复派单；请重新生成影响预览并携带唯一 operationId"
+        )
     if not pv["canExecute"]:
         raise ValueError("；".join(pv["blocked"]) or "当前不满足局部执行条件")
 
@@ -569,11 +735,17 @@ def execute_scoped_remediation_in_tx(store, rid, body, *, actor="我", authorize
         "jobIds": jobs,
         "originalBatchPreserved": True,
     }
+    now_exec = _now_ms()
+    conn.execute(
+        "INSERT INTO remediation_preview_consumptions(room_id,preview_token,operation_id,request_hash,batch_id,created_at) "
+        "VALUES(?,?,?,?,?,?)",
+        (rid, preview_tok, op_id, req_fp, new_batch, now_exec),
+    )
     if op_id:
         conn.execute(
             "INSERT INTO remediation_operations(room_id,operation_id,request_hash,batch_id,result_json,created_at) "
             "VALUES(?,?,?,?,?,?)",
-            (rid, op_id, req_fp, new_batch, _jdump(result), _now_ms()),
+            (rid, op_id, req_fp, new_batch, _jdump(result), now_exec),
         )
     return result
 

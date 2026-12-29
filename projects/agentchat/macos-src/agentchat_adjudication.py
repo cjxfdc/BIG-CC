@@ -20,8 +20,12 @@ def _jdump(obj):
 
 
 _SCOPE_KEYWORDS = (
-    "总投资", "工程费", "建安费", "设备费", "预备费", "合同总价", "签约合同价",
-    "小计", "合计", "总计", "税额", "运费", "单价",
+    "总投资", "静态投资", "动态投资", "工程费", "建筑工程费", "安装工程费", "建安费",
+    "设备购置费", "设备费", "工程建设其他费用", "其他费用", "预备费", "基本预备费", "涨价预备费",
+    "建设期利息", "资本金", "流动资金", "铺底流动资金", "贷款", "借款", "自筹资金",
+    "合同总价", "签约合同价", "小计", "合计", "总计", "税额", "税费", "增值税",
+    "运费", "单价", "利润", "净利润", "营业收入", "年均收入", "运营成本",
+    "管理费", "财务费", "征地拆迁费", "勘察设计费",
 )
 
 
@@ -62,6 +66,111 @@ def sealed_message_ids(conn, rid):
 
 
 _CLAUSE_SPLIT_RE = re.compile(r"[，,。；;\n\r]")
+_SENTENCE_SPLIT_RE = re.compile(r"[。；;\n\r]")
+_PARALLEL_MARKER_RE = re.compile(r"(?:分别|依次|各自|各)\s*(?:为|是|约(?:为)?|达(?:到)?|计(?:为)?|[:：=])")
+_PARALLEL_SUBJ_SPLIT_RE = re.compile(r"[、，,]|(?:以及|和|与|及)")
+_LOCAL_SUBJECT_RE = re.compile(
+    r"(?:^|[，,。；;\s（(])(?:其中|含|包括|另有|另|以及|及|与|和)?\s*"
+    r"([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9]{1,14}?)\s*"
+    r"(?:[:：=]|为|约|达|计|共)?\s*$"
+)
+_LEADING_FILLERS = ("其中", "包括", "另有", "以及", "本项目", "项目", "该项", "本项", "含", "另", "及", "与", "和")
+_UNIT_ONLY_TOKENS = frozenset({"元", "万元", "亿元", "千元", "美元", "人民币", "合计约", "共计", "约为", "大约", "人民币约"})
+
+
+def _clean_parallel_subject_token(tok):
+    s = str(tok or "").strip(" ：:()（）[]【】\"'“”")
+    if not s:
+        return ""
+    known = _find_scopes_with_pos(s)
+    if known:
+        return known[-1][2]
+    for pfx in _LEADING_FILLERS:
+        if s.startswith(pfx) and len(s) > len(pfx) + 1:
+            s = s[len(pfx):].strip()
+    if len(s) < 2 or s in _UNIT_ONLY_TOKENS or s.isdigit():
+        return ""
+    return s
+
+
+def _resolve_parallel_subject(text_s, amt_start, amt_end):
+    """R02: 解析“工程费、总投资分别为 1280 万元、1320 万元”等有序并列列示；无法一一对应时标为 ambiguous 转人工。"""
+    from agentchat_office_evidence import _AMOUNT_RE
+    s = str(text_s or "")
+    sent_start = 0
+    for sep in _SENTENCE_SPLIT_RE.finditer(s, 0, amt_start):
+        sent_start = sep.end()
+    nxt_sep = _SENTENCE_SPLIT_RE.search(s, amt_end)
+    sent_end = nxt_sep.start() if nxt_sep else len(s)
+    sent = s[sent_start:sent_end]
+    rel_start = amt_start - sent_start
+    rel_end = amt_end - sent_start
+
+    # 查找位于目标金额左侧最近的“分别为/依次为/各为”标记
+    marker = None
+    for m in _PARALLEL_MARKER_RE.finditer(sent, 0, rel_start):
+        marker = m
+    if marker is None:
+        return None
+
+    left_part = sent[:marker.start()].strip()
+    # 若左侧前面有逗号引导的无关状语（如“经复核，工程费、总投资”），若顿号/连接词只在后半段出现则截取后半段
+    if "，" in left_part and ("、" in left_part.rsplit("，", 1)[1] or any(c in left_part.rsplit("，", 1)[1] for c in ("和", "与", "及"))):
+        left_part = left_part.rsplit("，", 1)[1].strip()
+    raw_subjs = [_clean_parallel_subject_token(t) for t in _PARALLEL_SUBJ_SPLIT_RE.split(left_part)]
+    subjects = [t for t in raw_subjs if t]
+
+    right_part = sent[marker.end():]
+    right_offset = marker.end()
+    val_spans = [(m.start() + right_offset, m.end() + right_offset) for m in _AMOUNT_RE.finditer(right_part)]
+
+    # 定位目标金额在并列值列表中的序号
+    amt_idx = -1
+    for i, (vs, ve) in enumerate(val_spans):
+        if not (ve <= rel_start or vs >= rel_end):
+            amt_idx = i
+            break
+
+    if len(subjects) >= 2 and len(subjects) == len(val_spans) and 0 <= amt_idx < len(subjects):
+        return ("matched_pair", subjects[amt_idx])
+    return (
+        "ambiguous",
+        f"并列列示「{sent.strip()[:60]}」包含 {len(subjects)} 个科目与 {len(val_spans)} 个金额，无法确认一一对应关系，须转人工裁决",
+    )
+
+
+def _extract_local_subject(left_text):
+    """提取紧邻金额左侧的归属科目（优先已知科目词表，再兜底通用子句标签提取）。"""
+    s = str(left_text or "").strip()
+    if not s:
+        return ""
+    known = _find_scopes_with_pos(s)
+    if known:
+        return known[-1][2]
+    m = _LOCAL_SUBJECT_RE.search(s)
+    if not m:
+        return ""
+    cand = m.group(1).strip()
+    for pfx in _LEADING_FILLERS:
+        if cand.startswith(pfx) and len(cand) > len(pfx) + 1:
+            cand = cand[len(pfx):].strip()
+    if len(cand) < 2 or cand in _UNIT_ONLY_TOKENS or cand.isdigit():
+        return ""
+    return cand
+
+
+def _subject_matches_target(governing, field_name, target_scope):
+    """判断提取到的分句归属科目是否与目标字段一致。"""
+    gov = str(governing or "").strip()
+    fld = str(field_name or "").strip()
+    tgt = str(target_scope or fld).strip()
+    if not gov or not tgt:
+        return True
+    if gov == tgt or gov == fld:
+        return True
+    if tgt in gov and gov in fld:
+        return True
+    return False
 
 
 def _find_scopes_with_pos(text):
@@ -113,61 +222,86 @@ def _locate_amount_span(text, value, unit, *, window_start=0, window_end=None):
     return None
 
 
+_GENERIC_FIELD_NAMES = frozenset({"金额", "数值", "价格", "费用", "数字", "数额", "价款", "款项", "指标", "数量"})
+
+
 def _check_header_match(field_name, location_key, items, quote="", value="", unit=""):
-    """71-03 / R02: 核查引文范围及被引用金额所属科目/表头是否与目标字段匹配（含同行多科目场景）。"""
+    """71-03 / R02: 核查引文范围及被引用金额所属科目/表头是否与目标字段匹配（含同行多科目及通用子句科目）。"""
     if not location_key or location_key not in (items or {}):
         return True, ""
     loc_label, raw_txt = items[location_key]
     ordered_scopes = sorted(_SCOPE_KEYWORDS, key=len, reverse=True)
-    target_scope = next((kw for kw in ordered_scopes if kw in str(field_name or "")), "")
+    fld_str = str(field_name or "").strip()
+    target_scope = next((kw for kw in ordered_scopes if kw in fld_str), "")
+    if not target_scope and 2 <= len(fld_str) <= 16 and fld_str not in _GENERIC_FIELD_NAMES:
+        target_scope = fld_str
     if not target_scope:
         return True, ""
 
-    # 1) 优先核对引文(quote)本身是否仅指向错误科目
-    q_str = str(quote or "").strip()
-    if q_str:
-        q_scopes = [kw for _, _, kw in _find_scopes_with_pos(q_str)]
-        if q_scopes and target_scope not in q_scopes:
-            return False, f"引文「{q_str[:60]}」对应科目为「{'/'.join(dict.fromkeys(q_scopes))}」，与目标字段「{field_name}」不匹配"
-
-    # 2) 在原文中精确定位该金额所处的分句及其归属科目（解决同行多科目如“工程费：1280 万元，总投资：1320 万元”）
-    raw_s = str(raw_txt or "")
-    q_start = raw_s.find(q_str) if q_str else -1
-    if q_start >= 0:
-        span = _locate_amount_span(raw_s, value, unit, window_start=q_start, window_end=q_start + len(q_str))
-    else:
-        span = _locate_amount_span(raw_s, value, unit)
-
-    if span is not None:
+    def _check_clause_governing(text_s, val_s, unit_s, win_start=0, win_end=None):
+        span = _locate_amount_span(text_s, val_s, unit_s, window_start=win_start, window_end=win_end)
+        if span is None:
+            return None
         amt_start, amt_end = span
-        # 截取金额所在分句（按逗号、句号、分号、换行界定）
+
+        # R02 优先识别“分别为/依次为/各为”并列科目有序映射；无法确认一一对应时直接转人工，不得按最近科目判相符
+        par = _resolve_parallel_subject(text_s, amt_start, amt_end)
+        if par is not None:
+            p_kind, p_val = par
+            if p_kind == "ambiguous":
+                return (False, p_val)
+            if not _subject_matches_target(p_val, fld_str, target_scope):
+                return (False, f"并列列示中金额「{val_s}{unit_s}」对应科目为「{p_val}」，与目标字段「{fld_str}」不匹配")
+            return (True, "")
+
         clause_start = 0
-        for m in _CLAUSE_SPLIT_RE.finditer(raw_s, 0, amt_start):
+        for m in _CLAUSE_SPLIT_RE.finditer(text_s, 0, amt_start):
             clause_start = m.end()
-        nxt_sep = _CLAUSE_SPLIT_RE.search(raw_s, amt_end)
-        clause_end = nxt_sep.start() if nxt_sep else len(raw_s)
+        nxt_sep = _CLAUSE_SPLIT_RE.search(text_s, amt_end)
+        clause_end = nxt_sep.start() if nxt_sep else len(text_s)
 
-        left_in_clause = raw_s[clause_start:amt_start]
-        left_hits = _find_scopes_with_pos(left_in_clause)
-        if left_hits:
-            governing = left_hits[-1][2]
-            if governing != target_scope:
-                return False, f"引文金额「{value}{unit}」所属科目为「{governing}」，与目标字段「{field_name}」不匹配"
-            return True, ""
+        left_in_clause = text_s[clause_start:amt_start]
+        gov_left = _extract_local_subject(left_in_clause)
+        if gov_left:
+            if not _subject_matches_target(gov_left, fld_str, target_scope):
+                return (False, f"引文金额「{val_s}{unit_s}」所属科目为「{gov_left}」，与目标字段「{fld_str}」不匹配")
+            return (True, "")
 
-        right_in_clause = raw_s[amt_end:clause_end]
+        right_in_clause = text_s[amt_end:clause_end]
         right_hits = _find_scopes_with_pos(right_in_clause)
         if right_hits:
             governing = right_hits[0][2]
-            if governing != target_scope:
-                return False, f"引文金额「{value}{unit}」所属科目为「{governing}」，与目标字段「{field_name}」不匹配"
-            return True, ""
+            if not _subject_matches_target(governing, fld_str, target_scope):
+                return (False, f"引文金额「{val_s}{unit_s}」所属科目为「{governing}」，与目标字段「{fld_str}」不匹配")
+            return (True, "")
+        return None
+
+    # 1) 优先核对引文(quote)本身：先按金额所在子句核对归属科目，再核对引文整句科目
+    q_str = str(quote or "").strip()
+    if q_str:
+        q_res = _check_clause_governing(q_str, value, unit)
+        if q_res is not None:
+            return q_res
+        q_scopes = [kw for _, _, kw in _find_scopes_with_pos(q_str)]
+        if q_scopes and target_scope not in q_scopes:
+            return False, f"引文「{q_str[:60]}」对应科目为「{'/'.join(dict.fromkeys(q_scopes))}」，与目标字段「{fld_str}」不匹配"
+
+    # 2) 在原文中精确定位该金额所处的分句及其归属科目（解决同行多科目与建设期利息/资本金等任意子项）
+    raw_s = str(raw_txt or "")
+    q_start = raw_s.find(q_str) if q_str else -1
+    if q_start >= 0:
+        r_res = _check_clause_governing(raw_s, value, unit, win_start=q_start, win_end=q_start + len(q_str))
+        if r_res is not None:
+            return r_res
+    r_res2 = _check_clause_governing(raw_s, value, unit)
+    if r_res2 is not None:
+        return r_res2
 
     # 3) 兜底：核对定位表头/行标签与整段科目
     combined = f"{loc_label} {raw_txt}"
     found_scopes = [kw for _, _, kw in _find_scopes_with_pos(combined)]
     if found_scopes and target_scope not in found_scopes:
-        return False, f"定位「{loc_label}」对应科目为「{'/'.join(dict.fromkeys(found_scopes))}」，与目标字段「{field_name}」不匹配"
+        return False, f"定位「{loc_label}」对应科目为「{'/'.join(dict.fromkeys(found_scopes))}」，与目标字段「{fld_str}」不匹配"
     return True, ""
 
 

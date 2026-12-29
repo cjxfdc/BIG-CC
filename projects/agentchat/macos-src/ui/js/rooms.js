@@ -312,9 +312,15 @@ async function selectOnboardingScenario(scenarioId) {
       sources: String(sourcesCount), versions: String(sourcesCount),
     }));
     const chk = pre.scenarioCheck || {};
+    const clients = Array.isArray(pre.clients) ? pre.clients : [];
+    const runnableN = clients.filter((c) => c.status === 'runnable').length;
+    const manualN = clients.filter((c) => c.status === 'manual_relay').length;
+    const loginN = clients.filter((c) => c.status === 'needs_login').length;
     if (chk.missingInputs?.length) {
       toast(`${sc?.title || '当前场景'}：${chk.missingInputs[0]}，请先添加对应材料`);
       if (typeof pickAttachments === 'function') pickAttachments('chat');
+    } else if (clients.length) {
+      toast(`接入预检：可自动接单 ${runnableN}、需人工代传 ${manualN}${loginN ? '、待登录 ' + loginN : ''}`);
     }
     if (sc?.promptTemplate) {
       const inp = $('#input');

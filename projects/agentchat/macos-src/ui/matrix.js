@@ -5,7 +5,10 @@ let matrixFilter = 'all';
 function openMatrix() {
   wbShow('matrix', '多群协作中心 · Matrix', `<div class="wb-tools">
     <select id="matrix-room" aria-label="筛选空间">${wbOptions(state.rooms || [], '', '全部空间')}</select>
-    ${wbBtn('团队与流程模板', 'workflows')}${wbBtn('任务总览','board')}${wbBtn('待我处理','inbox')}</div>
+    ${wbBtn('团队与流程模板', 'workflows')}${wbBtn('任务总览','board')}${wbBtn('待我处理','inbox')}
+    <button type="button" id="matrix-handoff-btn">项目交接简报</button>
+    <button type="button" id="matrix-switches-btn">功能开关</button></div>
+    <div id="matrix-extra" class="wb-meta" hidden style="margin:6px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px"></div>
     <div class="wb-tools" id="matrix-filters"></div>
     <div class="wb-meta" id="matrix-quota" hidden></div>
     <div class="wb-meta" id="matrix-time">正在读取…</div>
@@ -94,6 +97,62 @@ function openMatrix() {
     if(!dir||e.target.disabled)return;
     switchView(Math.max(0,offset+(dir==='back'?-size:size)));
   };
+  if ($('#matrix-handoff-btn')) {
+    $('#matrix-handoff-btn').onclick = async () => {
+      const box = $('#matrix-extra');
+      const rid = $('#matrix-room').value || currentRoom;
+      if (!rid) { toast('请先选择要生成交接简报的空间'); return; }
+      box.hidden = false;
+      box.textContent = '正在生成项目交接简报…';
+      try {
+        const res = await wbGet('project/handoff', { room: rid });
+        if (!active()) return;
+        const b = res.briefing || res;
+        const decs = (b.confirmedDecisions || b.decisions || []).length;
+        const artObj = b.artifacts || {};
+        const accN = Array.isArray(artObj) ? artObj.length : (artObj.accepted || []).length;
+        const pendN = Array.isArray(artObj) ? 0 : (artObj.needsVerification || []).length;
+        const openIss = (b.openIssues || []).length;
+        const q = b.remainingQuota?.budgetPool || b.quota || {};
+        box.innerHTML = `<strong>项目交接简报 · ${esc(b.roomName || rid)}</strong>` +
+          `<div>已确认决定：${decs} 项 ｜ 已验收成果：${accN} 份 ｜ 待核实成果：${pendN} 份 ｜ 未结整改问题：${openIss} 项 ｜ 剩余派单额度：${q.remainingDispatches ?? '不限'}</div>` +
+          `<div class="wb-meta">接手人仅获得当前获准范围；所有条目均可定位原消息与留存版本。</div>`;
+      } catch (err) {
+        if (active()) box.textContent = '读取交接简报失败：' + err.message;
+      }
+    };
+  }
+  if ($('#matrix-switches-btn')) {
+    const renderSwitches = async () => {
+      const box = $('#matrix-extra');
+      box.hidden = false;
+      box.textContent = '正在读取功能开关…';
+      try {
+        const res = await wbGet('resilience/switches', {});
+        if (!active()) return;
+        const sw = res.switches || {};
+        box.innerHTML = `<strong>五大功能应急开关（停用后保留历史只读记录）</strong>` +
+          Object.entries(sw).map(([k, v]) =>
+            `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0">` +
+              `<span><strong>${esc(v.label || k)}</strong> · ${v.enabled ? '已启用' : '已停用'}（${esc(v.fallbackBehavior || '')}）</span>` +
+              `<button type="button" data-sw-key="${esc(k)}" data-sw-next="${v.enabled ? '0' : '1'}">${v.enabled ? '停用' : '启用'}</button>` +
+            `</div>`
+          ).join('');
+        box.onclick = async (e) => {
+          const btn = e.target.closest('button[data-sw-key]');
+          if (!btn) return;
+          try {
+            await wbPost('resilience/switches', { featureKey: btn.dataset.swKey, enabled: btn.dataset.swNext === '1' });
+            toast('功能开关已更新');
+            await renderSwitches();
+          } catch (err) { toast(err.message); }
+        };
+      } catch (err) {
+        if (active()) box.textContent = '读取开关失败：' + err.message;
+      }
+    };
+    $('#matrix-switches-btn').onclick = renderSwitches;
+  }
   async function poll(changed) {
     if (!active())return;
     clearTimeout(tick);

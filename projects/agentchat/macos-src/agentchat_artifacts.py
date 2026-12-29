@@ -100,9 +100,12 @@ def normalize_decision_kind(raw):
 
 
 def decision_kind_from_check(check_obj_or_json):
-    """从 work_checks 字典、JSON 或类型字符串读取决定类型；缺失/损坏/无效一律归为 pending_review（绝不默认为 approve）。"""
+    """从 work_checks 字典、JSON 或类型字符串读取决定类型；缺失/损坏/无效/未带显式 v3 来源的旧 approve 一律归为 pending_review。"""
     if isinstance(check_obj_or_json, dict):
-        return normalize_decision_kind(check_obj_or_json.get("decisionKind"))
+        dk = normalize_decision_kind(check_obj_or_json.get("decisionKind"))
+        if dk == "approve" and check_obj_or_json.get("decisionSource") != "explicit_v3":
+            return PENDING_DECISION_KIND
+        return dk
     if isinstance(check_obj_or_json, str) and check_obj_or_json.strip():
         s = check_obj_or_json.strip()
         if s.lower() in VALID_DECISION_KINDS or s.lower() == PENDING_DECISION_KIND:
@@ -110,7 +113,10 @@ def decision_kind_from_check(check_obj_or_json):
         try:
             parsed = json.loads(s)
             if isinstance(parsed, dict):
-                return normalize_decision_kind(parsed.get("decisionKind"))
+                dk = normalize_decision_kind(parsed.get("decisionKind"))
+                if dk == "approve" and parsed.get("decisionSource") != "explicit_v3":
+                    return PENDING_DECISION_KIND
+                return dk
         except Exception:
             return PENDING_DECISION_KIND
     return PENDING_DECISION_KIND
@@ -470,8 +476,13 @@ class Artifacts:
         decision = _key("dec")
         c.execute("INSERT INTO work_decisions VALUES(?,?,?,?,?,?,?,?,?)",
                   (decision, rid, vid, mid, source[1], body, supersedes, now_ms(), source[0]))
+        explicit_v3 = str(decision_kind or "").strip().lower() in VALID_DECISION_KINDS
         c.execute("INSERT INTO work_checks VALUES(?,?,?)",
-                  (decision, rid, json.dumps({**check, "decisionKind": dk}, ensure_ascii=False)))
+                  (decision, rid, json.dumps({
+                      **check,
+                      "decisionKind": dk,
+                      "decisionSource": "explicit_v3" if explicit_v3 else "unspecified",
+                  }, ensure_ascii=False)))
         return {"decisionId": decision, "working": check, "decisionKind": dk}
 
     def decide(self, rid, vid, mid, text="", supersedes="", acknowledgment=None,
@@ -595,26 +606,61 @@ class Artifacts:
         return {"id": item_id, "roomId": rid, "jobId": str(job_id or "").strip(),
                 "title": title_s, "required": bool(required), "artifactId": aid, "versionId": vid}
 
-    def bind_delivery_item(self, rid, item_id, version_id):
-        """显式绑定清单项到指定留存版本（绝不因同名文件自动认领）。"""
-        vid = str(version_id or "").strip()
-        if not vid:
+    def update_delivery_item(self, rid, item_id, *, version_id=None, required=None, title=None):
+        """R10: 按清单项编号持久化必交属性、标题及留存版本绑定（绝不因同名文件自动认领，亦不丢弃 required 更新）。"""
+        if version_id is None and required is None and title is None:
+            raise ArtifactError("请提供要更新的清单项字段")
+        has_ver_arg = version_id is not None
+        vid_arg = str(version_id or "").strip() if has_ver_arg else ""
+        # 纯绑定调用（未修改 required/title）时必须指定非空 versionId
+        if has_ver_arg and not vid_arg and required is None and title is None:
             raise ArtifactError("请指定要绑定的留存版本标识")
-        self.file(rid, vid)
+        if vid_arg:
+            self.file(rid, vid_arg)
         with self.store.lock, self.store.conn:
             row = self.store.conn.execute(
-                "SELECT id FROM work_delivery_items WHERE id=? AND room_id=?", (item_id, rid)
+                "SELECT id, title, required, artifact_id, version_id FROM work_delivery_items WHERE id=? AND room_id=?",
+                (item_id, rid),
             ).fetchone()
             if not row:
                 raise ArtifactError("交付清单项不存在", 404)
-            aid, dir_id, _, digest, _, _ = self._version(rid, vid)
-            if dir_id == "@delivery":
-                raise ArtifactError("群内正文不能代替必交文件附件，请绑定已登记的文件留存版本", 409)
+            new_title = str(title).strip()[:120] if (title is not None and str(title).strip()) else row[1]
+            new_required = (1 if bool(required) else 0) if required is not None else int(row[2])
+            new_aid, new_vid = row[3], row[4]
+            digest = ""
+            if has_ver_arg:
+                if vid_arg:
+                    aid, dir_id, _, digest, _, _ = self._version(rid, vid_arg)
+                    if dir_id == "@delivery":
+                        raise ArtifactError("群内正文不能代替必交文件附件，请绑定已登记的文件留存版本", 409)
+                    new_aid, new_vid = aid, vid_arg
+                elif required is None and title is None:
+                    raise ArtifactError("请指定要绑定的留存版本标识")
+                elif not row[4]:
+                    new_aid, new_vid = "", ""
+            if new_vid and not digest:
+                try:
+                    digest = self._version(rid, new_vid)[3]
+                except ArtifactError:
+                    digest = ""
             self.store.conn.execute(
-                "UPDATE work_delivery_items SET artifact_id=?, version_id=?, updated_at=? WHERE id=? AND room_id=?",
-                (aid, vid, now_ms(), item_id, rid),
+                "UPDATE work_delivery_items SET title=?, required=?, artifact_id=?, version_id=?, updated_at=? "
+                "WHERE id=? AND room_id=?",
+                (new_title, new_required, new_aid, new_vid, now_ms(), item_id, rid),
             )
-        return {"id": item_id, "artifactId": aid, "versionId": vid, "sha256": digest}
+        return {
+            "id": item_id,
+            "roomId": rid,
+            "title": new_title,
+            "required": bool(new_required),
+            "artifactId": new_aid,
+            "versionId": new_vid,
+            "sha256": digest,
+        }
+
+    def bind_delivery_item(self, rid, item_id, version_id):
+        """显式绑定清单项到指定留存版本（绝不因同名文件自动认领）。"""
+        return self.update_delivery_item(rid, item_id, version_id=str(version_id or ""))
 
     def list_delivery_items(self, rid, job_id=""):
         with self.store.lock:

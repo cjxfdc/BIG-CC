@@ -267,7 +267,26 @@ def _verify_template_source(conn, source_room_id, *, source_batch_id="", source_
             return False, "指定的来源版本尚未获得当前有效批准决定", {}
         return True, "", {"sourceRoomId": rid, "sourceBatchId": s_batch, "sourceDecisionId": vrow[0], "sourceVersionId": s_ver}
 
-    # 3) 若显式指定了批次，核实该批次属于来源空间且已完成（全部任务 completed）或已归档验收
+    # 辅助：检索来源空间当前有效的显式人工批准决定（排除代传、被替代与未核记录）
+    def _find_active_approval():
+        rows = conn.execute(
+            "SELECT d.id, d.version_id, COALESCE(wc.check_json,'') "
+            "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
+            "LEFT JOIN messages m ON m.room_id=d.room_id AND m.msg_id=d.msg_id "
+            "WHERE d.room_id=? "
+            "AND COALESCE(m.human_origin,'authored')!='relay' "
+            "AND NOT EXISTS (SELECT 1 FROM dispatch_attempts x WHERE x.room_id=d.room_id "
+            "AND x.result_msg_id=d.msg_id AND x.outcome_type='human_confirmed') "
+            "AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id) "
+            "ORDER BY d.created_at DESC, d.rowid DESC",
+            (rid,),
+        ).fetchall()
+        for did, vid, chk in rows:
+            if decision_kind_from_check(chk) == "approve":
+                return did, vid
+        return "", ""
+
+    # 3) 若显式指定了批次，核实该批次属于来源空间、全部任务已完成且该空间具备当前有效人工批准决定（0 批准不可推荐）
     if s_batch:
         brow = conn.execute(
             "SELECT 1 FROM workflow_plans WHERE batch_id=? AND room_id=?",
@@ -282,37 +301,18 @@ def _verify_template_source(conn, source_room_id, *, source_batch_id="", source_
             (rid, s_batch),
         ).fetchone()
         if not stats or int(stats[0] or 0) == 0 or int(stats[1] or 0) < int(stats[0] or 0):
-            return False, "指定的来源流程批次尚未全部完成验收", {}
-        return True, "", {"sourceRoomId": rid, "sourceBatchId": s_batch, "sourceDecisionId": "", "sourceVersionId": ""}
+            return False, "指定的来源流程批次尚未全部完成", {}
+        appr_did, appr_vid = _find_active_approval()
+        if not appr_did:
+            return False, "指定的来源流程批次尚无当前有效的人工批准验收决定（批准数为 0），无法设为推荐模板", {}
+        return True, "", {"sourceRoomId": rid, "sourceBatchId": s_batch, "sourceDecisionId": appr_did, "sourceVersionId": appr_vid}
 
-    # 4) 仅提供 sourceRoomId 时，自动检索该空间当前有效的成果批准决定或全部完成的流程批次
-    auto_dec = conn.execute(
-        "SELECT d.id, d.version_id, COALESCE(wc.check_json,'') "
-        "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
-        "LEFT JOIN messages m ON m.room_id=d.room_id AND m.msg_id=d.msg_id "
-        "WHERE d.room_id=? "
-        "AND COALESCE(m.human_origin,'authored')!='relay' "
-        "AND NOT EXISTS (SELECT 1 FROM dispatch_attempts x WHERE x.room_id=d.room_id "
-        "AND x.result_msg_id=d.msg_id AND x.outcome_type='human_confirmed') "
-        "AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id) "
-        "ORDER BY d.created_at DESC, d.rowid DESC",
-        (rid,),
-    ).fetchall()
-    for did, vid, chk in auto_dec:
-        if decision_kind_from_check(chk) == "approve":
-            return True, "", {"sourceRoomId": rid, "sourceBatchId": "", "sourceDecisionId": did, "sourceVersionId": vid}
+    # 4) 仅提供 sourceRoomId 时，必须存在当前有效的显式人工批准决定（仅任务完成而无人工批准不得设为推荐）
+    appr_did, appr_vid = _find_active_approval()
+    if appr_did:
+        return True, "", {"sourceRoomId": rid, "sourceBatchId": "", "sourceDecisionId": appr_did, "sourceVersionId": appr_vid}
 
-    for (bid,) in conn.execute("SELECT batch_id FROM workflow_plans WHERE room_id=? ORDER BY rowid DESC", (rid,)).fetchall():
-        stats = conn.execute(
-            "SELECT COUNT(*), SUM(CASE WHEN COALESCE(j.status,'')='completed' THEN 1 ELSE 0 END) "
-            "FROM collaboration_assignments a LEFT JOIN dispatch_jobs j ON j.job_id=a.job_id "
-            "WHERE a.room_id=? AND a.batch_id=?",
-            (rid, bid),
-        ).fetchone()
-        if stats and int(stats[0] or 0) > 0 and int(stats[1] or 0) == int(stats[0] or 0):
-            return True, "", {"sourceRoomId": rid, "sourceBatchId": bid, "sourceDecisionId": "", "sourceVersionId": ""}
-
-    return False, "来源空间尚无已通过正式验收的流程或成果批准决定，无法设为推荐模板", {}
+    return False, "来源空间尚无已通过正式人工批准的验收决定，无法设为推荐模板", {}
 
 
 def save_template_in_tx(store, body):

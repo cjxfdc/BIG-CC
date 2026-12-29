@@ -636,18 +636,40 @@ def commit_assembly_in_tx(store, rid, body):
     attempt_id = _clean(body.get("attemptId"), 80)
     message_id = _clean(body.get("messageId"), 80)
 
-    # R08: 核实是否绑定了真实的已派单尝试或已发送消息；仅预览或组装绝不得显示为已发送！
+    # R08: 核实是否绑定了真实的已派单尝试（且不得早于本次纳入的最新记忆创建时间）；仅预览、组装或传入无派单的旧消息绝不得显示为已发送！
+    mem_ids = [x["id"] for x in (preview.get("included") or []) if x.get("kind") == "memory" and x.get("id")]
+    latest_mem_at = 0
+    if mem_ids:
+        placeholders = ",".join("?" for _ in mem_ids)
+        row_m = store.conn.execute(
+            f"SELECT MAX(created_at) FROM memory_entries WHERE id IN ({placeholders})",
+            tuple(mem_ids),
+        ).fetchone()
+        latest_mem_at = int(row_m[0] or 0) if row_m else 0
+
     has_real_dispatch = False
     if job_id and attempt_id:
-        has_real_dispatch = bool(store.conn.execute(
-            "SELECT 1 FROM dispatch_attempts WHERE room_id=? AND job_id=? AND attempt_id=?",
+        arow = store.conn.execute(
+            "SELECT created_at, COALESCE(started_at, 0) FROM dispatch_attempts WHERE room_id=? AND job_id=? AND attempt_id=?",
             (rid, job_id, attempt_id),
-        ).fetchone())
+        ).fetchone()
+        if arow:
+            att_ts = max(int(arow[0] or 0), int(arow[1] or 0))
+            if not latest_mem_at or att_ts >= latest_mem_at:
+                has_real_dispatch = True
     elif message_id:
-        has_real_dispatch = bool(store.conn.execute(
-            "SELECT 1 FROM messages WHERE room_id=? AND msg_id=?",
-            (rid, message_id),
-        ).fetchone())
+        # 仅当该消息实际关联到真实派单尝试，且派单尝试时间不早于本次纳入的最新记忆时，才可认定已通过系统外发
+        arow = store.conn.execute(
+            "SELECT a.created_at, COALESCE(a.started_at, 0) FROM dispatch_attempts a "
+            "JOIN dispatch_jobs j ON j.job_id=a.job_id "
+            "WHERE a.room_id=? AND (j.trigger_msg_id=? OR a.result_msg_id=?) "
+            "ORDER BY a.created_at DESC LIMIT 1",
+            (rid, message_id, message_id),
+        ).fetchone()
+        if arow:
+            att_ts = max(int(arow[0] or 0), int(arow[1] or 0))
+            if not latest_mem_at or att_ts >= latest_mem_at:
+                has_real_dispatch = True
 
     surface = _clean(body.get("surface") or "desktop", 32)
     is_ext_relay = bool(body.get("externalRelay"))
