@@ -1,0 +1,836 @@
+# -*- coding: utf-8 -*-
+"""2.7.2.0 整改复审与成本控制（问题清单、增强影响预览、局部执行、分项额度、防空转、原子预算与急停）。"""
+import hashlib
+import json
+import re
+import secrets
+import time
+
+from agentchat_comparison import extract
+
+
+def _now_ms():
+    return int(time.time() * 1000)
+
+
+def _jdump(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _clean(val, limit=2000):
+    return str(val or "").strip()[:limit]
+
+
+def ensure_remediation_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS remediation_issues (
+            id TEXT PRIMARY KEY,
+            room_id TEXT NOT NULL,
+            batch_id TEXT NOT NULL DEFAULT '',
+            issue_no TEXT NOT NULL,
+            version_id TEXT NOT NULL DEFAULT '',
+            location_key TEXT NOT NULL DEFAULT '',
+            quote TEXT NOT NULL DEFAULT '',
+            impact TEXT NOT NULL DEFAULT '',
+            requirement TEXT NOT NULL DEFAULT '',
+            owner_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            needs_relocation INTEGER NOT NULL DEFAULT 0,
+            history_json TEXT NOT NULL DEFAULT '[]',
+            close_evidence_json TEXT NOT NULL DEFAULT '{}',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE(room_id, batch_id, issue_no)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS room_budget_pools (
+            room_id TEXT PRIMARY KEY,
+            max_dispatches INTEGER NOT NULL DEFAULT 0,
+            used_dispatches INTEGER NOT NULL DEFAULT 0,
+            min_required INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS spin_guards (
+            room_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            last_fingerprint TEXT NOT NULL DEFAULT '',
+            no_progress_rounds INTEGER NOT NULL DEFAULT 0,
+            paused INTEGER NOT NULL DEFAULT 0,
+            pause_reason TEXT NOT NULL DEFAULT '',
+            latest_round_seq INTEGER NOT NULL DEFAULT 1,
+            history_json TEXT NOT NULL DEFAULT '[]',
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (room_id, scope_key)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS remediation_operations (
+            room_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            batch_id TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (room_id, operation_id)
+        )
+    """)
+
+
+# ==================== 72-01 问题清单（沿用 P# 编号、跨版迁移保留历史、禁整改说明代关闭证据） ====================
+def create_issue_in_tx(store, rid, body):
+    if not store.room(rid):
+        raise LookupError("空间不存在")
+    conn = store.conn
+    batch_id = _clean(body.get("batchId"), 80)
+    version_id = _clean(body.get("versionId"), 80)
+    loc_key = _clean(body.get("locationKey"), 80)
+    quote = _clean(body.get("quote"), 1000)
+    impact = _clean(body.get("impact"), 500)
+    requirement = _clean(body.get("requirement"), 1000)
+    owner_id = _clean(body.get("ownerId"), 80)
+    if not requirement:
+        raise ValueError("整改要求不能为空")
+    if version_id:
+        store.artifacts.file(rid, version_id)
+    if owner_id and not any(m["id"] == owner_id for m in store.members(rid)):
+        raise ValueError("责任人不属于当前空间成员")
+
+    issue_no = _clean(body.get("issueNo"), 32)
+    if not issue_no:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM remediation_issues WHERE room_id=? AND batch_id=?", (rid, batch_id)
+        ).fetchone()[0]
+        issue_no = f"P{cnt + 1}"
+    now = _now_ms()
+    iid = "iss_" + secrets.token_hex(8)
+    hist = [{
+        "at": now, "action": "created", "versionId": version_id,
+        "locationKey": loc_key, "quote": quote,
+    }]
+    conn.execute(
+        "INSERT INTO remediation_issues(id,room_id,batch_id,issue_no,version_id,location_key,quote,"
+        "impact,requirement,owner_id,status,needs_relocation,history_json,close_evidence_json,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (iid, rid, batch_id, issue_no, version_id, loc_key, quote, impact, requirement, owner_id,
+         "open", 0, _jdump(hist), "{}", now, now),
+    )
+    return _read_issue(conn, rid, iid)
+
+
+def _read_issue(conn, rid, iid):
+    row = conn.execute(
+        "SELECT id,room_id,batch_id,issue_no,version_id,location_key,quote,impact,requirement,owner_id,"
+        "status,needs_relocation,history_json,close_evidence_json,created_at,updated_at "
+        "FROM remediation_issues WHERE room_id=? AND id=?", (rid, iid),
+    ).fetchone()
+    if not row:
+        raise LookupError("问题项不存在")
+    return {
+        "id": row[0], "roomId": row[1], "batchId": row[2], "issueNo": row[3],
+        "versionId": row[4], "locationKey": row[5], "quote": row[6],
+        "impact": row[7], "requirement": row[8], "ownerId": row[9],
+        "status": row[10], "needsRelocation": bool(row[11]),
+        "history": json.loads(row[12] or "[]"),
+        "closeEvidence": json.loads(row[13] or "{}"),
+        "createdAt": row[14], "updatedAt": row[15],
+    }
+
+
+def list_issues(store, rid, batch_id=""):
+    with store.lock:
+        if not store.room(rid):
+            raise LookupError("空间不存在")
+        sql = "SELECT id FROM remediation_issues WHERE room_id=?"
+        args = [rid]
+        if batch_id:
+            sql += " AND batch_id=?"
+            args.append(batch_id)
+        sql += " ORDER BY created_at ASC"
+        ids = [r[0] for r in store.conn.execute(sql, args).fetchall()]
+        return [_read_issue(store.conn, rid, i) for i in ids]
+
+
+def migrate_issue_in_tx(store, rid, issue_id, new_version_id, *, relocated_key="", relocated_quote=""):
+    """问题随新版本迁移：保留历史版本与原定位，位置不明时标记 needsRelocation=True 须人工重定位。"""
+    conn = store.conn
+    cur = _read_issue(conn, rid, issue_id)
+    new_path = store.artifacts.file(rid, new_version_id)
+    items, _, _ = extract(new_path)
+
+    target_key = _clean(relocated_key, 80) or cur["locationKey"]
+    needs_reloc = False
+    new_quote = cur["quote"]
+    if relocated_key:
+        if target_key not in items:
+            raise ValueError("重定位位置不存在于新版文件")
+        if relocated_quote and relocated_quote not in items[target_key][1]:
+            raise ValueError("重定位原文与新版内容不匹配")
+        new_quote = items[target_key][1][:1000]
+        needs_reloc = False
+    else:
+        if not target_key or target_key not in items or (cur["quote"] and cur["quote"] not in items[target_key][1]):
+            needs_reloc = True
+
+    now = _now_ms()
+    hist = list(cur["history"])
+    hist.append({
+        "at": now, "action": "migrated",
+        "fromVersionId": cur["versionId"], "fromLocationKey": cur["locationKey"], "fromQuote": cur["quote"],
+        "toVersionId": new_version_id, "toLocationKey": target_key,
+        "needsRelocation": needs_reloc,
+    })
+    conn.execute(
+        "UPDATE remediation_issues SET version_id=?, location_key=?, quote=?, needs_relocation=?, "
+        "history_json=?, updated_at=? WHERE room_id=? AND id=?",
+        (new_version_id, target_key, new_quote, 1 if needs_reloc else 0, _jdump(hist), now, rid, issue_id),
+    )
+    return _read_issue(conn, rid, issue_id)
+
+
+_VALUE_CHANGE_PATTERNS = (
+    re.compile(r"(?:把|将|由|从)\s*(.+?)\s*(?:改为|修改为|调整为|更正为|变更为|更新为|换成|替换为)\s*(.+?)(?:[。，,;；！!]|$)"),
+    re.compile(r"(?:改为|修改为|调整为|更正为|变更为|更新为|应为)\s*(.+?)(?:[。，,;；！!]|$)"),
+)
+
+
+def _norm_ws(s):
+    return re.sub(r"\s+", " ", str(s or "").strip())
+
+
+def _extract_value_change_target(requirement):
+    """识别改值类整改要求中的目标金额/数值（如“把 1280 万元改为 1320 万元”）。"""
+    from agentchat_office_evidence import parse_number_and_unit, _MONEY_UNIT_SCALE
+    req = str(requirement or "").strip()
+    if not req:
+        return None
+    target_seg = ""
+    for pat in _VALUE_CHANGE_PATTERNS:
+        m = pat.search(req)
+        if m:
+            target_seg = m.group(m.lastindex).strip()
+            break
+    if not target_seg:
+        return None
+    parsed = parse_number_and_unit(target_seg)
+    if not parsed:
+        return None
+    if parsed["unit"] in _MONEY_UNIT_SCALE:
+        norm_key = (parsed["decimal"] * _MONEY_UNIT_SCALE[parsed["unit"]], "元", parsed["currency"] or "CNY")
+    else:
+        norm_key = (parsed["decimal"], parsed["unit"], parsed["currency"] or "")
+    return {"raw": parsed["rawToken"], "parsed": parsed, "normKey": norm_key}
+
+
+def _quote_contains_target(text, target_info):
+    """判断给定证据文本中是否包含目标数值及等价单位。"""
+    from agentchat_office_evidence import _AMOUNT_RE, parse_number_and_unit, _MONEY_UNIT_SCALE
+    want_key = target_info["normKey"]
+    want_dec = target_info["parsed"]["decimal"]
+    want_unit = target_info["parsed"]["unit"]
+    for m in _AMOUNT_RE.finditer(str(text or "")):
+        p = parse_number_and_unit(m.group(0))
+        if not p:
+            continue
+        if p["unit"] in _MONEY_UNIT_SCALE:
+            k = (p["decimal"] * _MONEY_UNIT_SCALE[p["unit"]], "元", p["currency"] or "CNY")
+        else:
+            k = (p["decimal"], p["unit"], p["currency"] or "")
+        if k == want_key:
+            return True
+        if not want_unit and p["decimal"] == want_dec:
+            return True
+    return False
+
+
+def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=True):
+    """72-01/72-03/R03: 关闭问题必须具备证明目标变化的新证据且由获授权者放行；原句未变仍待整改，人工豁免另行记录。"""
+    if not authorized:
+        raise PermissionError("仅获授权审校/负责人可执行关闭放行")
+    conn = store.conn
+    cur = _read_issue(conn, rid, issue_id)
+    if cur["needsRelocation"]:
+        raise ValueError("问题位置在新版中尚未人工重定位，禁止关闭")
+    ev_vid = _clean(body.get("verifiedVersionId"), 80)
+    ev_loc = _clean(body.get("verifiedLocationKey"), 80)
+    ev_quote = _clean(body.get("verifiedQuote"), 1000)
+    explanation = _clean(body.get("explanation"), 1000)
+    if not ev_vid or not ev_loc or not ev_quote:
+        raise ValueError("整改说明不能代替关闭证据，必须提供经核验的新版文件版本、定位及原文证据")
+    # 校验关闭证据真实存在于对应留存快照的对应位置
+    v_path = store.artifacts.file(rid, ev_vid)
+    items, _, _ = extract(v_path)
+    if ev_loc not in items or ev_quote not in items[ev_loc][1]:
+        raise ValueError("所提供的关闭证据与留存版本原文不符，已拒绝关闭")
+
+    # R03: 与问题创建时的整改前原句及版本比对，防止原句未改直接关单
+    created_rec = next((h for h in (cur.get("history") or []) if h.get("action") == "created"), None) or {}
+    orig_vid = str(created_rec.get("versionId") or cur.get("versionId") or "").strip()
+    orig_loc = str(created_rec.get("locationKey") or cur.get("locationKey") or "").strip()
+    orig_quote = str(created_rec.get("quote") or cur.get("quote") or "").strip()
+    norm_orig = _norm_ws(orig_quote)
+    norm_ev = _norm_ws(ev_quote)
+    norm_line = _norm_ws(items[ev_loc][1])
+
+    if norm_orig and (norm_ev == norm_orig or (ev_vid == orig_vid and ev_loc == orig_loc and norm_line == norm_orig)):
+        raise ValueError("关闭证据与整改前原句完全一致，未能证明目标已变化，问题仍待整改；若确需豁免请使用人工豁免接口另行记录")
+
+    target_info = _extract_value_change_target(cur.get("requirement"))
+    if target_info is not None:
+        if orig_vid and ev_vid == orig_vid and ev_loc == orig_loc:
+            raise ValueError("改值类问题须提供修改后的新留存版本证据，同一旧版本原位置不可直接关单")
+        if not _quote_contains_target(ev_quote, target_info):
+            raise ValueError(
+                f"关闭证据未体现目标数值变化（要求改为「{target_info['raw']}」），问题仍待整改；若确需豁免请另行记录人工豁免"
+            )
+    elif orig_vid and ev_vid == orig_vid and ev_loc == orig_loc and orig_quote and orig_quote in items[ev_loc][1]:
+        raise ValueError("提交的是整改前同一版本同一位置的未变内容，未能证明完成整改，问题仍待整改")
+
+    now = _now_ms()
+    close_ev = {
+        "verifiedVersionId": ev_vid, "verifiedLocationKey": ev_loc,
+        "verifiedQuote": ev_quote, "explanation": explanation,
+        "reviewer": actor, "closedAt": now,
+    }
+    hist = list(cur["history"])
+    hist.append({"at": now, "action": "closed", "reviewer": actor, "verifiedVersionId": ev_vid, "verifiedLocationKey": ev_loc})
+    conn.execute(
+        "UPDATE remediation_issues SET status='closed', close_evidence_json=?, history_json=?, updated_at=? "
+        "WHERE room_id=? AND id=?",
+        (_jdump(close_ev), _jdump(hist), now, rid, issue_id),
+    )
+    return _read_issue(conn, rid, issue_id)
+
+
+def waive_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=True):
+    """R03: 人工豁免另行记录（status='waived'），绝不混同为已完成整改关闭。"""
+    if not authorized:
+        raise PermissionError("仅获授权审校/负责人可执行人工豁免")
+    reason = _clean(body.get("reason") or body.get("waiverReason"), 1000)
+    if not reason:
+        raise ValueError("人工豁免必须填写明确的豁免原因")
+    conn = store.conn
+    cur = _read_issue(conn, rid, issue_id)
+    now = _now_ms()
+    waiver_ev = {
+        "waived": True,
+        "reason": reason,
+        "reviewer": actor,
+        "waivedAt": now,
+    }
+    hist = list(cur["history"])
+    hist.append({"at": now, "action": "waived", "reviewer": actor, "reason": reason})
+    conn.execute(
+        "UPDATE remediation_issues SET status='waived', close_evidence_json=?, history_json=?, updated_at=? "
+        "WHERE room_id=? AND id=?",
+        (_jdump(waiver_ev), _jdump(hist), now, rid, issue_id),
+    )
+    return _read_issue(conn, rid, issue_id)
+
+
+# ==================== 72-02 / 72-03 增强影响预览与局部执行 ====================
+def remediation_impact_preview(store, rid, body):
+    """区分直接、间接受影响、不变可沿用、影响不明（禁止自动沿用）；允许用户扩大范围，禁止移除必要依赖。"""
+    batch_id = _clean(body.get("batchId"), 80)
+    changed_root = _clean(body.get("root") or body.get("changedTaskId"), 80)
+    changed_vid = _clean(body.get("changedVersionId") or body.get("versionId"), 80)
+    changed_fields = [str(f).strip() for f in (body.get("changedFields") or []) if str(f).strip()]
+    expand_tasks = [str(t).strip() for t in (body.get("expandTasks") or []) if str(t).strip()]
+    explicit_selected = body.get("selected")
+
+    with store.lock:
+        if not store.room(rid):
+            raise LookupError("空间不存在")
+        plan = store.collaboration._workflow_plan(rid, batch_id)
+        if not plan.get("tasks"):
+            raise LookupError("找不到对应的原分工批次")
+        tasks = {t["id"]: t for t in plan["tasks"]}
+        rows = store.conn.execute(
+            "SELECT a.item_id, a.agent_id, a.dependencies, a.job_id, COALESCE(j.status,'waiting'), "
+            "COALESCE(j.result_msg_id,'') FROM collaboration_assignments a "
+            "LEFT JOIN dispatch_jobs j ON j.job_id=a.job_id "
+            "WHERE a.room_id=? AND a.batch_id=? ORDER BY a.rowid",
+            (rid, batch_id),
+        ).fetchall()
+        by_id = {r[0]: {"agentId": r[1], "deps": json.loads(r[2] or "[]"), "jobId": r[3], "status": r[4], "resultMsgId": r[5]} for r in rows}
+
+        # 确定直接受影响任务
+        direct = set()
+        if changed_root and changed_root in tasks:
+            direct.add(changed_root)
+        if changed_vid:
+            for tid, t in tasks.items():
+                if changed_vid in (t.get("inputVersionIds") or []) or changed_vid in (t.get("inputs") or ""):
+                    direct.add(tid)
+                jid = by_id.get(tid, {}).get("jobId") or ""
+                if jid and store.conn.execute(
+                    "SELECT 1 FROM work_submissions WHERE job_id=? AND version_id=?", (jid, changed_vid)
+                ).fetchone():
+                    direct.add(tid)
+        if changed_fields:
+            for tid, t in tasks.items():
+                if any(cf in (t.get("prompt") or "") or cf in (t.get("inputs") or "") for cf in changed_fields):
+                    direct.add(tid)
+
+        # 传播间接受影响任务（严格沿 dependsOn）
+        indirect = set()
+        frontier = set(direct)
+        while True:
+            nxt = {
+                tid for tid, info in by_id.items()
+                if tid not in direct and tid not in indirect and any(d in frontier for d in info["deps"])
+            }
+            if not nxt:
+                break
+            indirect |= nxt
+            frontier |= nxt
+
+        required_set = direct | indirect
+        # 检查每个未受影响任务的依据完整性：若版本损坏/原消息缺失/状态非完成 -> 归为 unknown（影响不明，禁止直接沿用！）
+        unknown = set()
+        unaffected = set()
+        unknown_reasons = {}
+        for tid, t in tasks.items():
+            if tid in required_set:
+                continue
+            info = by_id.get(tid) or {}
+            reasons = []
+            if info.get("status") != "completed" or not info.get("resultMsgId"):
+                reasons.append("原任务尚未完成或缺少交付依据")
+            else:
+                # 检查输入留存版本是否仍然可读完整
+                for iv in (t.get("inputVersionIds") or []):
+                    try:
+                        store.artifacts.file(rid, iv)
+                    except Exception:
+                        reasons.append(f"依赖输入版本 {iv} 已失效或不可读")
+                # 检查原结果消息是否仍存在（未被撤回）
+                if not store.conn.execute(
+                    "SELECT 1 FROM messages WHERE room_id=? AND msg_id=?", (rid, info["resultMsgId"])
+                ).fetchone():
+                    reasons.append("原交付消息已不可用")
+            if body.get("unknownImpactTasks") and tid in (body.get("unknownImpactTasks") or []):
+                reasons.append("存在未登记的外部依赖或影响范围不明")
+            if reasons:
+                unknown.add(tid)
+                unknown_reasons[tid] = "；".join(reasons)
+            else:
+                unaffected.add(tid)
+
+    # 校验用户选择的范围：允许扩大，禁止移除必要受影响依赖或直接沿用 unknown 项
+    blocks = []
+    if isinstance(explicit_selected, list):
+        selected = [tid for tid in tasks if tid in explicit_selected]
+        missing_req = sorted(required_set - set(selected))
+        if missing_req:
+            blocks.append(f"移除必要受影响任务/依赖（{'、'.join(missing_req)}）将导致结果不一致，已阻断，请重新校验或保留全部必选依赖")
+    else:
+        selected = [tid for tid in tasks if tid in (required_set | set(expand_tasks))]
+
+    # 影响不明的任务：如果既未选中重做、又要被作为前置沿用，则禁止直接沿用
+    reused_accepted = []
+    unknown_blocked = []
+    for tid in tasks:
+        if tid in selected:
+            continue
+        if tid in unknown:
+            unknown_blocked.append({"itemId": tid, "reason": unknown_reasons[tid], "canReuse": False})
+            blocks.append(f"任务「{tid}」影响不明（{unknown_reasons[tid]}），禁止直接沿用，请核对或纳入重做范围")
+        else:
+            info = by_id[tid]
+            reused_accepted.append({
+                "itemId": tid, "jobId": info["jobId"], "resultMsgId": info["resultMsgId"],
+                "canReuse": True, "note": "未受本次变更影响，完整保留原验收结论并复用",
+            })
+
+    items_view = []
+    for tid in tasks:
+        cat = "direct" if tid in direct else ("indirect" if tid in indirect else ("unknown" if tid in unknown else "unaffected"))
+        items_view.append({
+            "itemId": tid, "impactLevel": cat, "selected": tid in selected,
+            "canReuse": cat == "unaffected",
+            "reason": unknown_reasons.get(tid, ""),
+            "dependsOn": by_id[tid]["deps"],
+        })
+
+    min_calls = len(selected)
+    max_calls = sum(int(tasks[tid].get("budget") or 1) for tid in selected)
+    # 检查预算缺口
+    pool = get_room_budget_pool(store, rid)
+    shortfall = 0
+    if pool["maxDispatches"] > 0 and min_calls > pool["remainingDispatches"]:
+        shortfall = min_calls - pool["remainingDispatches"]
+        blocks.append(f"空间派单预算不足：至少需要 {min_calls} 单，当前仅剩 {pool['remainingDispatches']} 单（缺口 {shortfall} 单）")
+
+    tok = hashlib.sha256(_jdump({
+        "batchId": batch_id, "selected": selected, "reused": [r["itemId"] for r in reused_accepted],
+        "unknown": [u["itemId"] for u in unknown_blocked],
+    }).encode("utf-8")).hexdigest()[:24]
+
+    return {
+        "readOnly": True,
+        "batchId": batch_id,
+        "direct": sorted(direct),
+        "indirect": sorted(indirect),
+        "unaffected": sorted(unaffected),
+        "unknown": unknown_blocked,
+        "selected": selected,
+        "reusedAccepted": reused_accepted,
+        "items": items_view,
+        "estimatedMinCalls": min_calls,
+        "estimatedMaxCalls": max_calls,
+        "budgetShortfall": shortfall,
+        "blocked": blocks,
+        "canExecute": len(blocks) == 0 and len(selected) > 0,
+        "previewToken": tok,
+    }
+
+
+def execute_scoped_remediation_in_tx(store, rid, body, *, actor="我", authorized=True):
+    """72-03 / R04: 局部执行新批次：事务内先查重（重试返回原批次、同号异参拒绝），原子扣减预算并持久化操作记录。"""
+    if not authorized:
+        raise PermissionError("仅获授权审校/负责人可放行局部整改执行")
+    conn = store.conn
+    op_id = _clean(body.get("operationId") or body.get("clientRequestId"), 120)
+    req_fp = hashlib.sha256(_jdump({
+        "batchId": _clean(body.get("batchId"), 80),
+        "root": _clean(body.get("root") or body.get("changedTaskId"), 80),
+        "changedVersionId": _clean(body.get("changedVersionId") or body.get("versionId"), 80),
+        "changedFields": [str(f).strip() for f in (body.get("changedFields") or []) if str(f).strip()],
+        "expandTasks": [str(t).strip() for t in (body.get("expandTasks") or []) if str(t).strip()],
+        "selected": body.get("selected") if isinstance(body.get("selected"), list) else None,
+        "unknownImpactTasks": body.get("unknownImpactTasks") if isinstance(body.get("unknownImpactTasks"), list) else None,
+        "previewToken": _clean(body.get("previewToken"), 80),
+    }).encode("utf-8")).hexdigest()
+
+    # R04: 事务内先查重——重试返回原批次，同号异参立即 409 拒绝，并发与重启后均只占用一次额度
+    if op_id:
+        prior_op = conn.execute(
+            "SELECT request_hash, result_json FROM remediation_operations WHERE room_id=? AND operation_id=?",
+            (rid, op_id),
+        ).fetchone()
+        if prior_op:
+            if prior_op[0] != req_fp:
+                raise ValueError("operation_conflict: 同一操作编号（operationId）已用于不同参数的整改确认请求，已拒绝重复执行")
+            saved_res = json.loads(prior_op[1])
+            saved_res["idempotent"] = True
+            return saved_res
+
+    pv = remediation_impact_preview(store, rid, body)
+    if str(body.get("previewToken") or "").strip() != pv["previewToken"]:
+        raise ValueError("影响预览已变化，请重新生成预览")
+    if not pv["canExecute"]:
+        raise ValueError("；".join(pv["blocked"]) or "当前不满足局部执行条件")
+
+    parent = pv["batchId"]
+    selected = pv["selected"]
+    plan = store.collaboration._workflow_plan(rid, parent)
+    members = store.collaboration._members(rid)
+    tasks = [dict(t) for t in plan["tasks"] if t["id"] in selected]
+    # 校验成员状态
+    for t in tasks:
+        if t["agentId"] not in members or store.get_agent_guard(rid, t["agentId"]).get("paused"):
+            raise ValueError(f"任务「{t['id']}」负责人不可用或已暂停")
+
+    new_batch = "batch_" + secrets.token_hex(8)
+    reused_map = {r["itemId"]: r for r in pv["reusedAccepted"]}
+    # 创建新批次（原 parent 批次记录原样保留，绝不覆盖！）
+    new_plan = dict(plan, tasks=tasks, parentBatchId=parent, reusedAccepted=pv["reusedAccepted"], authorizedBy=actor)
+    conn.execute("INSERT INTO workflow_plans VALUES(?,?,?)", (new_batch, rid, _jdump(new_plan)))
+    for t in tasks:
+        tid = t["id"]
+        # 仅保留在本新批次内的内部依赖；指向未变已验收前置的依赖转为只读上下文来源
+        inner_deps = [d for d in (t.get("dependsOn") or []) if d in selected]
+        reused_refs = [reused_map[d] for d in (t.get("dependsOn") or []) if d in reused_map]
+        reused_note = ""
+        if reused_refs:
+            reused_note = "\n\n沿用未变已验收前置：" + "、".join(f"{r['itemId']}({r['resultMsgId']})" for r in reused_refs)
+        old_row = conn.execute(
+            "SELECT sources FROM collaboration_assignments WHERE room_id=? AND batch_id=? AND item_id=?",
+            (rid, parent, tid),
+        ).fetchone()
+        src_json = old_row[0] if old_row else "[]"
+        conn.execute(
+            "INSERT INTO collaboration_assignments(batch_id,item_id,room_id,agent_id,prompt,"
+            "inputs,deliverable,dependencies,sources,member_version,nodes) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (new_batch, tid, rid, t["agentId"], t["prompt"] + reused_note, t.get("inputs", ""),
+             t.get("deliverable", ""), _jdump(inner_deps), src_json,
+             members[t["agentId"]]["memberConfigVer"], _jdump(t.get("nodes", []))),
+        )
+    jobs = store.collaboration._release_ready(rid, new_batch)
+    result = {
+        "ok": True,
+        "batchId": new_batch,
+        "parentBatchId": parent,
+        "selected": selected,
+        "reusedAccepted": pv["reusedAccepted"],
+        "jobIds": jobs,
+        "originalBatchPreserved": True,
+    }
+    if op_id:
+        conn.execute(
+            "INSERT INTO remediation_operations(room_id,operation_id,request_hash,batch_id,result_json,created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (rid, op_id, req_fp, new_batch, _jdump(result), _now_ms()),
+        )
+    return result
+
+
+# ==================== 72-04 分开说明额度（重试不虚增逻辑派单，未知成本不填零） ====================
+def get_room_budget_pool(store, rid):
+    with store.lock:
+        row = store.conn.execute(
+            "SELECT max_dispatches, used_dispatches, min_required, updated_at FROM room_budget_pools WHERE room_id=?",
+            (rid,),
+        ).fetchone()
+    if not row:
+        return {"maxDispatches": 0, "usedDispatches": 0, "remainingDispatches": None, "minRequired": 0, "updatedAt": 0}
+    mx, used, mn, uat = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+    return {
+        "maxDispatches": mx,
+        "usedDispatches": used,
+        "remainingDispatches": max(0, mx - used) if mx > 0 else None,
+        "minRequired": mn,
+        "updatedAt": uat,
+    }
+
+
+def configure_room_budget_in_tx(store, rid, max_dispatches, *, min_required=0, reset_used=False):
+    if not store.room(rid):
+        raise LookupError("空间不存在")
+    mx = max(0, min(int(max_dispatches or 0), 10000))
+    mn = max(0, min(int(min_required or 0), 10000))
+    cur = store.conn.execute("SELECT used_dispatches FROM room_budget_pools WHERE room_id=?", (rid,)).fetchone()
+    used = 0 if (reset_used or not cur) else int(cur[0])
+    now = _now_ms()
+    store.conn.execute(
+        "INSERT OR REPLACE INTO room_budget_pools(room_id, max_dispatches, used_dispatches, min_required, updated_at) "
+        "VALUES(?,?,?,?,?)",
+        (rid, mx, used, mn, now),
+    )
+    return {
+        "roomId": rid, "maxDispatches": mx, "usedDispatches": used,
+        "remainingDispatches": max(0, mx - used) if mx > 0 else None,
+        "minRequired": mn,
+    }
+
+
+def consume_budget_in_tx(conn, rid, count=1):
+    """72-06: 事务内原子检查与扣减空间派单预算，确保并发竞争时绝不超扣；重启后从 SQLite 持久延续。"""
+    n = max(1, int(count or 1))
+    row = conn.execute(
+        "SELECT max_dispatches, used_dispatches FROM room_budget_pools WHERE room_id=?", (rid,)
+    ).fetchone()
+    if not row:
+        return {"ok": True, "limited": False}
+    mx, used = int(row[0]), int(row[1])
+    if mx <= 0:
+        # 仅统计已用，不限制上限
+        conn.execute(
+            "UPDATE room_budget_pools SET used_dispatches=used_dispatches+?, updated_at=? WHERE room_id=?",
+            (n, _now_ms(), rid),
+        )
+        return {"ok": True, "limited": False, "usedDispatches": used + n}
+    cur = conn.execute(
+        "UPDATE room_budget_pools SET used_dispatches=used_dispatches+?, updated_at=? "
+        "WHERE room_id=? AND used_dispatches+?<=max_dispatches",
+        (n, _now_ms(), rid, n),
+    )
+    if cur.rowcount != 1:
+        rem = max(0, mx - used)
+        return {
+            "ok": False, "limited": True, "shortfall": n - rem,
+            "maxDispatches": mx, "usedDispatches": used, "remainingDispatches": rem,
+            "error": f"派单预算不足（需要 {n} 单，仅剩 {rem} 单，缺口 {n - rem} 单）",
+        }
+    return {
+        "ok": True, "limited": True,
+        "maxDispatches": mx, "usedDispatches": used + n,
+        "remainingDispatches": mx - (used + n),
+    }
+
+
+def get_cost_quota_breakdown(store, server, rid):
+    """72-04: 分项展示流程派单、尝试次数、整改轮次、成员限制、手机直派额度与真实回报用量（未知成本不填零）。"""
+    with store.lock:
+        if not store.room(rid):
+            raise LookupError("空间不存在")
+        c = store.conn
+        workflow_dispatches = c.execute("SELECT COUNT(*) FROM dispatch_jobs WHERE room_id=?", (rid,)).fetchone()[0]
+        attempt_count = c.execute("SELECT COUNT(*) FROM dispatch_attempts WHERE room_id=?", (rid,)).fetchone()[0]
+        retry_attempts = max(0, attempt_count - workflow_dispatches)
+        redo_rounds = c.execute(
+            "SELECT COUNT(*) FROM evidence_rounds WHERE room_id=? AND json_extract(data,'$.kind')='redo'", (rid,)
+        ).fetchone()[0]
+        review_rounds = 0
+        for (raw_r,) in c.execute("SELECT data FROM review_runs WHERE room_id=?", (rid,)).fetchall():
+            try:
+                review_rounds += int(json.loads(raw_r).get("round") or 0)
+            except Exception:
+                pass
+        human_followups = c.execute(
+            "SELECT COUNT(*) FROM messages WHERE room_id=? AND author_type='human' AND simulated=0", (rid,)
+        ).fetchone()[0]
+        members = store.members(rid)
+        usage = store.room_usage_summary(rid, members)
+        member_limits = []
+        for m in members:
+            gd = store.check_guard(rid, m["id"])
+            member_limits.append({
+                "agentId": m["id"], "name": m["name"], "paused": gd["paused"],
+                "maxCallsHour": gd["maxCallsHour"], "callsHour": gd["callsHour"],
+                "remainingCallsHour": (max(0, gd["maxCallsHour"] - gd["callsHour"]) if gd["maxCallsHour"] else None),
+                "maxTokensRoom": gd["maxTokensRoom"], "tokensRoom": gd["tokensRoom"],
+                "remainingTokensRoom": (max(0, gd["maxTokensRoom"] - gd["tokensRoom"]) if gd["maxTokensRoom"] else None),
+                "allowed": gd["allowed"], "reason": gd["reason"],
+            })
+        pool = get_room_budget_pool(store, rid)
+
+    mobile_quota = {}
+    mob = getattr(server, "mobile", None)
+    if mob is not None and hasattr(mob, "_remote_guard_status"):
+        mobile_quota = mob._remote_guard_status()
+
+    # 72-04: 仅显示实际回报的用量，未知真实账单费用绝不填 0！
+    reported_calls = int(usage.get("totalCalls") or 0)
+    reported_tokens = int(usage.get("totalTokens") or 0)
+    return {
+        "roomId": rid,
+        "workflowDispatches": workflow_dispatches,
+        "attemptCount": attempt_count,
+        "retryAttempts": retry_attempts,
+        "retriesInflateDispatches": False,
+        "remediationRounds": redo_rounds + review_rounds,
+        "humanFollowups": human_followups,
+        "memberLimits": member_limits,
+        "mobileDirectQuota": mobile_quota,
+        "roomBudgetPool": pool,
+        "usage": {
+            "reportedCalls": reported_calls,
+            "estimatedTokens": reported_tokens if reported_calls > 0 else None,
+            "actualCostReported": False,
+            "actualCostAmount": None,
+            "costDisplay": "未知（当前接入未回报真实账单费用，不以 0 代替）",
+        },
+    }
+
+
+# ==================== 72-05 制止空转（忽略回执/空回复/重复通知，连续两轮无新增暂停，旧回复不覆盖新轮） ====================
+_RECEIPT_PATTERNS = re.compile(
+    r"^(?:收到|已收到|好的|明白|了解|知道了|ok|ack|roger|done|已完成|重复完成|确认收到|正在处理|稍候|收到任务)[！!。.\s,，~～]*$",
+    re.IGNORECASE,
+)
+
+
+def is_noop_or_receipt_message(text):
+    s = re.sub(r"[@＠][^\s:：,，;；。.!！?？、]+", "", str(text or "")).strip()
+    if not s:
+        return True
+    if _RECEIPT_PATTERNS.fullmatch(s):
+        return True
+    return False
+
+
+def evaluate_spin_in_tx(store, rid, scope_key, *, text="", input_version_ids=None,
+                        evidence_digest="", delivery_text="", round_seq=None):
+    """72-05 / 72-T2: 检查本次轮次是否有实质新增；忽略回执/空回复；连续 2 轮无新增暂停并解释；拒绝旧轮次覆写。"""
+    if not store.room(rid):
+        raise LookupError("空间不存在")
+    sk = _clean(scope_key or "room", 120)
+    conn = store.conn
+    row = conn.execute(
+        "SELECT last_fingerprint, no_progress_rounds, paused, pause_reason, latest_round_seq, history_json "
+        "FROM spin_guards WHERE room_id=? AND scope_key=?",
+        (rid, sk),
+    ).fetchone()
+    last_fp = row[0] if row else ""
+    no_prog = int(row[1]) if row else 0
+    paused = bool(row[2]) if row else False
+    pause_reason = row[3] if row else ""
+    latest_seq = int(row[4]) if row else 1
+    history = json.loads(row[5] or "[]") if row else []
+
+    if round_seq is not None and int(round_seq) < latest_seq:
+        raise ValueError(f"stale_round_reply: 旧轮次回复（第 {round_seq} 轮）不能覆盖当前第 {latest_seq} 轮")
+
+    if paused:
+        return {
+            "scopeKey": sk, "allowed": False, "paused": True,
+            "noProgressRounds": no_prog, "latestRoundSeq": latest_seq,
+            "reason": pause_reason or "已因连续空转暂停，请补充新有效依据后确认继续或终止",
+        }
+
+    is_noop = is_noop_or_receipt_message(text) and is_noop_or_receipt_message(delivery_text)
+    fp_payload = {
+        "inputs": sorted(str(x) for x in (input_version_ids or []) if x),
+        "evidence": str(evidence_digest or "").strip(),
+        "delivery": re.sub(r"\s+", " ", str(delivery_text or text or "").strip())[:1000],
+    }
+    fp = hashlib.sha256(_jdump(fp_payload).encode("utf-8")).hexdigest()[:24]
+
+    no_new_signal = is_noop or (bool(last_fp) and fp == last_fp)
+    now = _now_ms()
+    if no_new_signal:
+        no_prog += 1
+        note = "空回复或回执/状态通知（忽略自动接力）" if is_noop else "与上轮相比无新增输入版本、证据或实质交付变化"
+        history.append({"at": now, "roundSeq": latest_seq, "progress": False, "note": note, "fp": fp})
+        if no_prog >= 2:
+            paused = True
+            pause_reason = f"连续 {no_prog} 轮无新增输入、证据或实质交付变化（{note}），已自动暂停防空转；请补充新有效依据后确认继续，或终止本轮"
+    else:
+        no_prog = 0
+        last_fp = fp
+        history.append({"at": now, "roundSeq": latest_seq, "progress": True, "note": "检测到新增有效进展", "fp": fp})
+
+    history = history[-20:]
+    conn.execute(
+        "INSERT OR REPLACE INTO spin_guards(room_id,scope_key,last_fingerprint,no_progress_rounds,"
+        "paused,pause_reason,latest_round_seq,history_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (rid, sk, last_fp, no_prog, 1 if paused else 0, pause_reason, latest_seq, _jdump(history), now),
+    )
+    return {
+        "scopeKey": sk,
+        "allowed": (not paused) and (not is_noop),
+        "ignoredReceipt": is_noop,
+        "paused": paused,
+        "noProgressRounds": no_prog,
+        "latestRoundSeq": latest_seq,
+        "fingerprint": fp,
+        "reason": pause_reason if paused else ("已忽略回执/空回复，未触发自动接力" if is_noop else "有效进展"),
+    }
+
+
+def resume_spin_with_evidence_in_tx(store, rid, scope_key, *, new_evidence="", new_version_id="", note=""):
+    """补充新有效依据后人工确认继续：推进 latest_round_seq，使旧轮次回复永久失效无法覆盖。"""
+    if not store.room(rid):
+        raise LookupError("空间不存在")
+    sk = _clean(scope_key or "room", 120)
+    ev_txt = _clean(new_evidence, 2000)
+    vid = _clean(new_version_id, 80)
+    if vid:
+        store.artifacts.file(rid, vid)
+    if not vid and is_noop_or_receipt_message(ev_txt):
+        raise ValueError("恢复前必须提供新的有效留存版本或实质依据，不能仅提交空内容或回执")
+
+    conn = store.conn
+    row = conn.execute(
+        "SELECT last_fingerprint, latest_round_seq, history_json FROM spin_guards WHERE room_id=? AND scope_key=?",
+        (rid, sk),
+    ).fetchone()
+    old_fp = row[0] if row else ""
+    next_seq = (int(row[1]) if row else 1) + 1
+    history = json.loads(row[2] or "[]") if row else []
+
+    new_fp = hashlib.sha256(_jdump({"vid": vid, "ev": ev_txt, "seq": next_seq}).encode("utf-8")).hexdigest()[:24]
+    if new_fp == old_fp:
+        raise ValueError("提交的材料与暂停前完全一致，请补充新增依据")
+    now = _now_ms()
+    history.append({"at": now, "roundSeq": next_seq, "progress": True, "note": _clean(note or "补充新依据人工确认恢复", 200), "fp": new_fp})
+    conn.execute(
+        "INSERT OR REPLACE INTO spin_guards(room_id,scope_key,last_fingerprint,no_progress_rounds,"
+        "paused,pause_reason,latest_round_seq,history_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (rid, sk, new_fp, 0, 0, "", next_seq, _jdump(history[-20:]), now),
+    )
+    return {"ok": True, "scopeKey": sk, "paused": False, "latestRoundSeq": next_seq, "fingerprint": new_fp}

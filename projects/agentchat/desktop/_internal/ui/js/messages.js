@@ -250,6 +250,7 @@ function bubble(m) {
   const html = readable ? renderReport(m, open, mark) : renderMd(m.text);
   const delivHtml = renderDeliverableBar(m);
   const routingHtml = renderRoutingBar(m);
+  const taskCardHtml = typeof renderTaskCard === 'function' ? renderTaskCard(m) : '';
   const fold = readable ? '<button class="report-toggle" data-ac-click="toggleReading" aria-expanded="' +
     open + '">' + (open ? '折叠' : '展开') + '</button>' : '';
   const actions = where => `      <div class="msgacts ${where}" role="group" aria-label="消息操作">
@@ -277,7 +278,7 @@ function bubble(m) {
     <div class="mcol">
       <div class="who"><b>${esc(m.authorName)}</b>${role}${sim}${meBadge}${finalBadge}<span class="msg-ts" title="${esc(fmtMsgTime(m.ts, true))}">${esc(fmtMsgTime(m.ts))}</span><span class="seq">#${m.seq}</span></div>
       ${actions("actions-top")}
-      <div class="bubble md">${thoughtHtml}${quoteHtml}${html}${delivHtml}${routingHtml}</div>
+      <div class="bubble md">${thoughtHtml}${quoteHtml}${html}${delivHtml}${routingHtml}${taskCardHtml}</div>
       ${readable ? actions("actions-bottom") : ""}
     </div>
   </div>`;

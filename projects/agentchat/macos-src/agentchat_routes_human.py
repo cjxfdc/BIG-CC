@@ -107,6 +107,8 @@ def get_artifacts(self, server, store, p, q, body):
     if not store.room(rid):
         return self._send(404, {"error": "空间不存在"})
     try:
+        if p.endswith("/checklist"):
+            return self._send(200, store.artifacts.list_delivery_items(rid, job_id=q.get("jobId", [""])[0]))
         if p.endswith("/outputs"):
             from agentchat_outputs import list_outputs
             return self._send(200, list_outputs(store, rid, include_shared=q.get("shared", [""])[0] == "1"))
@@ -123,6 +125,16 @@ def get_artifacts(self, server, store, p, q, body):
         if p.endswith("/compare"):
             return self._send(200, store.artifacts.compare(
                 rid, q.get("first", [""])[0], q.get("second", [""])[0]))
+        if p.endswith("/evidence"):
+            vid = q.get("versionId", [""])[0]
+            sheet = q.get("sheet", [""])[0] or None
+            cell_range = q.get("range", [""])[0] or None
+            hrow = q.get("headerRow", ["1"])[0]
+            hrow_i = int(hrow) if str(hrow).isdigit() else 1
+            kfs = [x.strip() for x in (q.get("keyFields", [""])[0] or "").split(",") if x.strip()]
+            return self._send(200, store.artifacts.extract_evidence(
+                rid, vid, sheet=sheet, cell_range=cell_range, header_row=hrow_i, key_fields=kfs or None,
+            ))
         if p.endswith("/preview"):
             path = store.artifacts.file(rid, q.get("versionId", [""])[0])
             if path.suffix != ".pdf":
@@ -234,6 +246,460 @@ def post_update(self, server, store, p, q, body):
     except UpdateError as exc:
         return self._send(409, {"error": str(exc)})
     return self._send(200, updates.status())
+
+
+def get_planner_brief(self, server, store, p, q, body):
+    from agentchat_planner import get_brief
+    rid = (q.get("room", [""])[0] or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    return self._send(200, {"brief": get_brief(store, rid)})
+
+
+def post_planner(self, server, store, p, q, body):
+    import agentchat_resilience as _res_sw
+    if not _res_sw.is_feature_enabled(store, "planner"):
+        return self._send(503, {"error": "规划功能开关已停用，已回退至原有手工派单与只读历史", "code": "feature_disabled"})
+    import agentchat_planner as planner
+    rid = str(body.get("roomId") or body.get("room") or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    action = p.rsplit("/", 1)[-1]
+    try:
+        if action == "brief":
+            with store.write_transaction():
+                res = planner.save_brief_in_tx(store, rid, body)
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "recommend":
+            return self._send(200, planner.recommend_team(store, rid, body))
+        if action == "preview":
+            return self._send(200, planner.preview_plan(store, rid, body.get("draft")))
+        if action == "change-preview":
+            return self._send(200, planner.plan_change_preview(store, rid, body))
+        if action == "change-apply":
+            with store.write_transaction():
+                res = planner.apply_plan_change_in_tx(store, rid, body)
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "reconfirm":
+            with store.write_transaction():
+                res = planner.reconfirm_held_in_tx(
+                    store, rid, str(body.get("batchId") or ""),
+                    body.get("itemIds") if isinstance(body.get("itemIds"), list) else None,
+                )
+            server.notify_new_message(rid)
+            server.notify_push_pending(rid)
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "revoke":
+            res = planner.revoke_plan(store, rid, body)
+            if not res.get("dryRun"):
+                server_notify_refresh(server, rid)
+            return self._send(200, res)
+        return self._send(404, {"error": "未知计划操作"})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+    except ValueError as exc:
+        return self._send(409, {"error": str(exc)})
+
+
+def post_adjudication(self, server, store, p, q, body):
+    import agentchat_adjudication as adj
+    rid = str(body.get("roomId") or body.get("room") or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    action = p.rsplit("/", 1)[-1]
+    try:
+        if action == "dispute-start":
+            with store.write_transaction():
+                res = adj.start_dispute_round_in_tx(
+                    store.collaboration, rid, str(body.get("batchId") or ""),
+                    fields=body.get("fields") if isinstance(body.get("fields"), list) else None,
+                    max_rounds=body.get("maxRounds", 1),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "dispute-submit":
+            with store.write_transaction():
+                res = adj.submit_dispute_opinion_in_tx(
+                    store.collaboration, rid, str(body.get("batchId") or ""),
+                    str(body.get("taskId") or ""), str(body.get("field") or ""),
+                    value=str(body.get("value") or ""), unit=str(body.get("unit") or ""),
+                    basis=str(body.get("basis") or ""), location=str(body.get("location") or ""),
+                    quote=str(body.get("quote") or ""), change_reason=str(body.get("changeReason") or ""),
+                    keep_original=bool(body.get("keepOriginal")),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "dispute-stop":
+            with store.write_transaction():
+                res = adj.stop_dispute_round_in_tx(
+                    store.collaboration, rid, str(body.get("batchId") or ""),
+                    reason=str(body.get("reason") or ""),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "abort-check":
+            with store.write_transaction():
+                res = adj.abort_incomplete_check_in_tx(
+                    store.collaboration, rid, str(body.get("batchId") or ""),
+                    reason=str(body.get("reason") or ""),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if action == "decision-revise-preview":
+            with store.lock:
+                res = adj.decision_revise_preview(
+                    store.collaboration, rid, str(body.get("decisionId") or ""),
+                    new_choice=str(body.get("choice") or ""),
+                )
+            return self._send(200, res)
+        if action == "decision-revise":
+            with store.write_transaction():
+                res = adj.revise_decision_in_tx(
+                    store.collaboration, rid, str(body.get("decisionId") or ""),
+                    str(body.get("choice") or ""), str(body.get("previewToken") or ""),
+                    reason=str(body.get("reason") or ""), actor=str(body.get("actor") or "我"),
+                )
+            server.notify_new_message(rid)
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        return self._send(404, {"error": "未知裁决操作"})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+    except (ValueError, CollaborationError) as exc:
+        code = exc.status if isinstance(exc, CollaborationError) else 400
+        return self._send(code, {"error": str(exc)})
+
+
+def get_remediation(self, server, store, p, q, body):
+    import agentchat_remediation as rem
+    rid = (q.get("room", [""])[0] or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    try:
+        if p.endswith("/quota"):
+            return self._send(200, rem.get_cost_quota_breakdown(store, server, rid))
+        return self._send(200, {"issues": rem.list_issues(store, rid, batch_id=q.get("batchId", [""])[0])})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+
+
+def post_remediation(self, server, store, p, q, body):
+    import agentchat_remediation as rem
+    rid = str(body.get("roomId") or body.get("room") or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    try:
+        if p.endswith("/issues"):
+            with store.write_transaction():
+                res = rem.create_issue_in_tx(store, rid, body)
+            server_notify_refresh(server, rid)
+            return self._send(200, {"ok": True, "issue": res})
+        if p.endswith("/issues/migrate"):
+            with store.write_transaction():
+                res = rem.migrate_issue_in_tx(
+                    store, rid, str(body.get("issueId") or ""), str(body.get("newVersionId") or ""),
+                    relocated_key=str(body.get("relocatedKey") or ""),
+                    relocated_quote=str(body.get("relocatedQuote") or ""),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, {"ok": True, "issue": res})
+        if p.endswith("/issues/close"):
+            with store.write_transaction():
+                res = rem.close_issue_in_tx(
+                    store, rid, str(body.get("issueId") or ""), body,
+                    actor=str(body.get("actor") or "我"),
+                    authorized=bool(body.get("authorized", True)),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, {"ok": True, "issue": res})
+        if p.endswith("/issues/waive"):
+            with store.write_transaction():
+                res = rem.waive_issue_in_tx(
+                    store, rid, str(body.get("issueId") or ""), body,
+                    actor=str(body.get("actor") or "我"),
+                    authorized=bool(body.get("authorized", True)),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, {"ok": True, "issue": res})
+        if p.endswith("/impact"):
+            return self._send(200, rem.remediation_impact_preview(store, rid, body))
+        if p.endswith("/execute"):
+            with store.write_transaction():
+                res = rem.execute_scoped_remediation_in_tx(
+                    store, rid, body,
+                    actor=str(body.get("actor") or "我"),
+                    authorized=bool(body.get("authorized", True)),
+                )
+            if not res.get("idempotent"):
+                server.notify_new_message(rid)
+                server.notify_push_pending(rid)
+                server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if p.endswith("/budget"):
+            with store.write_transaction():
+                res = rem.configure_room_budget_in_tx(
+                    store, rid, body.get("maxDispatches", 0),
+                    min_required=body.get("minRequired", 0),
+                    reset_used=bool(body.get("resetUsed", False)),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, {"ok": True, **res})
+        if p.endswith("/budget/consume"):
+            with store.write_transaction():
+                res = rem.consume_budget_in_tx(store.conn, rid, body.get("count", 1))
+            return self._send(200 if res.get("ok") else 409, res)
+        if p.endswith("/spin/check"):
+            with store.write_transaction():
+                res = rem.evaluate_spin_in_tx(
+                    store, rid, str(body.get("scopeKey") or "room"),
+                    text=str(body.get("text") or ""),
+                    input_version_ids=body.get("inputVersionIds") if isinstance(body.get("inputVersionIds"), list) else None,
+                    evidence_digest=str(body.get("evidenceDigest") or ""),
+                    delivery_text=str(body.get("deliveryText") or ""),
+                    round_seq=body.get("roundSeq"),
+                )
+            return self._send(200, res)
+        if p.endswith("/spin/resume"):
+            with store.write_transaction():
+                res = rem.resume_spin_with_evidence_in_tx(
+                    store, rid, str(body.get("scopeKey") or "room"),
+                    new_evidence=str(body.get("newEvidence") or ""),
+                    new_version_id=str(body.get("newVersionId") or ""),
+                    note=str(body.get("note") or ""),
+                )
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        return self._send(404, {"error": "未知整改/预算操作"})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+    except PermissionError as exc:
+        return self._send(403, {"error": str(exc)})
+    except (ValueError, ArtifactError, CollaborationError) as exc:
+        msg_s = str(exc)
+        code = exc.status if isinstance(exc, (ArtifactError, CollaborationError)) else (
+            409 if any(k in msg_s for k in ("stale_round_reply", "operation_conflict", "budget_shortfall")) else 400
+        )
+        return self._send(code, {"error": msg_s})
+
+
+def get_memory(self, server, store, p, q, body):
+    import agentchat_memory as mem
+    rid = (q.get("room", [""])[0] or "").strip()
+    if rid and not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    if p.endswith("/impact"):
+        if not rid:
+            return self._send(400, {"error": "请指定空间"})
+        return self._send(200, mem.impact_by_source(store, rid, q.get("sourceId", [""])[0]))
+    return self._send(200, {
+        "entries": mem.list_memories(
+            store, rid,
+            scope=q.get("scope", [""])[0],
+            include_inactive=q.get("all", [""])[0] == "1",
+            query=q.get("q", [""])[0],
+        )
+    })
+
+
+def post_memory(self, server, store, p, q, body):
+    import agentchat_resilience as _res_sw
+    if not _res_sw.is_feature_enabled(store, "memory"):
+        return self._send(503, {"error": "分层记忆开关已停用，已回退至原有上下文模式（只读历史保留）", "code": "feature_disabled"})
+    import agentchat_memory as mem
+    rid = str(body.get("roomId") or body.get("room") or "").strip()
+    if rid and not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    try:
+        if p.endswith("/update"):
+            with store.write_transaction():
+                res = mem.update_memory_in_tx(store, rid, str(body.get("id") or ""), body)
+            if rid:
+                server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if p.endswith("/assemble-preview"):
+            return self._send(200, mem.assemble_context_preview(store, rid, body))
+        if p.endswith("/assemble-commit"):
+            with store.write_transaction():
+                res = mem.commit_assembly_in_tx(store, rid, body)
+            return self._send(200, res)
+        with store.write_transaction():
+            entry = mem.create_memory_in_tx(store, rid, body)
+        if rid:
+            server_notify_refresh(server, rid)
+        return self._send(200, {"ok": True, "entry": entry})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+    except RuntimeError as exc:
+        return self._send(409, {"error": str(exc)})
+    except ValueError as exc:
+        return self._send(400, {"error": str(exc)})
+
+
+def get_templates_v2(self, server, store, p, q, body):
+    import agentchat_templates as tpl
+    rid = (q.get("room", [""])[0] or "").strip()
+    try:
+        if p.endswith("/handoff"):
+            if not rid or not store.room(rid):
+                return self._send(404, {"error": "空间不存在"})
+            return self._send(200, tpl.build_project_handoff(
+                store, server, rid, incoming_agent_id=q.get("agentId", [""])[0],
+            ))
+        if p.endswith("/resume-check"):
+            if not rid or not store.room(rid):
+                return self._send(404, {"error": "空间不存在"})
+            return self._send(200, tpl.resume_project_check(
+                store, rid, batch_id=q.get("batchId", [""])[0],
+            ))
+        return self._send(200, {"templates": tpl.list_templates(store, include_disabled=q.get("all", [""])[0] == "1")})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+
+
+def post_templates_v2(self, server, store, p, q, body):
+    import agentchat_templates as tpl
+    try:
+        if p.endswith("/scan"):
+            return self._send(200, tpl.scan_and_sanitize_template(body))
+        if p.endswith("/upgrade"):
+            with store.write_transaction():
+                res = tpl.upgrade_template_idempotent_in_tx(store, str(body.get("templateId") or ""))
+            return self._send(200, res)
+        if p.endswith("/disable"):
+            with store.write_transaction():
+                res = tpl.disable_or_mark_source_deleted_in_tx(
+                    store, str(body.get("templateId") or ""),
+                    disable=body.get("disabled"),
+                    source_deleted=bool(body.get("sourceDeleted")),
+                )
+            return self._send(200, res)
+        if p.endswith("/apply"):
+            rid = str(body.get("roomId") or body.get("room") or "").strip()
+            with store.write_transaction():
+                res = tpl.apply_template_to_room_in_tx(store, rid, body)
+            return self._send(200, res)
+        with store.write_transaction():
+            res = tpl.save_template_in_tx(store, body)
+        return self._send(200, res)
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+    except ValueError as exc:
+        return self._send(400, {"error": str(exc)})
+
+
+def get_scheduler(self, server, store, p, q, body):
+    import agentchat_scheduler as sched
+    if p.endswith("/workbench"):
+        since = q.get("sinceMs", ["0"])[0]
+        return self._send(200, sched.build_global_workbench(
+            store,
+            owner=q.get("owner", [""])[0],
+            urgency=q.get("urgency", [""])[0],
+            since_ms=int(since) if str(since).isdigit() else 0,
+        ))
+    if p.endswith("/config"):
+        return self._send(200, sched.get_scheduler_config(store))
+    if p.endswith("/decision-cards"):
+        rid = (q.get("room", [""])[0] or "").strip()
+        if not rid or not store.room(rid):
+            return self._send(404, {"error": "空间不存在"})
+        return self._send(200, {"cards": sched.build_decision_cards(store, rid)})
+    if p.endswith("/notifications"):
+        return self._send(200, sched.list_notifications(
+            store, lock_screen=q.get("lockScreen", [""])[0] == "1",
+        ))
+    return self._send(404, {"error": "未知调度查询"})
+
+
+def post_scheduler(self, server, store, p, q, body):
+    import agentchat_resilience as _res_sw
+    if not _res_sw.is_feature_enabled(store, "scheduler"):
+        return self._send(503, {"error": "多项目调度开关已停用，已回退至单空间直接派单", "code": "feature_disabled"})
+    import agentchat_scheduler as sched
+    try:
+        if p.endswith("/config"):
+            with store.write_transaction():
+                res = sched.save_scheduler_config_in_tx(store, body)
+            return self._send(200, {"ok": True, **res})
+        if p.endswith("/tick"):
+            with store.write_transaction():
+                res = sched.schedule_next_batch_in_tx(store, aging_ms=int(body.get("agingMs") or 60000))
+            return self._send(200, res)
+        if p.endswith("/lease/acquire"):
+            rid = str(body.get("roomId") or "").strip()
+            if not rid or not store.room(rid):
+                return self._send(404, {"error": "空间不存在"})
+            with store.write_transaction():
+                res = sched.acquire_file_lease_in_tx(
+                    store, rid, str(body.get("filePath") or ""),
+                    str(body.get("agentId") or ""), str(body.get("attemptId") or ""),
+                    ttl_ms=int(body.get("ttlMs") or 120000),
+                )
+            return self._send(200 if res["acquired"] else 409, res)
+        if p.endswith("/lease/release"):
+            with store.write_transaction():
+                res = sched.release_file_lease_in_tx(
+                    store, str(body.get("roomId") or ""), str(body.get("filePath") or ""),
+                    attempt_id=str(body.get("attemptId") or ""),
+                )
+            return self._send(200, res)
+        if p.endswith("/notifications/enqueue"):
+            rid = str(body.get("roomId") or "").strip()
+            if not rid or not store.room(rid):
+                return self._send(404, {"error": "空间不存在"})
+            with store.write_transaction():
+                res = sched.enqueue_notification_in_tx(
+                    store, rid,
+                    item_type=str(body.get("itemType") or "decision"),
+                    item_id=str(body.get("itemId") or ""),
+                    revision=int(body.get("revision") or 1),
+                    urgency=str(body.get("urgency") or "high"),
+                    title=str(body.get("title") or ""),
+                    body_text=str(body.get("body") or ""),
+                )
+            return self._send(200, res)
+        if p.endswith("/notifications/prefs"):
+            with store.write_transaction():
+                res = sched.save_notification_prefs_in_tx(store, body)
+            return self._send(200, {"ok": True, **res})
+        return self._send(404, {"error": "未知调度操作"})
+    except LookupError as exc:
+        return self._send(404, {"error": str(exc)})
+    except ValueError as exc:
+        return self._send(400, {"error": str(exc)})
+
+
+def get_resilience(self, server, store, p, q, body):
+    import agentchat_resilience as res
+    if p.endswith("/switches"):
+        return self._send(200, {"switches": res.get_feature_switches(store)})
+    if p.endswith("/diagnostics"):
+        return self._send(200, res.build_sanitized_diagnostics(store))
+    if p.endswith("/compat"):
+        caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
+        return self._send(200, res.evaluate_client_capabilities(
+            q.get("hostVersion", ["3.0.0.0"])[0],
+            q.get("clientKind", ["mobile"])[0],
+            q.get("clientVersion", [""])[0],
+            declared_caps=caps,
+        ))
+    return self._send(404, {"error": "未知演练查询"})
+
+
+def post_resilience(self, server, store, p, q, body):
+    import agentchat_resilience as res
+    try:
+        if p.endswith("/switches"):
+            with store.write_transaction():
+                out = res.set_feature_switch_in_tx(store, str(body.get("featureKey") or ""), bool(body.get("enabled", True)))
+            server_notify_refresh(server, "")
+            return self._send(200, out)
+        return self._send(404, {"error": "未知演练操作"})
+    except ValueError as exc:
+        return self._send(400, {"error": str(exc)})
 
 
 def post_rooms_start(self, server, store, p, q, body):
@@ -416,7 +882,72 @@ def post_artifacts_register(self, server, store, p, q, body):
         elif p.endswith("/decide"):
             result = store.artifacts.decide(
                 rid, str(body.get("versionId") or ""), str(body.get("messageId") or ""),
-                str(body.get("text") or ""), str(body.get("supersedes") or ""), body.get("acknowledgment"))
+                str(body.get("text") or ""), str(body.get("supersedes") or ""), body.get("acknowledgment"),
+                decision_kind=body.get("decisionKind"),
+                expected_sha256=str(body.get("expectedSha256") or ""),
+            )
+        elif p.endswith("/checklist"):
+            if body.get("itemId"):
+                result = store.artifacts.bind_delivery_item(rid, str(body.get("itemId") or ""), str(body.get("versionId") or ""))
+            else:
+                result = store.artifacts.create_delivery_item(
+                    rid, str(body.get("title") or ""),
+                    required=bool(body.get("required", True)),
+                    job_id=str(body.get("jobId") or ""),
+                    version_id=str(body.get("versionId") or ""),
+                )
+        elif p.endswith("/export"):
+            result = store.artifacts.export_accepted(
+                rid, str(body.get("targetDir") or ""),
+                version_ids=body.get("versionIds") if isinstance(body.get("versionIds"), list) else None,
+            )
+        elif p.endswith("/cross-compare"):
+            import agentchat_resilience as _res_sw
+            if not _res_sw.is_feature_enabled(store, "office_evidence"):
+                return self._send(503, {"error": "Word / Excel 只读证据核对开关已停用，已停止新建跨文件对照（历史留存快照仍可只读查看）", "code": "feature_disabled"})
+            result = store.artifacts.cross_compare(
+                rid,
+                str(body.get("firstVersionId") or ""),
+                str(body.get("secondVersionId") or ""),
+                body.get("mappings") if isinstance(body.get("mappings"), list) else [],
+            )
+        elif p.endswith("/safe-write"):
+            from pathlib import Path
+            did = str(body.get("dirId") or "")
+            rel = str(body.get("path") or "")
+            directory = next((d for d in store.dirs(rid) if d["id"] == did), None)
+            if not directory:
+                return self._send(404, {"error": "映射目录不存在"})
+            wd = store.artifacts._relative_path(rel)
+            root = Path(directory["path"]).resolve(strict=True)
+            target_p = root.joinpath(*wd.parts)
+            if not target_p.resolve(strict=False).is_relative_to(root):
+                return self._send(403, {"error": "目标文件超出空间目录"})
+            # R10: 自动校验物理文件跨空间编辑租约；若被其他空间/尝试占用则强制生成独立安全副本，原文件绝不动！
+            allow_rep = bool(body.get("allowReplace", False))
+            lease_conflict = None
+            import agentchat_resilience as _res_sw
+            if _res_sw.is_feature_enabled(store, "scheduler"):
+                import agentchat_scheduler as _sched
+                with store.write_transaction():
+                    lease_res = _sched.acquire_file_lease_in_tx(
+                        store, rid, str(target_p),
+                        str(body.get("agentId") or "human"), str(body.get("attemptId") or ""),
+                        ttl_ms=15000,
+                    )
+                    if not lease_res.get("acquired"):
+                        allow_rep = False
+                        lease_conflict = lease_res
+                    else:
+                        _sched.release_file_lease_in_tx(store, rid, str(target_p), attempt_id=str(body.get("attemptId") or ""))
+            result = files.safe_write_copy(
+                target_p, str(body.get("content") or ""),
+                base_sha256=str(body.get("baseSha256") or ""),
+                allow_replace=allow_rep,
+                copy_tag=str(body.get("copyTag") or ("冲突副本" if lease_conflict else "新稿")),
+            )
+            if lease_conflict:
+                result["leaseConflict"] = lease_conflict
         else:
             which = body.get("which")
             if which not in ("working", "snapshot"):
@@ -450,16 +981,24 @@ def post_prompts_hit(self, server, store, p, q, body):
     return self._send(200, {"ok": False})
 
 
-def _default_auto_workspace_dir(room_name, store):
+import threading
+
+_ROOM_OP_LOCK = threading.Lock()
+
+
+def _default_auto_workspace_dir(room_name, store, *, create=True):
     from pathlib import Path
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (room_name or "协作空间").strip()).strip(". _")[:48] or "协作空间"
     stamp = time.strftime("%Y%m%d")
     # Reserve a brand-new directory. Reusing a previous project by date/name
     # would also expose its files to new members and paired devices.
     import secrets
-    folder_name = f"{stamp}_{safe}_{secrets.token_hex(4)}"
+    folder_name = f"{stamp}_{safe}_{secrets.token_hex(4)}" if create else f"{stamp}_{safe}"
     docs_base = Path.home() / "Documents" / "AgentChatSpaces"
     fallback_base = Path(store.db_path).resolve().parent / "workspaces"
+    if not create:
+        base = docs_base if docs_base.parent.is_dir() else fallback_base
+        return str(base / folder_name)
     target = None
     for base in (docs_base, fallback_base):
         try:
@@ -476,27 +1015,52 @@ def _default_auto_workspace_dir(room_name, store):
     return str(target)
 
 
-def post_rooms(self, server, store, p, q, body):
+def _create_room_idempotent(server, store, body):
     name = (body.get("name") or "").strip()
     if not name:
-        return self._send(400, {"error": "名称必填"})
+        return 400, {"error": "名称必填"}
     try:
         custom_mode = custom_mode_from_body(body)
     except CollaborationError as e:
-        return self._send(e.status, {"error": str(e)})
-    dir_val = (body.get("dir") or "").strip()
-    if not dir_val and body.get("autoDir"):
-        try:
-            dir_val = _default_auto_workspace_dir(name, store)
-        except OSError as exc:
-            return self._send(409, {"error": str(exc)})
-    room = store.create_room(
-        name, body.get("topic", ""),
-        dir_val,
-        mode=body.get("mode", ""),
-        group_name=body.get("groupName", ""),
-        draft_prompt=body.get("draftPrompt", ""), custom_mode=custom_mode,
-        mobile_private=bool(body.get("mobilePrivate", False)))
+        return e.status, {"error": str(e)}
+    op_id = str(body.get("operationId") or "").strip()
+    if op_id and not re.fullmatch(r"[-A-Za-z0-9_]{8,100}", op_id):
+        return 400, {"error": "操作编号无效"}
+    fp = hashlib.sha256(json.dumps({
+        "name": name, "topic": body.get("topic", ""), "dir": (body.get("dir") or "").strip(),
+        "autoDir": bool(body.get("autoDir")), "mode": body.get("mode", ""),
+        "groupName": body.get("groupName", ""), "mobilePrivate": bool(body.get("mobilePrivate", False)),
+    }, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    with _ROOM_OP_LOCK:
+        if op_id:
+            with store.lock:
+                rec = store.conn.execute("SELECT value FROM meta WHERE key=?", ("room_op:" + op_id,)).fetchone()
+            if rec:
+                saved = json.loads(rec[0])
+                if saved.get("fp") != fp:
+                    return 409, {"error": "同一操作编号已用于其他空间配置"}
+                existing = store.room(saved.get("roomId", ""))
+                if existing:
+                    return 200, {"room": existing, "replayed": True}
+        dir_val = (body.get("dir") or "").strip()
+        if not dir_val and body.get("autoDir"):
+            try:
+                dir_val = _default_auto_workspace_dir(name, store, create=True)
+            except OSError as exc:
+                return 409, {"error": str(exc)}
+        room = store.create_room(
+            name, body.get("topic", ""),
+            dir_val,
+            mode=body.get("mode", ""),
+            group_name=body.get("groupName", ""),
+            draft_prompt=body.get("draftPrompt", ""), custom_mode=custom_mode,
+            mobile_private=bool(body.get("mobilePrivate", False)))
+        if op_id:
+            with store.write_transaction():
+                store.conn.execute(
+                    "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                    ("room_op:" + op_id, json.dumps({"fp": fp, "roomId": room["id"]}, ensure_ascii=False)),
+                )
     if custom_mode and body.get("saveModePreset"):
         presets = dict(store.get_prefs().get("customRoomModes") or {})
         presets[custom_mode["name"]] = custom_mode["instructions"]
@@ -504,14 +1068,21 @@ def post_rooms(self, server, store, p, q, body):
     server_notify_refresh(server, room["id"])
     if getattr(server, "mobile", None) and not room.get("mobilePrivate"):
         server.mobile.publish_event("catalog_changed", room_id="", force=True)
-    return self._send(200, {"room": room})
+    return 200, {"room": room}
+
+
+def post_rooms(self, server, store, p, q, body):
+    code, resp = _create_room_idempotent(server, store, body)
+    return self._send(code, resp)
 
 
 def post_rooms_auto_dir(self, server, store, p, q, body):
     rid = (body.get("roomId") or "").strip()
     if body.get("previewOnly") or not rid:
         try:
-            path = _default_auto_workspace_dir(body.get("name") or "新协作项目", store)
+            path = _default_auto_workspace_dir(
+                body.get("name") or "新协作项目", store, create=True
+            )
         except OSError as exc:
             return self._send(409, {"error": str(exc)})
         return self._send(200, {"ok": True, "path": path})
@@ -536,10 +1107,25 @@ def _quick_team_in_tx(store, rid, body, pool):
     from agentchat_core import SYSTEM_ID
     room = compose._room(store, rid)
     allow_edit = body.get("allowEdit") is True
-    roles = {"single": ["主笔"], "duo": ["主笔", "挑刺者"],
-             "standard": ["主笔", "核对员", "挑刺者"]}.get(body.get("preset") or "standard")
+    preset_name = body.get("preset") or "standard"
+    roles = {
+        "single": ["主笔"],
+        "duo": ["主笔", "挑刺者"],
+        "standard": ["主笔", "核对员", "挑刺者"],
+        "verify": ["核对员甲", "核对员乙"],
+    }.get(preset_name)
     if roles is None:
         raise compose.ComposeError("团队类型无效")
+    op_id = str(body.get("operationId") or "").strip()
+    if op_id:
+        op_id = compose._request(op_id)
+        fp = compose._fingerprint({
+            "rid": rid, "preset": preset_name, "allowEdit": allow_edit,
+            "autoDir": bool(body.get("autoDir", True)),
+        })
+        prev = compose._receipt(store.conn, rid, "desktop-quick-team", op_id, fp)
+        if prev:
+            return {**prev, "replayed": True}
     dirs = store.dirs(rid)
     if not dirs and body.get("autoDir", True):
         directory = _default_auto_workspace_dir(room["name"], store)
@@ -550,16 +1136,39 @@ def _quick_team_in_tx(store, rid, body, pool):
     saved = store.conn.execute("SELECT lead_id FROM room_collaboration WHERE room_id=?", (rid,)).fetchone()
     current = (saved[0] if saved else "") or ""
     lead = current or next((m["id"] for m in existing if m.get("isLead")), "")
-    added, setup = [], []
+    added, upgraded, setup = [], [], []
+    used_clients = {m.get("clientType") for m in existing if m.get("clientType") and m.get("listenMode") != "unconfirmed"}
     for idx, role in enumerate(roles):
         same = next((m for m in existing if (m.get("role") or "").strip() == role), None)
         if same:
-            if role == "主笔" and not lead:
+            if role in ("主笔", "核对员甲") and not lead:
                 lead = same["id"]
             if same.get("listenMode") == "unconfirmed":
+                # 37-04: 首次探测失败后重试，复用已有空位并补齐刚发现的可用客户端
+                cand_local = next((c for c in pool if c["id"] not in used_clients), None) or (pool[idx % len(pool)] if pool else None)
+                if cand_local and preset_name != "verify" or (cand_local and preset_name == "verify" and cand_local["id"] not in used_clients):
+                    client = cand_local["id"]
+                    used_clients.add(client)
+                    store.set_member_client(rid, same["id"], client, f"{role}-{room['name']}", "", commit=False)
+                    code, res = store.dispatch.configure_member_listen(
+                        rid, same["id"], listen_mode="headless_cli", trigger_policy="mention",
+                        is_lead=(role in ("主笔", "核对员甲") and not lead),
+                        cli_allow_edit=bool(allow_edit and dirs), cli_allow_exec=False, commit=False)
+                    if code == 200:
+                        preset_c, cmd_c = CLI_CLIENT_PRESETS[client]
+                        store.save_bridge_cfg(same["id"], dict(preset=preset_c, cmd=cmd_c, trigger="mention", autoStart=True),
+                                              rid=rid, commit=False)
+                        upgraded.append(same["name"])
+                        continue
                 setup.append(same["name"])
             continue
-        local = pool[idx % len(pool)] if pool else None
+        if preset_name == "verify":
+            # 37-04: 独立核对至少两位独立成员，优先分配不同客户端，不足时留待接入绝不合二为一
+            local = next((c for c in pool if c["id"] not in used_clients), None)
+            if local:
+                used_clients.add(local["id"])
+        else:
+            local = pool[idx % len(pool)] if pool else None
         client = local["id"] if local else ""
         base = f"{role}-{local['name']}" if local else role
         name, seq = base, 1
@@ -574,7 +1183,7 @@ def _quick_team_in_tx(store, rid, body, pool):
         store.set_member_client(rid, aid, client, f"{role}-{room['name']}", "", commit=False)
         mode = "headless_cli" if local else "unconfirmed"
         code, res = store.dispatch.configure_member_listen(
-            rid, aid, listen_mode=mode, trigger_policy="mention", is_lead=(role=="主笔" and not lead),
+            rid, aid, listen_mode=mode, trigger_policy="mention", is_lead=(role in ("主笔", "核对员甲") and not lead),
             cli_allow_edit=bool(local and allow_edit and dirs), cli_allow_exec=False, commit=False)
         if code != 200:
             raise compose.ComposeError(res.get("error", "成员接入失败"),code)
@@ -584,7 +1193,7 @@ def _quick_team_in_tx(store, rid, body, pool):
                                   rid=rid, commit=False)
         else:
             setup.append(name)
-        if role == "主笔" and not lead:
+        if role in ("主笔", "核对员甲") and not lead:
             lead = aid
         added.append(dict(agentId=aid, name=name, role=role, clientType=client, pid=None, listenMode=mode))
     # Choosing a new lead during an ongoing discussion can invalidate its draft
@@ -592,36 +1201,120 @@ def _quick_team_in_tx(store, rid, body, pool):
     if lead and not current and not store.collaboration.discussing(rid):
         store.collaboration.operate(rid, "lead", dict(agentId=lead, operationId=f"quick_lead_{rid}_{lead}"))
         current = lead
-    message = (f"已补齐 {len(added)} 名成员，收到任务时自动启动。" if added else "已有对应角色，原配置已保留。")
+    message = (
+        f"已补齐 {len(added)} 名成员" + (f"、升级 {len(upgraded)} 名待接入成员" if upgraded else "") + "，收到任务时自动启动。"
+        if (added or upgraded) else "已有对应角色，原配置已保留。"
+    )
     if setup:
         message = "待接入：" + "、".join(setup) + "。请在成员设置中选择 A、B 或 C。"
     if added:
         store._insert_message_in_tx(rid,"system",SYSTEM_ID,"系统",
                                     "团队成员：" + "、".join(m["name"] for m in added) + "。" + message,
                                     create_jobs=False)
-    return dict(ok=True, added=added, leadId=current, needsSetup=setup,
-                dir=dirs[0]["path"] if dirs else "", message=message)
+    result = dict(ok=True, added=added, upgraded=upgraded, leadId=current, needsSetup=setup,
+                  dir=dirs[0]["path"] if dirs else "", message=message, preset=preset_name,
+                  minQualifiedRequired=(2 if preset_name == "verify" else 1))
+    if op_id:
+        return compose._remember(store.conn, rid, "desktop-quick-team", op_id, fp, result)
+    return result
 
 
-def post_rooms_quick_team(self, server, store, p, q, body):
+def _discover_quick_pool(force=False):
     from agentchat_integrations import discover_local_agents
-    rid = (body.get("roomId") or "").strip()
     order = ("workbuddy","codex","claude","gemini","grok","deepseek","codebuddy","codexpp")
-    found = {a["id"]:a for a in discover_local_agents() if a.get("cliFound")}
+    found = {a["id"]:a for a in discover_local_agents(force=force) if a.get("cliFound")}
     pool, commands = [], set()
     for key in order:
         if key in found and CLI_CLIENT_PRESETS[key][1] not in commands:
             pool.append(found[key])
             commands.add(CLI_CLIENT_PRESETS[key][1])
+    return pool
+
+
+def post_rooms_quick_team(self, server, store, p, q, body):
+    rid = (body.get("roomId") or "").strip()
+    pool = _discover_quick_pool(force=bool(body.get("forceDiscover")))
     try:
         with store.write_transaction():
             data = _quick_team_in_tx(store, rid, body, pool)
     except (compose.ComposeError, CollaborationError, OSError) as exc:
         return self._send(getattr(exc, "status", 409), {"error": str(exc)})
-    if data["added"]:
+    if data.get("added") and not data.get("replayed"):
         server.notify_new_message(rid)
     server_notify_refresh(server, rid)
     return self._send(200, data)
+
+
+def post_rooms_quick_setup(self, server, store, p, q, body):
+    """37-04 原子幂等快速建空间+组队：快速双击或探测失败重试只产生一个空间与一组岗位。"""
+    rid = (body.get("roomId") or "").strip()
+    op_id = str(body.get("operationId") or "").strip()
+    if op_id and not re.fullmatch(r"[-A-Za-z0-9_]{8,100}", op_id):
+        return self._send(400, {"error": "操作编号无效"})
+    room = None
+    replayed_room = False
+    if rid:
+        room = store.room(rid)
+        if not room or room.get("archived"):
+            return self._send(404, {"error": "空间不存在或已归档"})
+    else:
+        room_body = dict(body)
+        if op_id:
+            room_body["operationId"] = op_id
+        code, rdata = _create_room_idempotent(server, store, room_body)
+        if code != 200:
+            return self._send(code, rdata)
+        room = rdata["room"]
+        rid = room["id"]
+        replayed_room = bool(rdata.get("replayed"))
+    pool = _discover_quick_pool(force=bool(body.get("forceDiscover")))
+    qt_body = {
+        "roomId": rid,
+        "preset": body.get("preset") or "standard",
+        "allowEdit": body.get("allowEdit") is True,
+        "autoDir": body.get("autoDir", True),
+    }
+    if op_id and not body.get("retryMissingOnly"):
+        qt_body["operationId"] = ("qt_" + op_id)[:96]
+    try:
+        with store.write_transaction():
+            qt_data = _quick_team_in_tx(store, rid, qt_body, pool)
+    except (compose.ComposeError, CollaborationError, OSError) as exc:
+        return self._send(getattr(exc, "status", 409), {"error": str(exc), "room": room})
+    if qt_data.get("added") and not qt_data.get("replayed"):
+        server.notify_new_message(rid)
+    server_notify_refresh(server, rid)
+    return self._send(200, {
+        "ok": True,
+        "room": store.room(rid) or room,
+        "replayedRoom": replayed_room,
+        **qt_data,
+    })
+
+
+def get_onboarding_preflight(self, server, store, p, q, body):
+    from agentchat_onboarding import classify_preflight
+    rid = (q.get("room", [""])[0] or "").strip()
+    room_name = (q.get("name", [""])[0] or "").strip()
+    scenario = (q.get("scenario", [""])[0] or "").strip()
+    try:
+        sources_count = max(0, int(q.get("sources", ["0"])[0] or 0))
+        version_count = max(0, int(q.get("versions", ["0"])[0] or 0))
+    except ValueError:
+        return self._send(400, {"error": "材料计数无效"})
+    planned_dir = _default_auto_workspace_dir(room_name or "新协作项目", store, create=False)
+    data = classify_preflight(
+        server, store, rid=rid, room_name=room_name, scenario=scenario,
+        sources_count=sources_count, version_count=version_count, planned_dir=planned_dir,
+    )
+    return self._send(200, data)
+
+
+def post_onboarding_demo(self, server, store, p, q, body):
+    from agentchat_onboarding import run_local_demo
+    action = (body.get("action") or "start").strip()
+    draft_text = str(body.get("draftText") or "")
+    return self._send(200, run_local_demo(action=action, draft_text=draft_text))
 
 
 def post_jobs_fix_model_retry(self, server, store, p, q, body):
@@ -1883,10 +2576,12 @@ GET = {
     '/api/human/source-message': get_source_message,
     '/api/human/artifacts': get_artifacts,
     '/api/human/artifacts/compare': get_artifacts,
+    '/api/human/artifacts/evidence': get_artifacts,
     '/api/human/artifacts/content': get_artifacts,
     '/api/human/artifacts/preview': get_artifacts,
     '/api/human/artifacts/outputs': get_artifacts,
     '/api/human/artifacts/inspect': get_artifacts,
+    '/api/human/artifacts/checklist': get_artifacts,
     '/api/human/final-delivery/preview': get_final_delivery_preview,
     '/api/human/final-delivery/audit': get_final_delivery_preview,
     '/api/human/mobile': get_mobile,
@@ -1895,6 +2590,22 @@ GET = {
     '/api/human/agentdock/prompts': get_agentdock_prompts,
     '/api/human/search': get_search,
     '/api/human/export': get_export,
+    '/api/human/onboarding/preflight': get_onboarding_preflight,
+    '/api/human/planner/brief': get_planner_brief,
+    '/api/human/remediation/issues': get_remediation,
+    '/api/human/remediation/quota': get_remediation,
+    '/api/human/memory': get_memory,
+    '/api/human/memory/impact': get_memory,
+    '/api/human/templates': get_templates_v2,
+    '/api/human/project/handoff': get_templates_v2,
+    '/api/human/project/resume-check': get_templates_v2,
+    '/api/human/scheduler/workbench': get_scheduler,
+    '/api/human/scheduler/config': get_scheduler,
+    '/api/human/scheduler/decision-cards': get_scheduler,
+    '/api/human/scheduler/notifications': get_scheduler,
+    '/api/human/resilience/switches': get_resilience,
+    '/api/human/resilience/diagnostics': get_resilience,
+    '/api/human/resilience/compat': get_resilience,
 }
 GET_PREFIX = {
 }
@@ -1913,10 +2624,55 @@ POST = {
     '/api/human/artifacts/register': post_artifacts_register,
     '/api/human/artifacts/open': post_artifacts_register,
     '/api/human/artifacts/decide': post_artifacts_register,
+    '/api/human/artifacts/checklist': post_artifacts_register,
+    '/api/human/artifacts/export': post_artifacts_register,
+    '/api/human/artifacts/cross-compare': post_artifacts_register,
+    '/api/human/artifacts/safe-write': post_artifacts_register,
     '/api/human/prompts/hit': post_prompts_hit,
     '/api/human/rooms': post_rooms,
     '/api/human/rooms/auto-dir': post_rooms_auto_dir,
     '/api/human/rooms/quick-team': post_rooms_quick_team,
+    '/api/human/rooms/quick-setup': post_rooms_quick_setup,
+    '/api/human/onboarding/demo': post_onboarding_demo,
+    '/api/human/planner/brief': post_planner,
+    '/api/human/planner/recommend': post_planner,
+    '/api/human/planner/preview': post_planner,
+    '/api/human/planner/change-preview': post_planner,
+    '/api/human/planner/change-apply': post_planner,
+    '/api/human/planner/reconfirm': post_planner,
+    '/api/human/planner/revoke': post_planner,
+    '/api/human/adjudication/dispute-start': post_adjudication,
+    '/api/human/adjudication/dispute-submit': post_adjudication,
+    '/api/human/adjudication/dispute-stop': post_adjudication,
+    '/api/human/adjudication/abort-check': post_adjudication,
+    '/api/human/adjudication/decision-revise-preview': post_adjudication,
+    '/api/human/adjudication/decision-revise': post_adjudication,
+    '/api/human/remediation/issues': post_remediation,
+    '/api/human/remediation/issues/migrate': post_remediation,
+    '/api/human/remediation/issues/close': post_remediation,
+    '/api/human/remediation/issues/waive': post_remediation,
+    '/api/human/remediation/impact': post_remediation,
+    '/api/human/remediation/execute': post_remediation,
+    '/api/human/remediation/budget': post_remediation,
+    '/api/human/remediation/budget/consume': post_remediation,
+    '/api/human/remediation/spin/check': post_remediation,
+    '/api/human/remediation/spin/resume': post_remediation,
+    '/api/human/memory': post_memory,
+    '/api/human/memory/update': post_memory,
+    '/api/human/memory/assemble-preview': post_memory,
+    '/api/human/memory/assemble-commit': post_memory,
+    '/api/human/templates': post_templates_v2,
+    '/api/human/templates/scan': post_templates_v2,
+    '/api/human/templates/upgrade': post_templates_v2,
+    '/api/human/templates/disable': post_templates_v2,
+    '/api/human/templates/apply': post_templates_v2,
+    '/api/human/scheduler/config': post_scheduler,
+    '/api/human/scheduler/tick': post_scheduler,
+    '/api/human/scheduler/lease/acquire': post_scheduler,
+    '/api/human/scheduler/lease/release': post_scheduler,
+    '/api/human/scheduler/notifications/enqueue': post_scheduler,
+    '/api/human/scheduler/notifications/prefs': post_scheduler,
+    '/api/human/resilience/switches': post_resilience,
     '/api/human/jobs/fix-model-retry': post_jobs_fix_model_retry,
     '/api/human/rooms/mobile-private': post_rooms_mobile_private,
     '/api/human/rooms/patrol': post_rooms_patrol,

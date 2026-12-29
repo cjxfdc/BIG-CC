@@ -729,7 +729,9 @@ def main():
               % (port_info.get("pid", "?"), port_info.get("port", "?")))
         sys.exit(2)
 
-    db_path = os.path.join(data_dir, "agentchat.db")
+    from agentchat_resilience import prepare_upgrade_isolated_dir
+    iso_info = prepare_upgrade_isolated_dir(data_dir)
+    db_path = iso_info["dbPath"]
     store = Store(db_path)
 
     legacy = args.legacy_dir

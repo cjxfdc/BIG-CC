@@ -1,4 +1,5 @@
 """Desktop API handlers. The server authenticates desktop routes before dispatch."""
+import secrets
 import time
 from agentchat_core import (
     ORG_TEMPLATES,
@@ -11,10 +12,16 @@ from agentchat_core import (
 )
 from agentchat_refresh import _digest
 
+_STATE_EPOCH = secrets.token_hex(8)
+
 
 def get_bootstrap(self, server, store, p, q, body):
-    return self._send(200, dict(roleCategories=ROLE_CATEGORIES, orgTemplates=ORG_TEMPLATES,
-                                bridgePresets=getattr(server, 'presets', []), roomModes=ROOM_MODES))
+    from agentchat_onboarding import HELP_GUIDE, ONBOARDING_SCENARIOS
+    return self._send(200, dict(
+        roleCategories=ROLE_CATEGORIES, orgTemplates=ORG_TEMPLATES,
+        bridgePresets=getattr(server, 'presets', []), roomModes=ROOM_MODES,
+        onboardingScenarios=ONBOARDING_SCENARIOS, helpGuide=HELP_GUIDE,
+    ))
 
 
 def _runtime_fast_key(server, store, rid, *, write_rev=None, data_ver=None):
@@ -87,6 +94,14 @@ def _load_db_bundle(server, store, rid, before):
                 if m["id"] in rmap:
                     m["routing"] = rmap[m["id"]]
         members_base = store.members(rid)
+    from agentchat_workbench import build_message_task_cards
+    import agentchat_resilience as _res_sw
+    task_cards_on = _res_sw.is_feature_enabled(store, "task_cards")
+    task_cards = (
+        build_message_task_cards(server, store, rid, [m["id"] for m in msgs], surface="desktop")
+        if (task_cards_on and room_base and msgs) else {}
+    )
+    feature_switches = {k: bool(v.get("enabled", True)) for k, v in _res_sw.get_feature_switches(store).items()}
     pending = pending_mentions(store, rid, members_base, now_ms() - 120000)
     round_id = store.dispatch.room_round_info(rid)["roundId"] if room_base else None
     dirs_map = store.rooms_with_dirs()
@@ -146,6 +161,8 @@ def _load_db_bundle(server, store, rid, before):
         "pinned": pinned,
         "prefs": prefs,
         "pendingMentions": pending,
+        "taskCards": task_cards,
+        "featureSwitches": feature_switches,
     }
     return {
         "rooms_base": rooms_base,
@@ -287,6 +304,26 @@ def get_state(self, server, store, p, q, body):
                                else "local" if detected else "")
 
     session_ended = bool(rid and (rid in server.ended_rooms or (roominfo and roominfo.get("status") == "ended")))
+    live_prog_list = server.room_live_progress(rid) if roominfo else []
+    cards_out = static["taskCards"]
+    if live_prog_list and cards_out:
+        prog_by_job = {lp.get("jobId"): lp for lp in live_prog_list if lp.get("jobId")}
+        if prog_by_job:
+            merged_cards = {}
+            for mid_c, card in cards_out.items():
+                changed_c = False
+                new_tasks = []
+                for t in card.get("tasks") or []:
+                    lp = prog_by_job.get(t.get("jobId"))
+                    if lp and lp.get("step") and lp.get("step") != (t.get("execution") or {}).get("step"):
+                        changed_c = True
+                        nt = dict(t)
+                        nt["execution"] = {**(t.get("execution") or {}), "step": lp["step"], "progressAt": lp.get("updatedAt", 0)}
+                        new_tasks.append(nt)
+                    else:
+                        new_tasks.append(t)
+                merged_cards[mid_c] = {**card, "tasks": new_tasks} if changed_c else card
+            cards_out = merged_cards
     result = {
         "rooms": rooms,
         "room": roominfo,
@@ -297,10 +334,13 @@ def get_state(self, server, store, p, q, body):
         "bridgePresets": getattr(server, "presets", []),
         "tokenMonitor": monitor,
         "localAgents": local_agents,
-        "liveProgress": (server.room_live_progress(rid) if roominfo else []),
+        "liveProgress": live_prog_list,
         "sessionEnded": session_ended,
         "roomModes": ROOM_MODES,
+        "stateEpoch": _STATE_EPOCH,
+        "stateRevision": int(getattr(store, "write_rev", 0) or 0),
         **static,
+        "taskCards": cards_out,
     }
     if compact:
         for key in ("roleCategories", "orgTemplates", "bridgePresets", "roomModes"):

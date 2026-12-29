@@ -7,6 +7,7 @@
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmtTime = (ms) => ms ? new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(ms)) : "";
+  const fmtTimeSec = (ms) => ms ? new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(ms)) : "";
   const fmtDate = (ms) => {
     if (!ms) return "";
     const d = new Date(ms);
@@ -103,6 +104,7 @@
     layout: "single",
     rooms: new Map(),
     roomAborts: new Map(),
+    expandedTaskCards: new Set(),
     blobUrls: [],
     uploadPickSeq: 0,
     latestPickId: 0,
@@ -272,6 +274,17 @@
     } catch (_) { return null; }
   }
 
+  function clearRoomActionOps(rid) {
+    try {
+      if (!rid) return;
+      const needle = `_${rid}_`;
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("ac_mob_act_") && k.includes(needle)) localStorage.removeItem(k);
+      }
+    } catch (_) {}
+  }
+
   function clearRoomBackup(rid) {
     try {
       if (st.device?.id) localStorage.removeItem(storageKey(rid));
@@ -279,7 +292,91 @@
         const k = localStorage.key(i);
         if (k && k.startsWith("ac_mob_v2_") && k.endsWith("_" + rid)) localStorage.removeItem(k);
       }
+      clearRoomActionOps(rid);
     } catch (_) {}
+  }
+
+  function actionOpKey(rid, jid) {
+    const did = st.device?.id || "anon";
+    return `ac_mob_act_${did}_${rid}_${jid}`;
+  }
+
+  function loadPendingActionOp(rid, jid) {
+    try {
+      if (!st.device?.id || !rid || !jid) return null;
+      const raw = localStorage.getItem(actionOpKey(rid, jid));
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && obj.operationId ? obj : null;
+    } catch (_) { return null; }
+  }
+
+  function savePendingActionOp(rid, jid, obj) {
+    try {
+      if (!st.device?.id || !rid || !jid || !obj) return;
+      localStorage.setItem(actionOpKey(rid, jid), JSON.stringify(obj));
+    } catch (_) {}
+  }
+
+  function clearPendingActionOp(rid, jid) {
+    try {
+      if (!st.device?.id || !rid || !jid) return;
+      localStorage.removeItem(actionOpKey(rid, jid));
+    } catch (_) {}
+  }
+
+  async function reconcilePendingActionOp(rid, jid) {
+    const pending = loadPendingActionOp(rid, jid);
+    if (!pending || st.resolvingJobBusy) return;
+    const myEpoch = st.authEpoch;
+    const myDevId = st.device?.id || "";
+    const stillValid = () => st.authEpoch === myEpoch && (st.device?.id || "") === myDevId && hasSpace(rid);
+    st.resolvingJobBusy = true;
+    try {
+      // 36-05: 恢复先用 get_operation 查原单，确认未受理才以原参数重试
+      const chk = await api(`/spaces/${rid}/operations/${encodeURIComponent(pending.operationId)}`, undefined, { roomId: rid });
+      if (!stillValid()) return;
+      if (chk.found) {
+        clearPendingActionOp(rid, jid);
+        const rc = chk.receipt || {};
+        const downNote = rc.downstreamStarted ? " · 下游已开工" : (rc.decisionReceived ? " · 下游暂未开工" : "");
+        showNotice("已核实原单受理成功，无需重发" + downNote);
+        await openJobSheet(rid, jid);
+        await refresh();
+        return;
+      }
+      if (chk.cancelled) {
+        clearPendingActionOp(rid, jid);
+        showNotice("原单已作废，已刷新原任务");
+        await openJobSheet(rid, jid);
+        await refresh();
+        return;
+      }
+      // 确认未受理，以原 operationId 和原参数重试
+      const res = await api(pending.url, pending.body, { roomId: rid });
+      if (!stillValid()) return;
+      clearPendingActionOp(rid, jid);
+      const downNote = res?.downstreamStarted ? " · 下游已开工" : (res?.decisionReceived ? " · 下游暂未开工" : "");
+      showNotice("已按原单号完成续办" + downNote);
+      await openJobSheet(rid, jid);
+      await refresh();
+    } catch (err) {
+      if (!stillValid()) return;
+      if (err.status === 403) {
+        clearPendingActionOp(rid, jid);
+        await handleRoomForbidden(rid, err, { clearPendingOp: false });
+        return;
+      }
+      if (err.status >= 400 && err.status < 500) {
+        clearPendingActionOp(rid, jid);
+        showNotice(err.message + "（已回到原任务核对最新状态）");
+        await openJobSheet(rid, jid);
+        await refresh();
+      } else {
+        showNotice("网络暂不可达，原单仍保留待核实：" + err.message);
+      }
+    } finally {
+      st.resolvingJobBusy = false;
+    }
   }
 
   function scrubSharedText(r) {
@@ -304,12 +401,20 @@
 
   function applyRoomGrants(spaces, allowed, force) {
     const writable = new Set(spaces.filter(s => s.capabilities?.includes("write")).map(s => s.id));
-    const stamp = JSON.stringify([st.device.id, [...allowed], [...writable]]);
+    const decidable = new Set(spaces.filter(s => s.capabilities?.includes("decide")).map(s => s.id));
+    const stamp = JSON.stringify([st.device.id, [...allowed], [...writable], [...decidable]]);
     if (force || st.backupGrants !== stamp) {
       const prefix = storageKey("");
+      const actPrefix = `ac_mob_act_${st.device.id}_`;
       try {
         for (let i=localStorage.length-1; i>=0; i--) {
           const key = localStorage.key(i);
+          if (key?.startsWith(actPrefix)) {
+            const rest = key.slice(actPrefix.length);
+            const rid = [...allowed].find((r) => rest.startsWith(r + "_")) || "";
+            if (!rid || !decidable.has(rid)) localStorage.removeItem(key);
+            continue;
+          }
           if (!key?.startsWith(prefix)) continue;
           const rid = key.slice(prefix.length);
           if (!allowed.has(rid)) localStorage.removeItem(key);
@@ -421,7 +526,7 @@
     const el = $("#sync-meta");
     if (el) {
       const parts = [];
-      if (st.lastSyncAt) parts.push(`${isOnline ? "已同步" : "上次同步"} ${fmtTime(st.lastSyncAt)}`);
+      if (st.lastSyncAt) parts.push(`${isOnline ? "已同步" : "最后同步"} ${fmtTimeSec(st.lastSyncAt)}`);
       else parts.push("等待同步");
       if (remTxt) parts.push(`授权余 ${remTxt}`);
       el.textContent = parts.join(" · ");
@@ -431,7 +536,7 @@
     const pcTxt = $("#pc-banner-text");
     if (pcTxt) {
       if (!isOnline) {
-        pcTxt.textContent = `${host} 暂未响应${st.lastSyncAt ? " · 上次同步 " + fmtTime(st.lastSyncAt) : ""}`;
+        pcTxt.textContent = `${host} 已断线${st.lastSyncAt ? " · 最后同步 " + fmtTimeSec(st.lastSyncAt) : ""}`;
       } else if (lowAuth) {
         pcTxt.textContent = `${host} 已在线 · 授权余 ${remTxt}（注意续期）`;
       } else {
@@ -445,7 +550,7 @@
       const offTxt = $("#offline-banner-text");
       if (offTxt) {
         offTxt.textContent = st.lastSyncAt
-          ? `当前无法连接电脑（上次同步 ${fmtTime(st.lastSyncAt)}），轻触重连`
+          ? `当前已断线（最后同步 ${fmtTimeSec(st.lastSyncAt)}），轻触重连并核实待办`
           : "当前无法连接电脑，轻触重新检测";
       }
     }
@@ -1264,14 +1369,23 @@
       else if (actRaw.includes("核实") || actRaw.includes("未知")) { kindCls = "err"; kindLbl = "结果未知待核实"; }
       else if (actRaw.includes("拍板")) { kindLbl = "待拍板"; }
       else if (actRaw.includes("异常") || actRaw.includes("失败")) { kindCls = "err"; }
+      const tv = it.taskView || null;
+      const tierLbl = it.delivery?.label || tv?.delivery?.label || (tv ? "" : "未核实");
+      const blkList = it.blockers || tv?.blockers || [];
+      const blkMeta = blkList.length ? ` · 阻塞：${blkList.map((b) => b.label).join("/")}` : "";
+      const revInfo = it.review || tv?.review || null;
+      const flowBits = [];
+      if (revInfo?.decisionReceived) flowBits.push("已收到决定");
+      if (revInfo?.downstreamStarted) flowBits.push("下游已开工");
+      const artMeta = Number(it.artifactCount || 0) > 0 ? ` · 成果 ${it.artifactCount}` : "";
       return `<li class="wx-item">` +
         `<div class="row-gap row-between">` +
           `<strong>${esc(it.roomName || "空间")} · ${esc(it.agentName || "")}</strong>` +
-          `<span class="badges"><span class="badge ${kindCls}">${esc(kindLbl)}</span><span class="badge">${canAct ? "可操作" : "仅查看"}</span></span>` +
+          `<span class="badges"><span class="badge ${kindCls}">${esc(kindLbl)}</span>${tierLbl ? `<span class="badge">${esc(tierLbl)}</span>` : ""}<span class="badge">${canAct ? "可操作" : "仅查看"}</span></span>` +
         `</div>` +
-        `<div class="meta">${esc(it.question || it.title || "")}</div>` +
+        `<div class="meta">${esc(it.question || it.title || "")}${esc(artMeta)}${esc(blkMeta)}${flowBits.length ? " · " + esc(flowBits.join(" / ")) : ""}</div>` +
         `<div class="row-gap">` +
-          `<button type="button" class="sm-btn primary" data-open-job="${esc(it.roomId)}:${esc(it.jobId)}">${canAct ? "查看并处理" : "仅查看详情"}</button>` +
+          `<button type="button" class="sm-btn primary" data-open-job="${esc(it.roomId)}:${esc(it.jobId)}">${canAct ? "查看并处理" : "回原详情"}</button>` +
           `<button type="button" class="sm-btn" data-space="${esc(it.roomId)}">进入对话</button>` +
         `</div></li>`;
     }).join("");
@@ -1873,6 +1987,8 @@
       const workingState = c.art?.versions?.find(v => v.id === c.curVid)?.working?.state;
       if (workingState === "changed") metaBits.push("工作原件已改动");
       if (workingState === "unreadable") metaBits.push("工作原件已移走或未授权");
+      const lastAcc = c.art?.sideBySide?.lastAccepted;
+      if (lastAcc) metaBits.push(`上次验收 ${String(lastAcc.versionId || "").slice(0, 10)}`);
 
       if (c.kind === "retained" || (c.kind === "delivery" && c.art)) {
         const a = c.art;
@@ -2309,14 +2425,23 @@
       && !r.older && !room.paused && !room.globalPaused && !room.locked && room.status!=="ended"
       && caps.has("write") && caps.has("dispatch")
       ? (mems.find(m=>m.isLead) || mems.find(m=>m.mode!=="unconfirmed")) : null;
+    const cardMap = r.taskCards || {};
+    const cardSig = r.messages.map((m) => {
+      const c = cardMap[m.id];
+      return c ? `${m.id}:${c.revision}:${(c.tasks || []).map((t) => `${t.jobId}:${t.revision}:${t.execution?.step || ""}`).join(",")}` : "";
+    }).filter(Boolean).join("|");
     const msgSig = [
       starter ? JSON.stringify([starter.id,starter.name,starter.mode,starter.isLead]) : "",
       rid, room.locked ? 1 : 0, caps.has("write") ? 1 : 0, caps.has("dispatch") ? 1 : 0, caps.has("decide") ? 1 : 0, caps.has("control") ? 1 : 0, caps.has("download") ? 1 : 0,
-      r.epoch, r.history, r.messages.length, r._fileIndex.generation,
+      r.epoch, r.history, r.messages.length, r._fileIndex.generation, cardSig,
       r.messages.map((m) => `${m.id}:${m.seq}:${m.pinned ? 1 : 0}:${m.hasThought ? 1 : 0}:${m.text?.length || 0}:${m.routing ? JSON.stringify(m.routing) : ""}`).join("|"),
     ].join("#");
 
     if (r._msgSig !== msgSig) {
+      const prevActive = document.activeElement;
+      const keepEntryFocus = prevActive === $("#entry");
+      const prevSelStart = keepEntryFocus ? prevActive.selectionStart : null;
+      const prevSelEnd = keepEntryFocus ? prevActive.selectionEnd : null;
       r._msgSig = msgSig;
       const renderInlineDeliverables = (m) => {
         if (m.authorType === "system") return "";
@@ -2440,6 +2565,45 @@
         }
 
         const delivHtml = renderInlineDeliverables(m);
+        const mCard = cardMap[m.id];
+        let taskCardHtml = "";
+        if (mCard && Array.isArray(mCard.tasks) && mCard.tasks.length) {
+          const sum = mCard.summary || {};
+          const open = st.expandedTaskCards.has(m.id);
+          const owners = mCard.tasks.map((t) => esc(t.agentName || t.agentId)).join("、");
+          const partialLine = sum.partialFailure && (sum.failedMembers || []).length
+            ? `<div class="mtc-err">⚠ 部分失败：${sum.failedMembers.map((fm) => esc(fm.agentName || fm.agentId)).join("、")}</div>` : "";
+          const rows = mCard.tasks.map((t) => {
+            const stage = t.delivery?.label || t.execution?.label || t.label || "未核实";
+            const blks = (t.blockers || []).map((b) => `<span class="badge warn">${esc(b.label)}</span>`).join("");
+            const revBits = [];
+            if (t.review?.decisionReceived) revBits.push('<span class="badge ok">已收到决定</span>');
+            if (t.review?.downstreamStarted) revBits.push('<span class="badge run">下游已开工</span>');
+            const stepTxt = t.execution?.step ? `<div class="meta">${esc(t.execution.step)}</div>` : "";
+            const notReady = t.delivery?.tier === "awaiting_files" ? '<div class="mtc-err">缺必交文件 · 不可交付</div>' : "";
+            return `<div class="mtc-row">` +
+              `<div class="row-gap row-between"><strong>${esc(t.agentName || t.agentId)}</strong><span class="badges"><span class="badge">${esc(stage)}</span>${blks}${revBits.join("")}</span></div>` +
+              `${notReady}${stepTxt}` +
+              `<div class="row-gap"><button type="button" class="sm-btn" data-open-job="${esc(rid)}:${esc(t.jobId)}">原单详情</button></div>` +
+            `</div>`;
+          }).join("");
+          const detRows = mCard.tasks.map((t) => {
+            const atts = (t.attempts || []).map((a) => `<li>${esc(a.status)} · ${esc(a.id)}${a.reason ? " · " + esc(a.reason) : ""}</li>`).join("");
+            const relBtn = t.resultMessage
+              ? `<div><button type="button" class="text-link-btn sm-link" data-jump-msg="${esc(t.resultMessage.id)}">关联回复 #${Number(t.resultMessage.seq || 0)}：${esc(t.resultMessage.preview || "")}</button></div>` : "";
+            return `<div class="mtc-det-item"><div class="meta">${esc(t.agentName)} · ${esc(t.jobId)}</div>${relBtn}${atts ? `<ul class="mtc-atts">${atts}</ul>` : ""}</div>`;
+          }).join("");
+          taskCardHtml = `<div class="m-task-card" data-mtc-mid="${esc(m.id)}">` +
+            `<div class="row-gap row-between">` +
+              `<strong>任务卡 · ${owners}</strong>` +
+              `<span class="badges"><span class="badge">${esc(sum.summaryLabel || "处理中")}</span>` +
+              `${Number(mCard.todoCount || 0) ? `<span class="badge warn">待办 ${Number(mCard.todoCount)}</span>` : ""}` +
+              `${Number(mCard.artifactCount || 0) ? `<span class="badge">成果 ${Number(mCard.artifactCount)}</span>` : ""}</span>` +
+            `</div>${partialLine}${rows}` +
+            `<button type="button" class="text-link-btn sm-link" data-toggle-mtc="${esc(m.id)}" aria-expanded="${open}">${open ? "收起尝试与关联" : "展开尝试与关联"}</button>` +
+            `<div class="mtc-details" ${open ? "" : "hidden"}>${detRows}</div>` +
+          `</div>`;
+        }
         const avBtn = cls === "agent"
           ? `<button type="button" class="msg-av ${avColor(m.authorName)}" data-open-member="${esc(rid)}:${esc(m.authorId || "")}" aria-label="查看成员 ${esc(m.authorName)}">${esc(avChar(m.authorName))}</button>`
           : `<span class="msg-av" aria-hidden="true">${esc(avChar(st.device?.label || "我"))}</span>`;
@@ -2452,7 +2616,7 @@
               `<div class="msg-body" data-msg-bubble="${esc(m.id)}">${esc(m.text)}</div>` +
               `<button type="button" class="msg-more-btn" data-msg-menu="${esc(m.id)}" aria-label="消息操作">${moreDotsSvg}</button>` +
             `</div>` +
-            `${delivHtml}${rtSimple}${rtActionHtml}` +
+            `${delivHtml}${rtSimple}${rtActionHtml}${taskCardHtml}` +
           `</div></li>`;
       }).join("") : (starter ? "" : '<li class="wx-empty">此空间暂无消息。</li>');
       if (starter) {
@@ -2474,6 +2638,14 @@
         }
       } else if (r.atBottom) {
         chatPane.scrollTop = chatPane.scrollHeight;
+      } else {
+        chatPane.scrollTop = oldTop;
+      }
+      if (keepEntryFocus && document.activeElement !== $("#entry")) {
+        $("#entry")?.focus({ preventScroll: true });
+        if (prevSelStart != null && prevSelEnd != null) {
+          try { $("#entry")?.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+        }
       }
       updateJumpLatestBtn(rid);
     }
@@ -2591,7 +2763,7 @@
       } : null;
       const uploads = normalizePendingUploads(bk);
       st.rooms.set(rid, {
-        messages: [], older: false, epoch: "", history: 0, stateVersion: 0, info: null,
+        messages: [], older: false, epoch: "", history: 0, stateVersion: 0, info: null, taskCards: {},
         draft: bk?.draft || "",
         handoffVersion: bk?.handoffVersion || "",
         draftRev: Number(bk?.draftRev || 0),
@@ -3143,10 +3315,26 @@
       if (st.authEpoch !== myEpoch || !st.device || r.syncing !== active || st.rooms.get(rid) !== r) return;
       if (rid !== st.selectedRoom || myGen !== st.roomSwitchGen) return;
       if (info.room?.id && info.room.id !== rid) return;
+      // 36-06: Drop stale out-of-order incremental stateVersion responses within the same epoch/history.
+      if (info.page === "after" && r.epoch && info.epoch === r.epoch && info.history === r.history
+          && Number(info.stateVersion || 0) < Number(r.stateVersion || 0)) {
+        return;
+      }
       if (info.serverTime) st.serverSkewMs = Number(info.serverTime) - Date.now();
       r.lastSyncLocal = Date.now();
       r.tasksFetch = (r.tasksFetch || 0) + 1;
       r.info = info;
+      if (info.page === "reset") {
+        r.taskCards = { ...(info.taskCards || {}) };
+      } else if (info.taskCards && typeof info.taskCards === "object") {
+        if (!r.taskCards) r.taskCards = {};
+        for (const [mid, card] of Object.entries(info.taskCards)) {
+          const prev = r.taskCards[mid];
+          if (!prev || Number(card.revision || 0) !== Number(prev.revision || 0)) {
+            r.taskCards[mid] = card;
+          }
+        }
+      }
       if (!getRoomCaps(rid).has("write") && scrubSharedText(r)) {
         $("#entry").value = r.draft;
         saveRoomBackup(rid);
@@ -4104,17 +4292,33 @@
       const deskNote = job.needsDesktop
         ? '<div class="warn-box"><strong>须回电脑操作</strong>：该任务属于 B 模式外部桌面粘贴，请在电脑端完成复制发送或回传。</div>' : "";
 
+      const tv = job.taskView || null;
+      const deliv = tv?.delivery || job.delivery || null;
+      const revSum = tv?.review || job.reviewSummary || null;
+      const blks = tv?.blockers || job.blockers || [];
+      const pendingAct = loadPendingActionOp(rid, job.jobId);
+      const pendingActHtml = pendingAct
+        ? `<div class="warn-box"><strong>存在未核实的提交（单号 ${esc(pendingAct.operationId.slice(0, 10))}…）</strong>` +
+          `<div class="meta">先查电脑回执，确认未受理才以原参数重试。</div>` +
+          `<div class="row-gap"><button type="button" class="sm-btn primary" data-reconcile-act="${esc(rid)}|${esc(job.jobId)}">查原单并续办</button></div></div>` : "";
+      const tierInfoHtml = `<div class="card">` +
+        `<strong>任务状态与流转核实</strong>` +
+        `<div class="meta">完成层级：<strong>${esc(deliv?.label || (tv ? "未完成" : "未核实"))}</strong>${deliv?.tier === "awaiting_files" ? "（缺必交文件，暂不可交付）" : ""}${Number(deliv?.artifactCount || 0) ? " · 留存文件 " + Number(deliv.artifactCount) + " 份" : ""}</div>` +
+        `<div class="meta">决定状态：${revSum ? (revSum.decisionReceived ? "已收到决定" : "尚未收到决定") : "未核实"} ｜ 下游状态：${revSum ? (revSum.downstreamStarted ? "下游已开工（" + esc((revSum.downstreamJobs || []).map((x) => x.agentName || x.jobId).join("、")) + "）" : "下游未开工") : "未核实"}</div>` +
+        (blks.length ? `<div class="meta">异常阻塞：${blks.map((b) => `<strong>${esc(b.label)}</strong>（${esc(b.detail || "")}）`).join("；")}</div>` : "") +
+        `</div>`;
+
       const html = `
         <div class="card">
           <strong>${esc(job.roomName)} · ${esc(job.agentName)}</strong>
-          <div class="meta">${esc(MODE_LBL[job.mode] || job.mode)} · ${esc(job.label)} · 派单 ${esc(job.jobId)}</div>
+          <div class="meta">${esc(MODE_LBL[job.mode] || job.mode)} · ${esc(job.label)} · 派单 ${esc(job.jobId)}${job.revision ? " · 修订 " + esc(job.revision) : " · 未核实修订"}</div>
           <div class="meta">历史范围：${esc(rep.historyRange || pref.historyMode || "按预算自动扩展")}</div>
           <div class="meta">输入预算：${esc(rep.inputBudget || (pref.context || 32000) + " 字")}${rep.inputChars ? " · 实送 " + esc(rep.inputChars) + " 字" : ""}</div>
           <div class="meta">模型窗口：${esc(rep.modelWindow || pref.contextWindow || "客户端默认")}${rep.windowStatus ? "（" + esc(rep.windowStatus) + "）" : ""}</div>
           <div class="meta">实传参数：${esc(rep.sent || "未核实")}</div>
           <div class="meta">实际运行模型：${esc(job.modelSource === "runtime" ? job.model : "未核实")}</div>
         </div>
-        ${deskNote}${unknownBox}${decHtml}${bodyForm}
+        ${pendingActHtml}${tierInfoHtml}${deskNote}${unknownBox}${decHtml}${bodyForm}
         ${job.trigger ? `<div class="card"><strong>触发原文 #${job.trigger.seq}</strong><div class="preview-pre">${esc(job.trigger.text)}</div></div>` : ""}
         ${job.result ? `<div class="card"><strong>结果原文 #${job.result.seq}</strong><div class="preview-pre">${esc(job.result.text)}</div></div>` : ""}
       `;
@@ -4436,12 +4640,15 @@
     try {
       const diff = await api(`/spaces/${rid}/artifacts/compare?first=${encodeURIComponent(firstVid)}&second=${encodeURIComponent(secondVid)}`, undefined, { roomId: rid, signal: ctrl.signal });
       if (!sheetStillActive(myEpoch, myPrevGen, myNav, rid)) return;
-      const changes = (diff.changes || []).slice(0, 150).map((c) =>
+      const changes = (diff.changes || []).slice(0, 60).map((c) =>
         `<div class="card"><div class="meta">${esc(c.location || c.kind || "")}${c.numbers ? " · " + esc(c.numbers) : ""}</div>` +
-        (c.before !== null && c.before !== undefined ? `<div class="meta">- ${esc(c.before)}</div>` : "") +
-        (c.after !== null && c.after !== undefined ? `<div>+ ${esc(c.after)}</div>` : "") + `</div>`
+        (c.note ? `<div class="meta">${esc(c.note)}</div>` : "") +
+        (c.before !== null && c.before !== undefined ? `<div class="meta">- ${esc(c.before)}${c.beforeFormula ? " [=" + esc(c.beforeFormula) + "]" : ""}</div>` : "") +
+        (c.after !== null && c.after !== undefined ? `<div>+ ${esc(c.after)}${c.afterFormula ? " [=" + esc(c.afterFormula) + "]" : ""}</div>` : "") + `</div>`
       ).join("") || '<p class="meta">两个版本提取范围内无差异。</p>';
-      openSheet("版本差异对比", `<div class="meta">${esc(diff.coverage || "")}</div><div class="meta">对照 ${esc(firstVid)} → ${esc(secondVid)}</div>${changes}`, rid);
+      const hintHtml = diff.desktopHint ? `<div class="warn-box">${esc(diff.desktopHint)}</div>` : "";
+      const downHtml = diff.downgradeGuidance ? `<div class="warn-box">${esc(diff.downgradeGuidance)}</div>` : "";
+      openSheet("版本差异对比", `<div class="meta">${esc(diff.coverage || "")}</div><div class="meta">对照 ${esc(firstVid)} → ${esc(secondVid)}</div>${hintHtml}${downHtml}${changes}`, rid);
     } catch (err) {
       if (err.name === "AbortError" || !sheetStillActive(myEpoch, myPrevGen, myNav)) return;
       openSheet("版本差异对比", `<p class="meta">${esc(err.message)}</p>`, rid);
@@ -5716,7 +5923,7 @@
       "[data-jump-msg],[data-jump-room-msg],[data-quick-at],[data-first-job],[data-msg-menu]," +
       "[data-ctx-copy],[data-ctx-reply],[data-ctx-thought],[data-ctx-pin],[data-ctx-recall],[data-copy-text]," +
       "[data-delete-task],[data-register-ws],[data-preview-art],[data-preview-ws],[data-open-ws]," +
-      "[data-download-art],[data-compare-pick],[data-supplement],[data-final-preview],[data-decide],[data-resolve]"
+      "[data-download-art],[data-compare-pick],[data-supplement],[data-final-preview],[data-decide],[data-resolve],[data-toggle-mtc],[data-reconcile-act]"
     );
     if (!el) return;
 
@@ -5931,38 +6138,98 @@
     if (el.dataset.finalPreview) {
       return openFinalConfirmSheet(st.selectedRoom, el.dataset.finalPreview);
     }
+    if (el.dataset.toggleMtc) {
+      const mid = el.dataset.toggleMtc;
+      const open = !st.expandedTaskCards.has(mid);
+      if (open) st.expandedTaskCards.add(mid);
+      else st.expandedTaskCards.delete(mid);
+      const cardEl = document.querySelector(`.m-task-card[data-mtc-mid="${CSS.escape(mid)}"]`);
+      const det = cardEl?.querySelector(".mtc-details");
+      if (det) det.hidden = !open;
+      el.setAttribute("aria-expanded", String(open));
+      el.textContent = open ? "收起尝试与关联" : "展开尝试与关联";
+      return;
+    }
+    if (el.dataset.reconcileAct) {
+      const [rid, jid] = el.dataset.reconcileAct.split("|");
+      return reconcilePendingActionOp(rid, jid);
+    }
     if (el.dataset.decide) {
       if (st.resolvingJobBusy) return;
       const [rid, jid, did, choice] = el.dataset.decide.split("|");
+      const myEpoch = st.authEpoch;
+      const myDevId = st.device?.id || "";
+      const stillValid = () => st.authEpoch === myEpoch && (st.device?.id || "") === myDevId && hasSpace(rid);
+      const url = `/spaces/${rid}/decisions/${encodeURIComponent(did)}`;
+      const existing = loadPendingActionOp(rid, jid);
+      const oid = (existing && existing.url === url && existing.body?.choice === choice) ? existing.operationId : opId();
+      const payload = { operationId: oid, jobId: jid, choice };
+      savePendingActionOp(rid, jid, { operationId: oid, rid, jobId: jid, kind: "decision", url, body: payload, createdAt: Date.now() });
       st.resolvingJobBusy = true;
       try {
-        await api(`/spaces/${rid}/decisions/${encodeURIComponent(did)}`, {
-          operationId: opId(), jobId: jid, choice,
-        }, { roomId: rid });
-        showNotice("已记录拍板决定");
-        closeSheet(true);
+        const res = await api(url, payload, { roomId: rid });
+        if (!stillValid()) return;
+        clearPendingActionOp(rid, jid);
+        const downNote = res?.downstreamStarted ? " · 下游已开工" : " · 下游暂未开工";
+        showNotice("已收到拍板决定" + downNote);
+        await openJobSheet(rid, jid);
         await refresh();
-      } catch (err) { showNotice(err.message); }
-      finally { st.resolvingJobBusy = false; }
+      } catch (err) {
+        if (!stillValid()) return;
+        if (err.status === 403) {
+          clearPendingActionOp(rid, jid);
+          await handleRoomForbidden(rid, err, { clearPendingOp: false });
+          return;
+        }
+        if (err.status >= 400 && err.status < 500) {
+          clearPendingActionOp(rid, jid);
+          showNotice(err.message);
+          await openJobSheet(rid, jid);
+          await refresh();
+        } else {
+          showNotice("网络异常，回执未确认；恢复后将先查原单再决定是否重试。");
+        }
+      } finally { st.resolvingJobBusy = false; }
       return;
     }
     if (el.dataset.resolve) {
       if (st.resolvingJobBusy) return;
       const [rid, jid, aid, mver, act] = el.dataset.resolve.split("|");
       if (act === "redispatch" && !confirm("请确认原任务确实未送达，重新派发可能造成重复执行，继续？")) return;
+      const myEpoch = st.authEpoch;
+      const myDevId = st.device?.id || "";
+      const stillValid = () => st.authEpoch === myEpoch && (st.device?.id || "") === myDevId && hasSpace(rid);
+      const url = `/spaces/${rid}/jobs/${encodeURIComponent(jid)}/resolve`;
+      const existing = loadPendingActionOp(rid, jid);
+      const oid = (existing && existing.url === url && existing.body?.action === act) ? existing.operationId : opId();
+      const payload = { operationId: oid, attemptId: aid, memberConfigVer: Number(mver), action: act };
+      savePendingActionOp(rid, jid, { operationId: oid, rid, jobId: jid, kind: "resolve", url, body: payload, createdAt: Date.now() });
       st.resolvingJobBusy = true;
       // 互斥锁定全部核实/重派按钮，防止双击并派
       document.querySelectorAll("#sheet-body [data-resolve]").forEach((b) => { b.disabled = true; });
       try {
-        await api(`/spaces/${rid}/jobs/${encodeURIComponent(jid)}/resolve`, {
-          operationId: opId(), attemptId: aid, memberConfigVer: Number(mver), action: act,
-        }, { roomId: rid });
+        await api(url, payload, { roomId: rid });
+        if (!stillValid()) return;
+        clearPendingActionOp(rid, jid);
         showNotice("已更新任务核实结果");
-        closeSheet(true);
+        await openJobSheet(rid, jid);
         await refresh();
       } catch (err) {
-        document.querySelectorAll("#sheet-body [data-resolve]").forEach((b) => { b.disabled = false; });
-        showNotice(err.message);
+        if (!stillValid()) return;
+        if (err.status === 403) {
+          clearPendingActionOp(rid, jid);
+          await handleRoomForbidden(rid, err, { clearPendingOp: false });
+          return;
+        }
+        if (err.status >= 400 && err.status < 500) {
+          clearPendingActionOp(rid, jid);
+          showNotice(err.message);
+          await openJobSheet(rid, jid);
+          await refresh();
+        } else {
+          document.querySelectorAll("#sheet-body [data-resolve]").forEach((b) => { b.disabled = false; });
+          showNotice("网络异常，回执未确认；恢复后请先查原单核实。");
+        }
       } finally {
         st.resolvingJobBusy = false;
       }

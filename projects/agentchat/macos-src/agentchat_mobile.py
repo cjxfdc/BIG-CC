@@ -43,7 +43,7 @@ from agentchat_mobile_ext import (
     resolve_tailscale_exe,
     tailscale_serve_control,
 )
-from agentchat_workbench import read_jobs
+from agentchat_workbench import build_message_task_cards, enrich_task_views, read_jobs
 
 DEFAULT_PORT = 7380
 PAIR_TTL_MS = 300 * 1000
@@ -1790,19 +1790,61 @@ class MobileGateway:
         return result
 
     def inbox(self, token):
-        """仅返回当前设备已获「查看」授权且非「仅限本机」空间内的待办事项。"""
+        """仅返回当前设备已获「查看」授权且非「仅限本机」空间内的待办事项，并与电脑详情同源派生任务视图字段。"""
         with self.store.lock:
             dev = self._load_device_in_tx(token)
             self.store.conn.commit()
             room_map = {r["id"]: r for r in self.store.rooms()}
+            caps_by_room = {}
             items = []
             for it in self.store.collaboration.inbox():
                 rid = it.get("roomId")
                 caps = self._effective_caps_in_tx(dev, room_map.get(rid))
                 if "view" not in caps:
                     continue
+                caps_by_room[rid] = set(caps)
                 items.append({**it, "capabilities": sorted(caps)})
-            return {"items": items, "serverTime": self._now_ms()}
+        jids = sorted({it["jobId"] for it in items if it.get("jobId")})
+        views = {}
+        if jids:
+            as_of = self._now_ms()
+            _, board = read_jobs(self.server, room="", limit=2**31, matrix=True, matrix_keys=jids, snapshot_at=as_of)
+            rows = board.get("items") or []
+            for rid_k in {r["roomId"] for r in rows}:
+                sub_rows = [r for r in rows if r["roomId"] == rid_k]
+                enrich_task_views(self.server, sub_rows, as_of, caps=caps_by_room.get(rid_k, set()), surface="mobile")
+            views = {r["jobId"]: r for r in rows}
+        enriched = []
+        for it in items:
+            v = views.get(it.get("jobId"))
+            if v:
+                enriched.append({
+                    **it,
+                    "revision": v.get("revision", 0),
+                    "execution": v.get("execution"),
+                    "delivery": v.get("delivery"),
+                    "review": v.get("reviewSummary"),
+                    "blockers": v.get("blockers") or [],
+                    "actions": v.get("actions") or [],
+                    "artifactCount": v.get("artifactCount", 0),
+                    "todoCount": v.get("todoCount", 0),
+                    "taskView": v.get("taskView"),
+                })
+            else:
+                enriched.append(it)
+        # Re-verify current device permissions & non-private rooms after lock release (TOCTOU guard)
+        with self.store.lock:
+            dev_now = self._load_device_in_tx(token)
+            room_map_now = {r["id"]: r for r in self.store.rooms()}
+            final_items = []
+            for it in enriched:
+                rid_k = it.get("roomId")
+                caps_now = self._effective_caps_in_tx(dev_now, room_map_now.get(rid_k))
+                if "view" not in caps_now:
+                    continue
+                final_items.append(it)
+            self.store.conn.commit()
+        return {"items": self._strip_host_paths(final_items), "serverTime": self._now_ms()}
 
     _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s\"'<>|]+")
     _HOST_PATH_KEYS = frozenset({"fullPath", "absPath", "dir", "dirs", "workspace", "targetPath", "filePath", "exe"})
@@ -1969,7 +2011,7 @@ class MobileGateway:
             for lp in self.server.room_live_progress(rid)
         ]
         # read_jobs 与 catalog 自管锁，避免重入死锁
-        _, work = read_jobs(self.server, room=rid, limit=60, roster=False)
+        _, work = read_jobs(self.server, room=rid, limit=60, roster=False, caps=caps, surface="mobile")
         jobs = []
         for item in work["items"]:
             jobs.append({
@@ -1987,9 +2029,23 @@ class MobileGateway:
                 "memberConfigVer": item.get("memberConfigVer", 1),
                 "attemptId": item.get("attemptId", ""),
                 "updatedAt": item.get("updatedAt", 0),
+                "revision": item.get("revision", 0),
+                "execution": item.get("execution"),
+                "delivery": item.get("delivery"),
+                "review": item.get("reviewSummary"),
+                "blockers": item.get("blockers") or [],
+                "actions": item.get("actions") or [],
+                "artifactCount": item.get("artifactCount", 0),
+                "todoCount": item.get("todoCount", 0),
+                "taskView": item.get("taskView"),
                 "needsDesktop": bool(item.get("mode") == "window_push"
                                      and item.get("subState") in ("", "payload_issued", "copied_waiting_human", "copy_failed")),
             })
+        card_msg_ids = previous + [m["id"] for m in messages]
+        task_cards = (
+            build_message_task_cards(self.server, self.store, rid, card_msg_ids, caps=caps, surface="mobile")
+            if card_msg_ids else {}
+        )
         # Current clients fetch the potentially expensive workspace catalog separately.
         # Keep the existing full response for clients without this opt-in.
         if query.get("catalog") == "defer":
@@ -1998,6 +2054,11 @@ class MobileGateway:
             cat = self._strip_host_paths(delivery.catalog(self.store, rid))
             catalog_fields = {key: cat.get(key, []) for key in ("artifacts", "rounds", "candidates")}
         approved_models = sorted(self._approved_models_for_members(members))
+        with self.store.lock:
+            # Re-verify view access after reading jobs/catalog outside lock (TOCTOU guard)
+            _, _, caps = self._access_in_tx(token, rid, "view")
+        jobs = self._strip_host_paths(jobs)
+        task_cards = self._strip_host_paths(task_cards)
         return {
             "epoch": self.epoch,
             "history": history,
@@ -2036,6 +2097,7 @@ class MobileGateway:
             "capabilities": sorted(caps),
             "approvedModels": approved_models,
             "jobs": jobs,
+            "taskCards": task_cards,
             "tasks": tasks_out,
             "artifactRevision": revision,
             **catalog_fields,
@@ -2045,15 +2107,18 @@ class MobileGateway:
 
     def job_detail(self, token, rid, job_id):
         with self.store.lock:
-            self._access_in_tx(token, rid, "view")
-        code, data = read_jobs(self.server, room=rid, detail=job_id)
+            _, _, caps = self._access_in_tx(token, rid, "view")
+        code, data = read_jobs(self.server, room=rid, detail=job_id, caps=caps, surface="mobile")
         if code != 200 or not data.get("items"):
             raise MobileError(404, "job_not_found", "派单不存在")
         job = data["items"][0]
         job["needsDesktop"] = bool(
             job.get("mode") == "window_push"
             and job.get("subState") in ("", "payload_issued", "copied_waiting_human", "copy_failed"))
-        return {"job": job}
+        with self.store.lock:
+            # Re-verify view access after read_jobs outside lock (TOCTOU guard)
+            self._access_in_tx(token, rid, "view")
+        return {"job": self._strip_host_paths(job)}
 
     def list_outputs(self, token, rid):
         from agentchat_outputs import list_outputs
@@ -2347,7 +2412,47 @@ class MobileGateway:
     def compare_artifacts(self, token, rid, first_vid, second_vid):
         with self.store.lock:
             self._access_in_tx(token, rid, "view")
-        return self.store.artifacts.compare(rid, first_vid, second_vid)
+        res = self.store.artifacts.compare(rid, first_vid, second_vid)
+        # 39-06: 手机端只加载有界获准差异片段并剥离宿主机绝对路径，范围不全提示回电脑端
+        changes = list(res.get("changes") or [])
+        truncated = len(changes) > 60
+        out = {
+            **res,
+            "changes": changes[:60],
+            "totalChanges": len(changes),
+            "mobileTruncated": truncated,
+            "desktopHint": "差异条数较多或存在未核项，完整核对与批注请回电脑端工作台处理。" if (truncated or res.get("unverifiedItems") or res.get("warnings")) else "",
+        }
+        return self._strip_host_paths(out)
+
+    def artifact_evidence(self, token, rid, vid, *, offset=0, limit=40, sheet=None, cell_range=None):
+        """39-06: 手机端按授权空间读取有界证据片段，绝不泄露宿主机路径或一次加载整表。"""
+        off = max(0, int(offset or 0))
+        lim = max(1, min(int(limit or 40), 60))
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
+        full = self.store.artifacts.extract_evidence(rid, vid, sheet=sheet, cell_range=cell_range)
+        evs = full.get("evidence") or []
+        total = len(evs)
+        page = evs[off:off + lim]
+        has_more = (off + len(page)) < total
+        out = {
+            "versionId": vid,
+            "kind": full.get("kind"),
+            "extractorVersion": full.get("extractorVersion"),
+            "sheetNames": full.get("sheetNames") or [],
+            "offset": off,
+            "limit": lim,
+            "totalItems": total,
+            "hasMore": has_more,
+            "truncated": has_more or bool(full.get("unverifiedItems")),
+            "evidence": page,
+            "warnings": full.get("warnings") or [],
+            "unverifiedItems": (full.get("unverifiedItems") or [])[:30],
+            "downgradeGuidance": full.get("downgradeGuidance") or "",
+            "desktopHint": "手机端仅展示获准证据片段，如需完整跨文件核对或复杂表格定位请回电脑端。" if (has_more or full.get("unverifiedItems") or full.get("warnings")) else "",
+        }
+        return self._strip_host_paths(out)
 
     def get_operation(self, token, rid, operation_id):
         """单次回执查询：网络中断或页面关闭重建后，先查服务端权威回执再决定是否重发。"""
@@ -2469,11 +2574,20 @@ class MobileGateway:
                     "SELECT room_id, COUNT(*), COALESCE(SUM(est_tokens),0) FROM usage_log GROUP BY room_id"
                 ).fetchall()
             }
-        _, data = read_jobs(self.server, room="", limit=80, permitted=set(allowed_rooms), roster=False)
+        _, data = read_jobs(self.server, room="", limit=80, permitted=set(allowed_rooms),
+                            roster=False, caps=set(), surface="mobile")
+        with self.store.lock:
+            dev_now = self._load_device_in_tx(token)
+            room_map_now = {r["id"]: r for r in self.store.rooms()}
+            allowed_now = {
+                rid_k for rid_k in allowed_rooms
+                if "view" in self._effective_caps_in_tx(dev_now, room_map_now.get(rid_k))
+            }
+            self.store.conn.commit()
         items = []
         for it in (data.get("items") or []):
             irid = it.get("roomId") or ""
-            if irid not in allowed_rooms:
+            if irid not in allowed_now:
                 continue
             items.append({
                 "jobId": it.get("jobId"), "roomId": irid,
@@ -2482,9 +2596,18 @@ class MobileGateway:
                 "status": it.get("status"), "label": it.get("label"),
                 "step": it.get("step", ""), "reason": it.get("reason", ""),
                 "triggerSeq": it.get("triggerSeq", 0), "updatedAt": it.get("updatedAt", 0),
+                "revision": it.get("revision", 0),
+                "execution": it.get("execution"),
+                "delivery": it.get("delivery"),
+                "review": it.get("reviewSummary"),
+                "blockers": it.get("blockers") or [],
+                "artifactCount": it.get("artifactCount", 0),
+                "todoCount": it.get("todoCount", 0),
             })
         rooms_out = []
         for rid, (r, caps) in allowed_rooms.items():
+            if rid not in allowed_now:
+                continue
             calls_r, tokens_r = usage_by_room.get(rid) or (0, 0)
             rooms_out.append({
                 "id": rid, "name": r["name"], "groupName": r.get("groupName", ""),
@@ -2494,8 +2617,8 @@ class MobileGateway:
             })
         return {
             "globalPaused": bool(self.store.global_paused()),
-            "items": items,
-            "rooms": rooms_out,
+            "items": self._strip_host_paths(items),
+            "rooms": self._strip_host_paths(rooms_out),
             "serverTime": self._now_ms(),
         }
 
@@ -2593,6 +2716,80 @@ class MobileGateway:
         fname = f"{safe_name}-{time.strftime('%Y%m%d-%H%M')}.md"
         return fname, clean_md.encode("utf-8")
 
+    def global_workbench(self, token, *, owner="", urgency=""):
+        """90-01 / 90-T2: 手机全局工作台——严格先按设备已授权且非私密空间过滤再计数与返回标题。"""
+        from agentchat_scheduler import build_global_workbench
+        with self.store.lock:
+            dev = self._load_device_in_tx(token)
+            self.store.conn.commit()
+            allowed_rids = [
+                r["id"] for r in self.store.rooms()
+                if "view" in self._effective_caps_in_tx(dev, r)
+            ]
+        wb = build_global_workbench(self.store, allowed_rooms=allowed_rids, owner=owner, urgency=urgency)
+        return self._strip_host_paths(wb)
+
+    def decision_cards(self, token, rid):
+        """90-04: 手机端紧凑决策卡（仅授权空间）。"""
+        from agentchat_scheduler import build_decision_cards
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
+            self.store.conn.commit()
+        return self._strip_host_paths({"cards": build_decision_cards(self.store, rid), "lastSyncedAt": self._now_ms()})
+
+    def notifications(self, token, *, lock_screen=False):
+        """90-05 / 90-T2 / 90-T3: 仅返回已授权空间去重合并后的通知，锁屏默认隐藏正文。"""
+        from agentchat_scheduler import list_notifications
+        with self.store.lock:
+            dev = self._load_device_in_tx(token)
+            self.store.conn.commit()
+            allowed_rids = [
+                r["id"] for r in self.store.rooms()
+                if "view" in self._effective_caps_in_tx(dev, r)
+            ]
+        return self._strip_host_paths(list_notifications(self.store, allowed_rooms=allowed_rids, lock_screen=lock_screen))
+
+    def verify_notification_open(self, token, body):
+        """90-06: 点击通知跳转前重验电脑代次、设备状态、空间授权、事项修订与能力。"""
+        rid = str(body.get("roomId") or "").strip()
+        req_cap = str(body.get("requiredCap") or "view").strip()
+        exp_epoch = str(body.get("epoch") or "").strip()
+        exp_rev = body.get("revision")
+        item_id = str(body.get("itemId") or "").strip()
+        if exp_epoch and exp_epoch != self.epoch:
+            raise MobileError(409, "host_epoch_changed", "电脑端会话已重启或重置，请先同步最新状态")
+        with self.store.lock:
+            dev, room, caps = self._access_in_tx(token, rid, req_cap)
+            self.store.conn.commit()
+            if item_id:
+                drow = self.store.conn.execute(
+                    "SELECT answer FROM task_decisions WHERE room_id=? AND id=?", (rid, item_id)
+                ).fetchone()
+                if drow and drow[0]:
+                    raise MobileError(409, "already_resolved", "该待办事项已处理，无需重复操作")
+        return {
+            "ok": True, "roomId": rid, "roomName": room["name"],
+            "deviceId": dev["id"], "capabilities": sorted(caps),
+            "epoch": self.epoch, "revision": exp_rev,
+        }
+
+    def room_memory(self, token, rid, query=""):
+        """80-02 / 80-T2: 手机端仅读取当前授权空间的有效记忆（撤权/禁用/过期/撤回来源一律不返回，剥离宿主机路径）。"""
+        from agentchat_memory import list_memories
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
+            self.store.conn.commit()
+        entries = list_memories(self.store, rid, include_inactive=False, query=query)
+        return self._strip_host_paths({"entries": entries})
+
+    def room_quota(self, token, rid):
+        """72-04: 手机端分项只读额度与用量视图（未知成本不填零，剥离宿主机路径）。"""
+        from agentchat_remediation import get_cost_quota_breakdown
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
+            self.store.conn.commit()
+        return self._strip_host_paths(get_cost_quota_breakdown(self.store, self.server, rid))
+
     def room_guard(self, token, rid):
         with self.store.lock:
             self._access_in_tx(token, rid, "view")
@@ -2674,6 +2871,8 @@ class MobileGateway:
             self.store.conn.commit()
             if not any(m["id"] == agent_id for m in self.store.members(rid)):
                 raise MobileError(404, "no_member", "成员不存在于当前空间")
+            if self.store.collaboration.sealed_member(rid, agent_id):
+                return {"log": "", "sealed": True, "notice": "独立核对交齐前隔离成员实时日志"}
         if getattr(self.server, "runner", None) is None:
             return {"log": ""}
         raw = self.server.runner.tail(agent_id, 6000, room_id=rid) or ""
@@ -3122,7 +3321,26 @@ class MobileGateway:
                         rid, self.store.collaboration._row(rid),
                         {"jobId": job_id, "decisionId": target_id, "choice": choice, "manual": bool(data.get("manual"))})
                     message_id = res_d.get("messageId")
-                    result = res_d
+                    downstream_ids = list(res_d.get("jobIds") or [])
+                    ds_started = False
+                    if downstream_ids:
+                        ds_row = conn.execute(
+                            "SELECT 1 FROM dispatch_jobs j "
+                            "LEFT JOIN dispatch_attempts a ON a.job_id=j.job_id AND a.status='started' AND COALESCE(a.started_at,0)>0 "
+                            "WHERE j.job_id IN (SELECT value FROM json_each(?)) "
+                            "AND (j.status='completed' OR (j.status='active' AND a.attempt_id IS NOT NULL)) LIMIT 1",
+                            (json.dumps(downstream_ids),),
+                        ).fetchone()
+                        ds_started = bool(ds_row)
+                    result = {
+                        **res_d,
+                        "jobId": job_id,
+                        "decisionId": target_id,
+                        "decisionReceived": True,
+                        "downstreamQueued": bool(downstream_ids),
+                        "downstreamStarted": ds_started,
+                        "downstreamJobIds": downstream_ids,
+                    }
                     self._audit_in_tx(dev["id"], rid, "decision", target_id, choice[:80])
                     notify_needed = True
 
@@ -3193,7 +3411,7 @@ class MobileGateway:
                                 "当前格式无法在手机端核实完整阅读，仅开放「留意见 / 退回修改」；正式整份批准请在电脑端核验原件后完成。",
                             )
                         rrow = conn.execute(
-                            "SELECT sha256, complete FROM mobile_preview_reads WHERE device_id=? AND version_id=?",
+                            "SELECT sha256, complete, updated_at FROM mobile_preview_reads WHERE device_id=? AND version_id=?",
                             (dev["id"], version_id),
                         ).fetchone()
                         if not rrow or str(rrow[0] or "").lower() != v_sha or int(rrow[1] or 0) != 1:
@@ -3201,6 +3419,26 @@ class MobileGateway:
                                 409, "incomplete_preview",
                                 "尚未连续完整核对所选版本的全部页面/工作表（跳过中间段落或表格存在未覆盖区均不可获批）；请完整翻阅后再批，或改选「留意见/退回」。",
                             )
+                        # 同设备先留意见/退回后补齐完整阅读再批准时，自动衔接替代本设备先前非批准记录，仍严守单条有效决定
+                        if not supersedes:
+                            prev_d = conn.execute(
+                                "SELECT d.id, d.created_at, COALESCE(wc.check_json,'') "
+                                "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
+                                "WHERE d.room_id=? AND d.version_id=? "
+                                "AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id) "
+                                "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
+                                (rid, version_id),
+                            ).fetchone()
+                            if prev_d and int(rrow[2] or 0) >= int(prev_d[1] or 0):
+                                from agentchat_artifacts import decision_kind_from_check
+                                p_kind = decision_kind_from_check(prev_d[2])
+                                same_dev = conn.execute(
+                                    "SELECT 1 FROM mobile_operations WHERE device_id=? AND room_id=? "
+                                    "AND action='artifact_decide' AND receipt LIKE ?",
+                                    (dev["id"], rid, f"%{prev_d[0]}%"),
+                                ).fetchone()
+                                if p_kind in ("return", "comment") and same_dev:
+                                    supersedes = prev_d[0]
                     check = self.store.artifacts.working_status(rid, version_id)
                     if check["state"] in ("changed", "unreadable") and ack != check:
                         raise MobileError(
@@ -3221,7 +3459,8 @@ class MobileGateway:
                     c_msg = self.store._insert_message_in_tx(
                         rid, "human", HUMAN_ID, "我", confirm_text, create_jobs=False)
                     res_obj = self.store.artifacts.decide_in_tx(
-                        rid, version_id, c_msg["id"], confirm_text, supersedes, ack, decision_kind=dec_kind)
+                        rid, version_id, c_msg["id"], confirm_text, supersedes, ack,
+                        decision_kind=dec_kind, expected_sha256=exp_sha)
                     message_id = c_msg["id"]
                     result = {**res_obj, "messageId": c_msg["id"], "decisionKind": dec_kind, "sha256": v_sha}
                     self._audit_in_tx(dev["id"], rid, "artifact_" + dec_kind, version_id, v_sha[:16])

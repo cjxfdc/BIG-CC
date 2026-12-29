@@ -77,7 +77,7 @@ def _diagnose_member(mode, lv, guard, bridge_stat, has_bridge_cfg, unknown_jobs,
         return "已被暂停值守", "请在值守面板取消该成员的暂停状态", False
     if not guard.get("allowed", True):
         reason = guard.get("reason") or "触发值守/预算限制"
-        return f"受值守限制（{reason}）", "请检查值守与预算配置", False
+        return f"额度不足/受值守限制（{reason}）", "请检查值守与额度配置", False
     if unknown_jobs:
         return "窗口发送状态未知（待人工核实）", "请在工作台或待办箱核实发送状态后决定重发或确认", False
     if awaiting_body_jobs:
@@ -97,6 +97,32 @@ def _diagnose_member(mode, lv, guard, bridge_stat, has_bridge_cfg, unknown_jobs,
             return f"模式C长轮询在线（{lv_label}）" if lv_label else "模式C长轮询在线", "", True
         return "模式C长轮询离线（未检测到活跃轮询）", "请在对应 Agent 客户端恢复轮询或改用模式A托管", False
     return lv_label or "离线", "请检查该成员连接状态", lv_state in ("online", "working")
+
+
+def classify_member_anomaly(mode, lv, guard, bridge_stat, has_bridge_cfg, pending_jobs, active_jobs, unknown_jobs, awaiting_body_jobs, now_ms=None):
+    """Classify member live anomaly into canonical 36-04 blocker codes."""
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    codes = []
+    if guard.get("paused"):
+        codes.append("paused")
+    elif not guard.get("allowed", True):
+        codes.append("quota_exceeded")
+    if unknown_jobs:
+        codes.append("sent_unknown")
+    if awaiting_body_jobs or (mode == "window_push" and (pending_jobs or active_jobs)):
+        codes.append("awaiting_relay")
+    lv_state = (lv or {}).get("state") or "offline"
+    if mode == "unconfirmed":
+        codes.append("offline")
+    elif mode == "headless_cli" and not bridge_stat.get("running"):
+        codes.append("offline")
+    elif mode == "long_poll" and lv_state not in ("online", "working"):
+        codes.append("offline")
+    if any(int(j.get("waitSec") or 0) >= 120 for j in (pending_jobs or [])):
+        codes.append("unclaimed")
+    if any(int(j.get("staleSec") or 0) >= 180 for j in (active_jobs or [])):
+        codes.append("timeout")
+    return list(dict.fromkeys(codes))
 
 
 def room_member_statuses(server, store, rid):
@@ -168,6 +194,9 @@ def room_member_statuses(server, store, rid):
         status_label, action_hint, ready = _diagnose_member(
             mode, lv, guard, bstat, has_cmd, unknown_jobs, awaiting_body_jobs
         )
+        anomaly_codes = classify_member_anomaly(
+            mode, lv, guard, bstat, has_cmd, pending_jobs, active_jobs, unknown_jobs, awaiting_body_jobs, now_ms=now
+        )
         max_wait = max((j["waitSec"] for j in pending_jobs), default=0)
         out.append({
             "id": aid,
@@ -182,6 +211,7 @@ def room_member_statuses(server, store, rid):
             "livenessLabel": lv.get("label") or "",
             "statusLabel": status_label,
             "actionHint": action_hint,
+            "anomalyCodes": anomaly_codes,
             "paused": bool(guard.get("paused")),
             "guardAllowed": bool(guard.get("allowed", True)),
             "guardReason": guard.get("reason") or "",

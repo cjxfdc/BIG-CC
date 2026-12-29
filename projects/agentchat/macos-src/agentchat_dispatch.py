@@ -981,6 +981,10 @@ class DispatchEngine:
                     c.execute(
                         "UPDATE dispatch_jobs SET status='pending', updated_at=? "
                         "WHERE job_id=? AND status='active'", (now, j_id))
+                    try:
+                        c.execute("DELETE FROM file_edit_leases WHERE attempt_id=?", (att_id,))
+                    except sqlite3.OperationalError:
+                        pass
                 if rows:
                     c.commit()
                 return len(rows)
@@ -1046,8 +1050,78 @@ class DispatchEngine:
                 raise
 
     # ---------- 领取 / 开始 / 查询 / 失败 / 结单 ----------
+    def _resolve_job_output_file_in_tx(self, c, rid, job_id):
+        """R10: 解析协作任务声明的目标输出文件绝对路径，用于自动文件租约保护。"""
+        try:
+            arow = c.execute(
+                "SELECT batch_id, item_id FROM collaboration_assignments WHERE room_id=? AND job_id=?",
+                (rid, job_id),
+            ).fetchone()
+            if not arow:
+                return ""
+            prow = c.execute(
+                "SELECT plan FROM workflow_plans WHERE batch_id=? AND room_id=?",
+                (arow[0], rid),
+            ).fetchone()
+            if not prow:
+                return ""
+            plan = json.loads(prow[0] or "{}")
+            task = next((t for t in (plan.get("tasks") or []) if t.get("id") == arow[1]), None)
+            out_file = str((task or {}).get("outputFile") or "").strip()
+            if not out_file:
+                return ""
+            from pathlib import Path
+            p = Path(out_file)
+            if p.is_absolute():
+                return str(p)
+            dir_id = str((task or {}).get("dirId") or "").strip()
+            if dir_id:
+                drow = c.execute(
+                    "SELECT path FROM room_dirs WHERE room_id=? AND id=?", (rid, dir_id),
+                ).fetchone()
+                if drow and drow[0]:
+                    return str(Path(drow[0]).resolve(strict=False) / out_file)
+            drows = c.execute(
+                "SELECT path FROM room_dirs WHERE room_id=? ORDER BY sort ASC, created_at ASC",
+                (rid,),
+            ).fetchall()
+            if not drows:
+                return ""
+            for (dp,) in drows:
+                if dp and (Path(dp).resolve(strict=False) / out_file).exists():
+                    return str(Path(dp).resolve(strict=False) / out_file)
+            return str(Path(drows[0][0]).resolve(strict=False) / out_file) if drows[0][0] else ""
+        except Exception:
+            return ""
+
+    def _release_attempt_leases_in_tx(self, c, attempt_id):
+        if not attempt_id:
+            return
+        try:
+            c.execute("DELETE FROM file_edit_leases WHERE attempt_id=?", (attempt_id,))
+        except sqlite3.OperationalError:
+            pass
+
+    def _concurrency_limits_in_tx(self, c):
+        """R07/R13: 事务内读取多项目并发调度上限（若 scheduler 开关已停用则不限制）。"""
+        try:
+            sw = c.execute("SELECT enabled FROM feature_switches WHERE feature_key='scheduler'").fetchone()
+            if sw is not None and not bool(sw[0]):
+                return 0, 0
+        except sqlite3.OperationalError:
+            pass
+        try:
+            row = c.execute(
+                "SELECT global_max_concurrency, room_max_concurrency FROM scheduler_config WHERE id=1"
+            ).fetchone()
+            if row:
+                return int(row[0] or 0), int(row[1] or 0)
+        except sqlite3.OperationalError:
+            pass
+        return 0, 0
+
     def claim_job(self, rid, aid, mode, consumer_id="", lease_sec=45):
-        self.expire_stale_claims(rid, aid)
+        self.expire_stale_claims()
         now = now_ms()
         with self.store.lock:
             try:
@@ -1060,6 +1134,21 @@ class DispatchEngine:
                 round_id = int(rm[0] or 1)
                 if self.store.global_paused() or self.store.is_room_paused(rid) or self.store.get_agent_guard(rid, aid).get("paused"):
                     return None
+                # R07: 在实际领取事务中原子校验并占用全局与单空间并发名额
+                gmax, rmax = self._concurrency_limits_in_tx(c)
+                if gmax > 0:
+                    active_global = c.execute(
+                        "SELECT COUNT(*) FROM dispatch_jobs WHERE status='active'"
+                    ).fetchone()[0]
+                    if active_global >= gmax:
+                        return None
+                if rmax > 0:
+                    active_room = c.execute(
+                        "SELECT COUNT(*) FROM dispatch_jobs WHERE room_id=? AND status='active'",
+                        (rid,),
+                    ).fetchone()[0]
+                    if active_room >= rmax:
+                        return None
                 mc = c.execute(
                     "SELECT COALESCE(listen_mode,'unconfirmed'), COALESCE(draining_to_mode,''), "
                     "COALESCE(member_config_ver,1) FROM room_members "
@@ -1184,6 +1273,22 @@ class DispatchEngine:
                     return 200, {"ok": True, "idempotent": True, "attempt": att}
                 if att["status"] != "claimed":
                     return 409, {"error": "attempt_not_claimable", "status": att["status"]}
+                # R07: 启动前再次在事务内核验全局/单空间并发上限，防止超发
+                gmax, rmax = self._concurrency_limits_in_tx(c)
+                if gmax > 0:
+                    other_active = c.execute(
+                        "SELECT COUNT(*) FROM dispatch_jobs WHERE status='active' AND job_id<>?",
+                        (job_id,),
+                    ).fetchone()[0]
+                    if other_active >= gmax:
+                        return 409, {"error": "global_concurrency_limit_reached", "globalMaxConcurrency": gmax}
+                if rmax > 0:
+                    other_room_active = c.execute(
+                        "SELECT COUNT(*) FROM dispatch_jobs WHERE room_id=? AND status='active' AND job_id<>?",
+                        (rid, job_id),
+                    ).fetchone()[0]
+                    if other_room_active >= rmax:
+                        return 409, {"error": "room_concurrency_limit_reached", "roomMaxConcurrency": rmax}
                 if att["invalidatedAt"] > 0:
                     return 409, {"error": "attempt_invalidated", "reason": att["invalidationReason"]}
                 if att["leaseExpiresAt"] > 0 and now >= att["leaseExpiresAt"]:
@@ -1261,6 +1366,26 @@ class DispatchEngine:
                     "UPDATE dispatch_attempts SET status='started', sub_state=?, "
                     "started_at=?, budget_reserved=1, updated_at=? WHERE attempt_id=?",
                     (sub_state or "", now, now, attempt_id))
+                # R10: 若任务声明了目标输出文件且调度开关启用，在启动事务中自动获取跨空间文件编辑租约，冲突立即阻断不覆盖原件
+                out_file = self._resolve_job_output_file_in_tx(c, rid, job_id)
+                if out_file:
+                    sw = None
+                    try:
+                        sw = c.execute("SELECT enabled FROM feature_switches WHERE feature_key='scheduler'").fetchone()
+                    except sqlite3.OperationalError:
+                        sw = None
+                    if sw is None or bool(sw[0]):
+                        import agentchat_scheduler as _sched
+                        lease_res = _sched.acquire_file_lease_in_tx(
+                            self.store, rid, out_file, aid, attempt_id, ttl_ms=180000
+                        )
+                        if not lease_res.get("acquired"):
+                            self.store.conn.rollback()
+                            return 409, {
+                                "error": "file_edit_lease_conflict",
+                                "message": lease_res.get("reason") or "目标文件正被另一空间或成员编辑，已阻止并发覆盖",
+                                "lease": lease_res,
+                            }
                 c.commit()
                 att["status"] = "started"
                 att["subState"] = sub_state or ""
@@ -1309,6 +1434,7 @@ class DispatchEngine:
                 c.execute(
                     "UPDATE dispatch_jobs SET status='failed', cancel_reason=?, updated_at=? "
                     "WHERE job_id=?", (str(error_code or "")[:80], now, job_id))
+                self._release_attempt_leases_in_tx(c, attempt_id)
                 if isinstance(receipt_body, dict) and receipt_body:
                     import agentchat_delivery as delivery
                     delivery.save_receipt_in_tx(c, job_id, attempt_id, receipt_body)
@@ -1721,6 +1847,22 @@ class DispatchEngine:
                     mem_list = [] if (effective_final and room_locked) else targets
                     if effective_final and room_locked and targets:
                         note = "已明确提交终稿，未另行派单。请开启新一轮后分派。"
+                    # R10: 正常回帖结单时自动经过空转检查（无需人工调用诊断接口）；
+                    # 回执/空回复或连续两轮无新增时自动抑制成员间自动接力派单，防止无限空转。
+                    spin_suppressed = False
+                    if not self.store.collaboration.sealed(job_id):
+                        try:
+                            import agentchat_remediation as _rem_spin
+                            spin_res = _rem_spin.evaluate_spin_in_tx(
+                                self.store, rid, f"agent:{aid}",
+                                text=text, delivery_text=text,
+                            )
+                            if mem_list and (spin_res.get("ignoredReceipt") or spin_res.get("paused")):
+                                spin_suppressed = True
+                                mem_list = []
+                                note = spin_res.get("reason") or "已触发防空转保护，停止自动接力"
+                        except Exception:
+                            pass
                     hop = depth
                     msg = self.store._insert_message_in_tx(
                         rid, "agent", aid, agent_name,
@@ -1728,7 +1870,7 @@ class DispatchEngine:
                         reply_to=(job["triggerMsgId"] if kind in ("discussion", "plan", "assignment", "review", "revision")
                                   else reply_to), mentions=mem_list, hop=hop,
                         thought=None if self.store.collaboration.sealed(job_id) else thought,
-                        create_jobs=(not (effective_final and room_locked) and not job["pipelineStepId"]
+                        create_jobs=(not spin_suppressed and not (effective_final and room_locked) and not job["pipelineStepId"]
                                      and kind not in ("plan", "assignment", "review", "revision")))
                     res_mid = msg["id"]
                     if note:
@@ -1770,6 +1912,7 @@ class DispatchEngine:
                         last_seq=(msg["seq"] if msg else 0),
                         passed=(outcome_type == "pass"))
 
+                self._release_attempt_leases_in_tx(c, attempt_id)
                 receipt_obj = {
                     "jobId": job_id,
                     "attemptId": attempt_id,
@@ -2753,6 +2896,7 @@ class DispatchEngine:
                 pipe_res = None
                 if advance_pipeline and p_sid:
                     pipe_res = self._advance_pipeline_in_tx(rid, p_sid, passed=False)
+                self._release_attempt_leases_in_tx(c, attempt_id)
                 receipt_obj = {
                     "jobId": job_id,
                     "attemptId": attempt_id,
@@ -2855,6 +2999,7 @@ class DispatchEngine:
                 if p_sid:
                     pipe_res = self._advance_pipeline_in_tx(
                         rid, p_sid, result_msg_id=msg["id"], last_seq=msg["seq"], passed=False)
+                self._release_attempt_leases_in_tx(c, attempt_id)
                 receipt_obj = {
                     "jobId": job_id,
                     "attemptId": attempt_id,

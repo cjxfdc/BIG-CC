@@ -8,7 +8,8 @@ Object.defineProperty(window, '__AC_PROVENANCE__', {
   }),
   writable: false, configurable: false, enumerable: false,
 });
-let state = { rooms: [], members: [], messages: [], tasks: [], lastSeq: 0, pendingMentions: [], presetRoles: [] };
+let state = { rooms: [], members: [], messages: [], tasks: [], lastSeq: 0, pendingMentions: [], presetRoles: [], taskCards: {}, stateRevision: 0 };
+let appliedRoomRevision = new Map();
 let currentRoom = null;
 let oldestSeq = null;
 let es = null;
@@ -108,7 +109,22 @@ let uiPrefs = {
   bubbleWidth: 660,
   sendKey: 'enter',
   closeToTray: true,
+  uiComplexity: 'simple',
 };
+
+function applyUiComplexity() {
+  const mode = uiPrefs.uiComplexity === 'advanced' ? 'advanced' : 'simple';
+  document.body.dataset.uiComplexity = mode;
+}
+
+function toggleUiComplexity() {
+  const next = uiPrefs.uiComplexity === 'advanced' ? 'simple' : 'advanced';
+  uiPrefs.uiComplexity = next;
+  applyUiComplexity();
+  saveServerPrefs({ uiComplexity: next });
+  toast(next === 'simple' ? '已切换至简洁模式（已保留当前草稿与高级参数）' : '已展开高级配置区（当前草稿与参数保持不变）');
+  if (typeof render === 'function') render();
+}
 
 function saveServerPrefs(patch) {
   api('/api/human/prefs', {
@@ -145,6 +161,7 @@ function syncPrefsFromServer(p) {
   }
   document.body.classList.toggle('font-sys', uiPrefs.crispFont === false);
   document.documentElement.style.setProperty('--bubble-max', (Number(uiPrefs.bubbleWidth) || 660) + 'px');
+  applyUiComplexity();
 }
 
 /* ---------- 数据 ---------- */
@@ -159,7 +176,7 @@ async function dashboard(room, before) {
   const untouched = !packet.reset && !packet.append && changed.length === 0 && !!prior;
   const data = untouched ? prior.data : (packet.reset ? packet.state : {...prior.data,...packet.state});
   if(packet.append) data.messages=prior.data.messages.slice(packet.drop).concat(packet.append);
-  return {room,data,cursor:packet.cursor,untouched};
+  return {room,data,cursor:packet.cursor,untouched,reset:!!packet.reset};
 }
 async function refresh() {
   const reqRoom = currentRoom;
@@ -181,6 +198,18 @@ async function refresh() {
     const {messages,...fields}=snapshot.data;
     const nextState={...bootstrapData,...fields,messages};
     if (nextState.room && reqRoom && nextState.room.id !== reqRoom) return;
+    // 36-06: Drop stale out-of-order revision snapshots for the same room & epoch.
+    // On reset or server restart (new stateEpoch), always reset the baseline revision so updates never stall.
+    const nextEpoch = String(nextState.stateEpoch || '');
+    const nextRev = Number(nextState.stateRevision || 0);
+    const prevTrack = appliedRoomRevision.get(reqRoom || '') || null;
+    const sameEpoch = !!(prevTrack && (!nextEpoch || !prevTrack.epoch || prevTrack.epoch === nextEpoch));
+    if (!before && !snapshot.reset && reqRoom && sameEpoch && nextRev > 0 && prevTrack.rev > 0 && nextRev < prevTrack.rev) {
+      return;
+    }
+    if (reqRoom && (snapshot.reset || !sameEpoch || nextRev >= (prevTrack?.rev || 0))) {
+      appliedRoomRevision.set(reqRoom, { epoch: nextEpoch, rev: nextRev });
+    }
     appliedOrder=order;
     if(!before) baseline=snapshot;
     if(follow.room===reqRoom && state.room?.id===reqRoom && follow.held && !history && !follow.forcing){

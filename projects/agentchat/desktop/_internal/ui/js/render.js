@@ -116,13 +116,39 @@ function renderRooms(force) {
 function firstMessageGuide(room, msgs) {
   if (!room || room.archived || state.globalPaused || state.roomPaused || state.sessionEnded ||
       state.finalDelivery || (msgs.length && (msgs[0].seq>1 || msgs.some(m=>m.authorType!=='system')))) return '';
+  const scenarios = Array.isArray(state.onboardingScenarios) && state.onboardingScenarios.length
+    ? state.onboardingScenarios
+    : [
+        { id: 'draft_material', title: '起草材料', requiredInputs: ['目标与要点'], defaultRoles: ['主笔'], expectedOutput: '初稿正文' },
+        { id: 'verify_data', title: '核对数据', requiredInputs: ['至少一份来源材料'], defaultRoles: ['核对员甲', '核对员乙'], expectedOutput: '独立核对与分歧清单' },
+        { id: 'compare_versions', title: '对比两版', requiredInputs: ['旧版与新版两份材料'], defaultRoles: ['主笔'], expectedOutput: '逐项差异清单' },
+        { id: 'free_discuss', title: '自由讨论', requiredInputs: ['讨论议题'], defaultRoles: ['主笔', '挑刺者'], expectedOutput: '共识摘要或分工草稿' },
+      ];
+  const modeLabel = uiPrefs.uiComplexity === 'advanced' ? '当前：高级模式（切回简洁）' : '当前：简洁模式（展开高级区）';
+  const scenarioCards = `<div class="onboard-grid">${scenarios.map((sc) =>
+    `<button type="button" class="onboard-card" data-ac-click="selectOnboardingScenario" data-ac-click-0="${esc(JSON.stringify(sc.id))}">` +
+      `<strong>${esc(sc.title)}</strong>` +
+      `<span class="ob-meta">必需输入：${esc((sc.requiredInputs || []).join('、'))}</span>` +
+      `<span class="ob-meta">默认分工：${esc((sc.defaultRoles || []).join(' + '))}</span>` +
+      `<span class="ob-meta">输出：${esc(sc.expectedOutput || '')}</span>` +
+    `</button>`
+  ).join('')}</div>`;
   const team = state.members || [];
   if (!team.length) return `
-    <section class="chat-begin" aria-label="组建协作团队">
-      <h3>先选一起工作的人</h3>
-      <p>自动识别本机客户端，缺少目录时新建。成员接单后才启动，默认只读。</p>
+    <section class="chat-begin" aria-label="首单引导与快速组队">
+      <div class="ob-head">
+        <h3>选择本空间要做的第一件事</h3>
+        <div class="begin-actions">
+          <button type="button" class="ghost" data-ac-click="toggleUiComplexity">${esc(modeLabel)}</button>
+          <button type="button" class="ghost" data-ac-click="openLocalDemoModal">本地模拟演示（零调用）</button>
+        </div>
+      </div>
+      ${scenarioCards}
+      <p>自动识别本机客户端，建目录前显示位置；成员默认只读，接单后才启动。</p>
       <div class="begin-actions">
-        <button type="button" class="primary" data-ac-click="quickSetupTeamStandard">主笔、核对员和挑刺者</button>
+        <button type="button" class="primary" data-ac-click="quickSetupTeamSingle">单人主笔（简单任务）</button>
+        <button type="button" data-ac-click="quickSetupTeamVerify">双人独立核对（至少 2 人）</button>
+        <button type="button" data-ac-click="quickSetupTeamStandard">主笔、核对员和挑刺者</button>
         <button type="button" data-ac-click="quickSetupTeamDuo">主笔和挑刺者</button>
         <button type="button" class="ghost" data-ac-click="openInvite">自己选成员</button>
       </div>
@@ -132,13 +158,27 @@ function firstMessageGuide(room, msgs) {
   const setup = first.listenMode==='unconfirmed' ||
     (first.listenMode==='headless_cli' && !state.bridgeCfgs?.[first.id]?.cmd && !first.bridge?.running);
   if (setup) return `
-    <section class="chat-begin"><h3>完成成员接入</h3>
-      <p>为 ${esc(first.name)} 选择本机托管、窗口代传或外部接单，再开始工作。</p>
-      <button type="button" class="primary" data-ac-click="setupFirstMember" data-id="${esc(first.id)}">配置 ${esc(first.name)}</button>
+    <section class="chat-begin">
+      <div class="ob-head"><h3>完成成员接入</h3>
+        <button type="button" class="ghost" data-ac-click="openLocalDemoModal">先体验本地演示</button>
+      </div>
+      <p>为 ${esc(first.name)} 选择本机托管、窗口代传或外部接单，再开始工作（缺少客户端也可先保存草稿）。</p>
+      <div class="begin-actions">
+        <button type="button" class="primary" data-ac-click="setupFirstMember" data-id="${esc(first.id)}">配置 ${esc(first.name)}</button>
+        <button type="button" class="ghost" data-ac-click="openFirstCards">先保存草稿</button>
+      </div>
     </section>`;
   return `
-    <section class="chat-begin"><h3>第一件事交给谁？</h3>
-      <p>${lead ? "未点名时由牵头人接单，也可 @ 其他成员。" : "先点名，再写下目标、要求和交付格式。"}发送前可以在「指令与草稿」里核对接单人。</p>
+    <section class="chat-begin">
+      <div class="ob-head">
+        <h3>第一件事交给谁？</h3>
+        <div class="begin-actions">
+          <button type="button" class="ghost" data-ac-click="toggleUiComplexity">${esc(modeLabel)}</button>
+          <button type="button" class="ghost" data-ac-click="openLocalDemoModal">本地模拟演示</button>
+        </div>
+      </div>
+      ${scenarioCards}
+      <p>${lead ? "未点名时由牵头人接单，也可 @ 其他成员。" : "先点名，再写下目标、要求和交付格式。"}发送前可在「派给谁」核对对象、权限、人工步骤与文件去向。</p>
       <div class="begin-actions">
         <button type="button" class="primary" data-ac-click="composeFirstJob" data-id="${esc(first.id)}">点名${lead?'牵头人 ':''}${esc(first.name)}</button>
         ${team.length>1?'<button type="button" data-ac-click="quickAtAction" data-ac-arg="pipe">分步接力</button>':''}
@@ -342,17 +382,24 @@ function render() {
   }
   renderTaskComposer(currentRoom);
 
-  // 消息流（切换空间强制重绘；同空间重绘保留已展开的思考抽屉/长文/系统折叠组状态）
+  // 消息流（切换空间强制重绘；同空间重绘保留已展开的思考抽屉/长文/系统折叠组/任务卡状态及滚动位置与输入焦点）
   const feed = $('#feed');
   const msgs = state.messages || [];
   const routeSig = msgs.map((m) => {
     const r = m && m.routing;
     return r ? m.id + JSON.stringify(r) : '';
   }).filter(Boolean).join(';');
+  const cardMap = state.taskCards || {};
+  const cardSig = msgs.map((m) => {
+    const c = m && cardMap[m.id];
+    if (!c) return '';
+    const stepStr = (c.tasks || []).map((t) => `${t.jobId}:${t.revision}:${t.execution?.step || ''}`).join(',');
+    return `${m.id}:${c.revision}:${stepStr}`;
+  }).filter(Boolean).join(';');
   const startSig = (!msgs.length || !msgs.some(m=>m.authorType!=='system')) ?
     JSON.stringify([state.collaboration?.leadId,state.globalPaused,state.roomPaused,state.sessionEnded,!!state.finalDelivery,
       (state.members||[]).map(m=>[m.id,m.isLead,m.listenMode,!!state.bridgeCfgs?.[m.id]?.cmd,!!m.bridge?.running])]) : '';
-  const feedKey = `${startSig}|${currentRoom}|${msgs.length}|${msgs.length ? msgs[0].seq : 0}|${msgs.length ? msgs[msgs.length - 1].seq : 0}|${msgs.filter((m) => m.pinned).map((m) => m.id).join(',')}|${(state.members || []).map((a) => a.id + ':' + a.name + ':' + (a.role || '')).join(',')}|${routeSig}`;
+  const feedKey = `${startSig}|${currentRoom}|${msgs.length}|${msgs.length ? msgs[0].seq : 0}|${msgs.length ? msgs[msgs.length - 1].seq : 0}|${msgs.filter((m) => m.pinned).map((m) => m.id).join(',')}|${(state.members || []).map((a) => a.id + ':' + a.name + ':' + (a.role || '')).join(',')}|${routeSig}|${cardSig}`;
   const roomChanged = lastRenderedRoom !== (currentRoom || '');
   if (roomChanged) {
     try { window.getSelection()?.removeAllRanges(); } catch (_) {}
@@ -360,9 +407,15 @@ function render() {
   const hasSel = !roomChanged && !!(window.getSelection && window.getSelection().toString());
   $('#loadEarlier').style.display = (msgs.length && msgs[0].seq > 1) ? 'block' : 'none';
   if (roomChanged || (feedKey !== lastFeedKey && !hasSel)) {
+    const prevScrollTop = feed.scrollTop;
+    const prevActive = document.activeElement;
+    const keepInputFocus = !roomChanged && prevActive && (prevActive.id === 'input' || prevActive.id === 'taskInput');
+    const prevSelStart = keepInputFocus ? prevActive.selectionStart : null;
+    const prevSelEnd = keepInputFocus ? prevActive.selectionEnd : null;
     const atBottom = roomChanged || (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80);
     const roles=JSON.stringify((state.members||[]).map(m=>[m.id,m.role,m.name]));
-    if(roomChanged || !appendRows(msgs,roles)){
+    const cardsChanged = (typeof lastCardSig !== 'undefined' && cardSig !== lastCardSig);
+    if(roomChanged || cardsChanged || !appendRows(msgs,roles)){
     const openDetails = new Set();
     const openSysGroups = new Set();
     if (!roomChanged) {
@@ -396,9 +449,17 @@ function render() {
     }
     renderedRows=msgs;
     renderedRoles=roles;
+    lastCardSig = cardSig;
     lastFeedKey = feedKey;
     lastRenderedRoom = currentRoom || '';
     if (atBottom && !follow.held && !window.workbenchHistory) feed.scrollTop = feed.scrollHeight;
+    else if (!roomChanged) feed.scrollTop = prevScrollTop;
+    if (keepInputFocus && document.activeElement !== prevActive) {
+      prevActive.focus({ preventScroll: true });
+      if (prevSelStart != null && prevSelEnd != null) {
+        try { prevActive.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+      }
+    }
   }
   checkMentionMeAlert();
 
@@ -638,6 +699,129 @@ async function _doSupplementDispatch(msgId, agentIds, label) {
   } catch (err) {
     toast(err.message || `${label}失败`);
   }
+}
+
+let lastCardSig = '';
+const expandedTaskCards = new Set();
+
+function _tcTierClass(tier) {
+  if (tier === 'accepted' || tier === 'answered' || tier === 'body_submitted') return 'tc-ok';
+  if (tier === 'awaiting_files' || tier === 'pending_acceptance' || tier === 'attention') return 'tc-warn';
+  if (tier === 'failed' || tier === 'partial_failure') return 'tc-err';
+  return 'tc-run';
+}
+
+function toggleTaskCard(msgId) {
+  if (!msgId) return;
+  const open = !expandedTaskCards.has(msgId);
+  if (open) expandedTaskCards.add(msgId);
+  else expandedTaskCards.delete(msgId);
+  const card = document.querySelector(`.task-card[data-tc-mid="${CSS.escape(msgId)}"]`);
+  if (!card) return;
+  const body = card.querySelector('.tc-details');
+  const btn = card.querySelector('[data-ac-click="toggleTaskCard"]');
+  if (body) body.hidden = !open;
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? '收起明细' : '展开尝试与关联';
+  }
+}
+
+function runTaskCardAction(actId, rid, jobId) {
+  if (!actId) return;
+  if (['locate_job', 'check_receipt', 'submit_body', 'verify_done', 'redispatch_after_verify', 'cancel_job', 'decide', 'review_accept'].includes(actId)) {
+    if (typeof openWorkJob === 'function') openWorkJob(rid || currentRoom, jobId);
+    return;
+  }
+  if (actId === 'register_artifact') {
+    if (typeof openArtifacts === 'function') openArtifacts(rid || currentRoom);
+    return;
+  }
+  if (actId === 'start_bridge') {
+    if (typeof startAllBridges === 'function') startAllBridges(true);
+    return;
+  }
+  if (actId === 'open_window_push') {
+    if (typeof loadPushList === 'function') loadPushList();
+    if (typeof openWorkJob === 'function') openWorkJob(rid || currentRoom, jobId);
+    return;
+  }
+  if (actId === 'manage_guard') {
+    if (typeof openGuardModal === 'function') openGuardModal();
+    return;
+  }
+  if (typeof openWorkJob === 'function' && jobId) openWorkJob(rid || currentRoom, jobId);
+}
+
+function renderTaskCard(m) {
+  if (!m || m.authorType === 'system') return '';
+  const card = state.taskCards && state.taskCards[m.id];
+  if (!card || !Array.isArray(card.tasks) || !card.tasks.length) return '';
+  const sum = card.summary || {};
+  const isOpen = expandedTaskCards.has(m.id);
+  const tierCls = _tcTierClass(sum.summaryTier || '');
+  const owners = card.tasks.map((t) => esc(t.agentName || t.agentId)).join('、');
+  const metaBits = [];
+  if (Number(card.todoCount || 0) > 0) metaBits.push(`<span class="tc-chip tc-warn">待办 ${Number(card.todoCount)}</span>`);
+  if (Number(card.artifactCount || 0) > 0) metaBits.push(`<span class="tc-chip">成果 ${Number(card.artifactCount)}</span>`);
+  const partialHtml = sum.partialFailure && (sum.failedMembers || []).length
+    ? `<div class="tc-partial">⚠ 部分失败：${sum.failedMembers.map((fm) => `${esc(fm.agentName || fm.agentId)}（${esc(fm.label || fm.status)}${fm.reason ? ' · ' + esc(dispatchReason(fm.reason)) : ''}）`).join('；')}</div>`
+    : '';
+
+  const rowsHtml = card.tasks.map((t) => {
+    const ex = t.execution || {};
+    const deliv = t.delivery || {};
+    const rev = t.review || {};
+    const blockers = Array.isArray(t.blockers) ? t.blockers : [];
+    const actions = Array.isArray(t.actions) ? t.actions : [];
+    const stageLbl = deliv.label || ex.label || t.label || '未核实';
+    const stageCls = _tcTierClass(deliv.tier && deliv.tier !== 'none' ? deliv.tier : (ex.code === 'failed' ? 'failed' : (blockers.length ? 'attention' : 'running')));
+    const stepText = ex.step ? `<span class="tc-step">${esc(ex.step)}</span>` : '';
+    const notDeliverable = deliv.tier === 'awaiting_files'
+      ? '<span class="tc-chip tc-err">缺必交文件 · 不可交付</span>' : '';
+    const revPills = [];
+    if (rev.decisionReceived) revPills.push('<span class="tc-chip tc-ok">已收到决定</span>');
+    if (rev.downstreamStarted) revPills.push(`<span class="tc-chip tc-run">下游已开工(${(rev.downstreamJobs || []).length})</span>`);
+    const blockerHtml = blockers.length
+      ? `<div class="tc-blockers">${blockers.map((b) => `<span class="tc-blk" title="${esc(b.detail || '')}">${esc(b.label)}${b.detail ? '：' + esc(b.detail) : ''}</span>`).join('')}</div>`
+      : '';
+    const actBtns = actions.slice(0, 4).map((a) =>
+      `<button type="button" class="tc-act ${a.kind === 'primary' ? 'pri' : a.kind === 'danger' ? 'danger' : ''}" data-ac-click="runTaskCardAction" data-ac-click-0="${esc(JSON.stringify(a.id))}" data-ac-click-1="${esc(JSON.stringify(t.roomId || currentRoom))}" data-ac-click-2="${esc(JSON.stringify(t.jobId))}">${esc(a.label)}</button>`
+    ).join('');
+    return `<div class="tc-item" data-tc-job="${esc(t.jobId)}">` +
+      `<div class="tc-row">` +
+        `<strong class="tc-owner">${esc(t.agentName || t.agentId)}</strong>` +
+        `<span class="tc-badge ${stageCls}">${esc(stageLbl)}</span>` +
+        `${notDeliverable}${revPills.join('')}` +
+        `${stepText}` +
+      `</div>` +
+      `${blockerHtml}` +
+      `<div class="tc-acts">${actBtns}</div>` +
+    `</div>`;
+  }).join('');
+
+  const detailsHtml = card.tasks.map((t) => {
+    const atts = (t.attempts || []).map((a) =>
+      `<li>${esc(a.status)}${a.subState ? ' · ' + esc(a.subState) : ''} · ${esc(a.id)}${a.reason ? ' · ' + esc(dispatchReason(a.reason)) : ''}</li>`
+    ).join('');
+    const resLink = t.resultMessage
+      ? `<div class="tc-rel">关联结果：<button type="button" class="tc-link" data-ac-click="jumpToMsg" data-ac-click-0="${esc(JSON.stringify(t.resultMessage.id))}">#${Number(t.resultMessage.seq || 0)} ${esc(t.resultMessage.author)}：${esc(t.resultMessage.preview || '')}</button></div>`
+      : '';
+    return `<div class="tc-det-job"><div class="tc-det-head">${esc(t.agentName)} · 派单 <code>${esc(t.jobId)}</code>（修订 ${esc(t.revision || 0)}）</div>${resLink}` +
+      (atts ? `<ul class="tc-att-list">${atts}</ul>` : '<div class="tc-meta">暂无执行尝试记录</div>') + `</div>`;
+  }).join('');
+
+  return `<section class="task-card" data-tc-mid="${esc(m.id)}" data-tc-rev="${esc(card.revision || 0)}" aria-label="群内任务卡">` +
+    `<div class="tc-head">` +
+      `<span class="tc-title">任务卡 · ${owners}</span>` +
+      `<span class="tc-badge ${tierCls}">${esc(sum.summaryLabel || '处理中')}</span>` +
+      `${metaBits.join('')}` +
+      `<button type="button" class="tc-toggle" data-ac-click="toggleTaskCard" data-ac-click-0="${esc(JSON.stringify(m.id))}" aria-expanded="${isOpen}">${isOpen ? '收起明细' : '展开尝试与关联'}</button>` +
+    `</div>` +
+    `${partialHtml}` +
+    `<div class="tc-list">${rowsHtml}</div>` +
+    `<div class="tc-details" ${isOpen ? '' : 'hidden'}>${detailsHtml}</div>` +
+  `</section>`;
 }
 
 function copyCodeBlock(btn) {

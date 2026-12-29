@@ -260,7 +260,7 @@ window.AgentChatWorkspace = {
         const result=await a.forecast(v.context.rid,{text,handoffVersion:v.origin.version||''});
         if(!active(v)||v.tab!=='route'||text!==field.value)return;
         if(result.roomId!==v.context.rid)throw Error('空间已变化，请重新核对');
-        const {discussion,round,targets,missed,issues,issueCount,warnings}=v.plan=result;
+        const {discussion,round,targets,missed,issues,issueCount,warnings,firstOrderConfirm}=v.plan=result;
         if(v.auto){
           const sendBtn=$('[data-wt="takeRoute"]');
           sendBtn.textContent=warnings.length?'暂不能发送':issueCount||missed.length?'按当前文字发送':targets.length?'确认发送 · '+targets.length+' 单':'只发消息';
@@ -268,9 +268,19 @@ window.AgentChatWorkspace = {
         }
         const modes={headless_cli:'A · 命令行',window_push:'B · 窗口',long_poll:'C · 领单'};
         const title=warnings.length?'请先处理以下提醒':targets.length?'预计创建 '+targets.length+' 个'+(discussion?'讨论任务':'任务'):'只发消息，不新建任务';
+        const foc = firstOrderConfirm || null;
+        const focHtml = foc ? `<div class="wt-section">
+          <h3>首单确认摘要</h3>
+          <div class="wt-info"><strong>外部处理：</strong>${esc(foc.externalNotice || '')}</div>
+          <div class="wt-info"><strong>权限边界：</strong>${esc(foc.permissions?.label || '默认最少权限（只读）')}</div>
+          <div class="wt-info"><strong>文件去向：</strong>${esc(foc.outputDestination || '')}</div>
+          ${(foc.materials || []).length ? `<div class="wt-info"><strong>传入材料：</strong>${foc.materials.map(x=>esc(x)).join('、')}</div>` : ''}
+          ${(foc.manualSteps || []).map(s=>`<div class="wt-warn">人工步骤：${esc(s)}</div>`).join('')}
+        </div>` : '';
         $('#wt-forecast').innerHTML=`<div class="wt-routing">
           <div class="wt-route-top"><strong>${title}</strong><span class="wt-hint">第 ${round} 轮 · ${discussion?'讨论中':'普通发言'}</span></div>
           ${warnings.map(x=>`<div class="wt-warn">${esc(x)}</div>`).join('')}
+          ${focHtml}
           ${issueCount?`<h3>${issueCount} 处点名未识别${issueCount>issues.length?'，仅列前 '+issues.length+' 处':''}</h3>`:''}
           ${issues.map((x,i)=>`<div class="wt-issue"><strong>${esc(x.token)}</strong>
             <div class="wt-info">${esc(x.reason.replace('后补派','后修改'))}</div>

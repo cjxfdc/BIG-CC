@@ -74,10 +74,28 @@ def ensure_collaboration_schema(conn):
         ("room_collaboration", "plan_members", "TEXT NOT NULL DEFAULT ''"),
         ("collaboration_assignments", "nodes", "TEXT NOT NULL DEFAULT '[]'"),
         ("collaboration_assignments", "upstream_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("task_decisions", "actor", "TEXT NOT NULL DEFAULT '我'"),
+        ("task_decisions", "version_id", "TEXT NOT NULL DEFAULT ''"),
+        ("task_decisions", "evidence_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("task_decisions", "decided_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("task_decisions", "supersedes", "TEXT NOT NULL DEFAULT ''"),
+        ("task_decisions", "revision_reason", "TEXT NOT NULL DEFAULT ''"),
     ):
         if name not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
     migrate_applied_gates(conn)
+    from agentchat_planner import ensure_planner_schema
+    ensure_planner_schema(conn)
+    from agentchat_remediation import ensure_remediation_schema
+    ensure_remediation_schema(conn)
+    from agentchat_memory import ensure_memory_schema
+    ensure_memory_schema(conn)
+    from agentchat_templates import ensure_templates_schema
+    ensure_templates_schema(conn)
+    from agentchat_scheduler import ensure_scheduler_schema
+    ensure_scheduler_schema(conn)
+    from agentchat_resilience import ensure_resilience_schema
+    ensure_resilience_schema(conn)
 
 
 def _text(value, size):
@@ -285,6 +303,19 @@ class Collaboration(VerificationMixin, MatrixMixin):
             self.conn.executemany(
                 "INSERT INTO task_decisions(id,room_id,job_id,question,options,target) VALUES(?,?,?,?,?,?)",
                 pending)
+            # R10: 正常派单/协作产生待拍板问题时自动入队去重通知，无需手工调用诊断接口
+            try:
+                import agentchat_resilience as _res_sw
+                if _res_sw.is_feature_enabled(self.store, "scheduler"):
+                    import agentchat_scheduler as _sched
+                    for did, r_id, _jid, q_txt, _opts, _tgt in pending:
+                        _sched.enqueue_notification_in_tx(
+                            self.store, r_id,
+                            item_type="decision", item_id=did, revision=1,
+                            urgency="high", title=f"待拍板：{q_txt[:60]}", body_text=q_txt,
+                        )
+            except Exception:
+                pass
         return not has_body, not pending
 
     def _decide(self, rid, row, body):
@@ -310,11 +341,19 @@ class Collaboration(VerificationMixin, MatrixMixin):
             raise CollaborationError("请先恢复空间运行",423)
         if job[3] not in ("active","completed","sent_unknown"):
             raise CollaborationError("原任务已失效",409)
+        actor = _text(body.get("actor"), 80) or "我"
+        ver_id = (check.get("versionId") or "") if isinstance(check, dict) else _text(body.get("versionId"), 80)
+        ev_hash = ((check.get("excerptPack") or {}).get("packHash") or "") if isinstance(check, dict) else ""
         msg = self.store._insert_message_in_tx(
             rid,"human","human","我",f"【已拍板】{d['question']}\n决定：{choice}",
             reply_to=job[0],create_jobs=False)
-        self.conn.execute("UPDATE task_decisions SET answer=?,answer_id=?,answer_seq=? WHERE id=?",
-                          (choice,msg["id"],msg["seq"],did))
+        cur = self.conn.execute(
+            "UPDATE task_decisions SET answer=?,answer_id=?,answer_seq=?,actor=?,version_id=?,evidence_hash=?,decided_at=? "
+            "WHERE id=? AND room_id=? AND answer=''",
+            (choice, msg["id"], msg["seq"], actor, ver_id, ev_hash, now_ms(), did, rid),
+        )
+        if cur.rowcount != 1:
+            raise CollaborationError("该问题已被其他端并发拍板，请刷新查看", 409)
         batch = self.conn.execute("SELECT batch_id FROM collaboration_assignments WHERE job_id=?", (jid,)).fetchone()
         flow = self.review_for(jid)
         if flow and flow["current"] == jid and flow["state"] == "decision":
@@ -697,7 +736,7 @@ class Collaboration(VerificationMixin, MatrixMixin):
         if body.get("revision") != row[4]:
             raise CollaborationError("草稿已更新，请重新核对", 409)
 
-    def _validate_plan(self, plan, members):
+    def _validate_plan(self, plan, members, rid=""):
         if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
             raise CollaborationError("派单草稿格式无效")
         if not 1 <= len(plan["tasks"]) <= 24:
@@ -718,6 +757,28 @@ class Collaboration(VerificationMixin, MatrixMixin):
                             "deliverable": _text(item.get("deliverable"), 2000),
                             "dependsOn": list(dict.fromkeys(deps))}
             tasks[ident].update(workflow_options({**item, "agentId": aid}, members))
+            # 70-03: 保留扩展可选字段并校验越权目录与输入版本归属
+            if item.get("dirId"):
+                tasks[ident]["dirId"] = _text(item.get("dirId"), 80)
+            if item.get("outputFile"):
+                tasks[ident]["outputFile"] = _text(item.get("outputFile"), 260)
+            if isinstance(item.get("inputVersionIds"), list) and item.get("inputVersionIds"):
+                tasks[ident]["inputVersionIds"] = [_text(v, 80) for v in item["inputVersionIds"][:20] if _text(v, 80)]
+            if item.get("requiresHumanDecision"):
+                tasks[ident]["requiresHumanDecision"] = True
+            if rid and (tasks[ident].get("dirId") or tasks[ident].get("outputFile")):
+                from agentchat_planner import _validate_output_target
+                pcode, pmsg = _validate_output_target(self.store, rid, tasks[ident].get("dirId", ""), tasks[ident].get("outputFile", ""))
+                if pcode:
+                    raise CollaborationError(f"任务「{ident}」{pmsg}", 400)
+            if rid and tasks[ident].get("inputVersionIds"):
+                for vid in tasks[ident]["inputVersionIds"]:
+                    ok_v = self.conn.execute(
+                        "SELECT 1 FROM work_versions v JOIN work_artifacts a ON a.id=v.artifact_id "
+                        "WHERE v.id=? AND a.room_id=?", (vid, rid),
+                    ).fetchone()
+                    if not ok_v:
+                        raise CollaborationError(f"任务「{ident}」引用的输入版本「{vid}」不存在或不属于本空间", 400)
         for ident, t in tasks.items():
             for gate in t.get("nodes", []):
                 if gate["target"] and ident not in tasks.get(gate["target"], {}).get("dependsOn", []):
@@ -730,15 +791,24 @@ class Collaboration(VerificationMixin, MatrixMixin):
             if not ready:
                 raise CollaborationError("任务依赖不能形成循环")
             remaining = {ident: refs - ready for ident, refs in remaining.items() if ident not in ready}
-        return {**{k: _text(plan.get(k), 4000) for k in ("goal", "scope", "acceptance")},
-                "tasks": list(tasks.values()), **({"verification": validate_check(plan["verification"], tasks)}
-                    if plan.get("verification") else {})}
+        out_plan = {**{k: _text(plan.get(k), 4000) for k in ("goal", "scope", "acceptance")},
+                    "tasks": list(tasks.values()), **({"verification": validate_check(plan["verification"], tasks)}
+                        if plan.get("verification") else {})}
+        if plan.get("maxDispatchCap") is not None:
+            try:
+                cap = int(plan["maxDispatchCap"])
+                if not 1 <= cap <= 200:
+                    raise CollaborationError("派单上限须为 1 至 200")
+                out_plan["maxDispatchCap"] = cap
+            except (TypeError, ValueError):
+                raise CollaborationError("派单上限格式无效")
+        return out_plan
 
     def _save_plan(self, rid, row, body):
         self._require_discussion(rid, row)
         self._check_revision(row, body)
         members = self._members(rid)
-        plan = self._validate_plan(body.get("draft"), members)
+        plan = self._validate_plan(body.get("draft"), members, rid=rid)
         if plan.get("verification"):
             self._material(rid, plan["verification"]["versionId"])
         self._store_plan(rid, plan, members)
@@ -755,13 +825,47 @@ class Collaboration(VerificationMixin, MatrixMixin):
         members = self._members(rid)
         if self._signature(members) != row[8]:
             raise CollaborationError("空间成员或成员配置已变更，请重新核对并保存草稿", 409)
-        plan = self._validate_plan(json.loads(row[7]), members)
+        plan = self._validate_plan(json.loads(row[7]), members, rid=rid)
         if self.store.global_paused() or self.store.is_room_paused(rid) or self.store.is_room_ended(rid):
             raise CollaborationError("请先恢复空间运行", 423)
-        if any(members[t["agentId"]]["listenMode"] == "unconfirmed" for t in plan["tasks"]):
-            raise CollaborationError("请先为承接任务的成员配置接入模式", 409)
+        # 70-05: 确认时重验成员暂停、接入模式、并发写冲突、输入版本完整性与派单预算上限
+        for t in plan["tasks"]:
+            aid = t["agentId"]
+            if members[aid]["listenMode"] == "unconfirmed":
+                raise CollaborationError(f"任务「{t['id']}」负责人「{members[aid]['name']}」尚未配置接入模式", 409)
+            if self.store.get_agent_guard(rid, aid).get("paused"):
+                raise CollaborationError(f"任务「{t['id']}」负责人「{members[aid]['name']}」已暂停，请先恢复或改派", 409)
+            aud = t.get("auditorId")
+            if aud:
+                if members[aud]["listenMode"] == "unconfirmed":
+                    raise CollaborationError(f"任务「{t['id']}」审计成员「{members[aud]['name']}」未配置接入模式", 409)
+                if self.store.get_agent_guard(rid, aud).get("paused"):
+                    raise CollaborationError(f"任务「{t['id']}」审计成员「{members[aud]['name']}」已暂停，请先恢复或改派", 409)
+            for vid in (t.get("inputVersionIds") or []):
+                try:
+                    self.store.artifacts.file(rid, vid)
+                except Exception:
+                    raise CollaborationError(f"任务「{t['id']}」引用的输入版本「{vid}」已损坏或不可用", 409)
+        if plan.get("maxDispatchCap") and len(plan["tasks"]) > int(plan["maxDispatchCap"]):
+            raise CollaborationError(f"计划任务数（{len(plan['tasks'])}）超过派单上限（{plan['maxDispatchCap']}）", 409)
+        from agentchat_planner import _ancestor_sets
+        tmap_c = {t["id"]: t for t in plan["tasks"]}
+        anc_c = _ancestor_sets(tmap_c)
+        out_groups = {}
+        for t in plan["tasks"]:
+            of = (t.get("outputFile") or "").strip().replace("\\", "/").casefold()
+            if of:
+                out_groups.setdefault((t.get("dirId") or "", of, t["outputFile"]), []).append(t["id"])
+        for (_, _, orig_f), tids in out_groups.items():
+            if len(tids) >= 2:
+                for i in range(len(tids)):
+                    for j in range(i + 1, len(tids)):
+                        if tids[i] not in anc_c.get(tids[j], set()) and tids[j] not in anc_c.get(tids[i], set()):
+                            raise CollaborationError(
+                                f"任务「{tids[i]}」与「{tids[j]}」并行写同一工作文件「{orig_f}」，请先拆副本或改串行", 409
+                            )
         self._cancel_discussion(rid)
-        self.conn.execute("UPDATE room_collaboration SET phase='assigned' WHERE room_id=?", (rid,))
+        self.conn.execute("UPDATE room_collaboration SET phase='assigned', revision=revision+1 WHERE room_id=?", (rid,))
         sources = self.conn.execute(
             "SELECT msg_id,seq FROM messages WHERE room_id=? AND seq>=? AND author_type!='system' "
             "AND simulated=0 ORDER BY seq", (rid, row[6])).fetchall()
@@ -771,8 +875,6 @@ class Collaboration(VerificationMixin, MatrixMixin):
             self._init_check(rid, batch, plan["verification"])
         for t in plan["tasks"]:
             if t.get("auditorId"):
-                if members[t["auditorId"]]["listenMode"] == "unconfirmed":
-                    raise CollaborationError("请核对审计成员接入方式", 409)
                 t["configs"] = {a: members[a]["memberConfigVer"] for a in (t["agentId"], t["auditorId"])}
         team = [{k: m[k] for k in ("id", "name", "role", "listenMode", "model", "clientType", "pushHandoff")}
                 for m in members.values()]
@@ -790,9 +892,13 @@ class Collaboration(VerificationMixin, MatrixMixin):
                  _json(t["dependsOn"]), _json(source_refs), members[t["agentId"]]["memberConfigVer"],
                  _json(t.get("nodes", []))))
         jobs = self._release_ready(rid, batch)
-        return {"batchId": batch, "revision": row[4], "jobIds": jobs}
+        return {"batchId": batch, "revision": row[4] + 1, "jobIds": jobs}
 
     def _release_ready(self, rid, batch):
+        # 72-06: 暂停、总熔断或已结束的空间严禁再释放后继任务
+        if self.store.global_paused() or self.store.is_room_paused(rid) or self.store.is_room_ended(rid):
+            return []
+        from agentchat_remediation import consume_budget_in_tx
         rows = self.conn.execute(
             "SELECT a.item_id,a.agent_id,a.prompt,a.inputs,a.deliverable,a.dependencies,a.job_id,"
             "COALESCE(m.msg_id,''),a.member_version,m.seq,m.text FROM collaboration_assignments a "
@@ -806,9 +912,16 @@ class Collaboration(VerificationMixin, MatrixMixin):
         settings = {t["id"]: t for t in self._workflow_plan(rid, batch).get("tasks", [])}
         referenced = {dep for r in rows for dep in json.loads(r[5])}
         members = self._members(rid)
+        held_items = {
+            r[0] for r in self.conn.execute(
+                "SELECT item_id FROM plan_holds WHERE batch_id=? AND room_id=?", (batch, rid)
+            ).fetchall()
+        }
         jobs = []
         for ident, aid, prompt, inputs, deliverable, dependencies, job_id, _, version, _, _ in rows:
-            if job_id or aid not in members or members[aid]["memberConfigVer"] != version:
+            if job_id or ident in held_items or aid not in members or members[aid]["memberConfigVer"] != version:
+                continue
+            if self.store.get_agent_guard(rid, aid).get("paused"):
                 continue
             deps = json.loads(dependencies)
             if not all(by_id[dep][7] for dep in deps):
@@ -822,6 +935,14 @@ class Collaboration(VerificationMixin, MatrixMixin):
                 continue
             if not self._release_budget(data, aid, by_id[deps[0]][6] if deps else ""):
                 continue
+            # 72-06: 事务内原子扣减持久化空间预算池（并发分支只剩 1 单时仅 1 路能成功）
+            bud_res = consume_budget_in_tx(self.conn, rid, 1)
+            if not bud_res.get("ok"):
+                if data and data.get("kind") == "redo":
+                    data.update(state="paused", reason=bud_res.get("error", "派单预算不足"),
+                                jobId=data.get("jobId") or (by_id[deps[0]][6] if deps else ""))
+                    self._save_round(data)
+                break
             if inputs:
                 prompt += "\n\n输入材料\n" + inputs
             if deliverable:
@@ -904,8 +1025,15 @@ class Collaboration(VerificationMixin, MatrixMixin):
                 return self._review_complete(flow, msg, text) if flow["current"] == jid else []
         if kind == "assignment" and msg:
             a = self.conn.execute(
-                "SELECT batch_id FROM collaboration_assignments WHERE job_id=?", (jid,)).fetchone()
+                "SELECT a.batch_id, j.agent_id FROM collaboration_assignments a "
+                "JOIN dispatch_jobs j ON j.job_id=a.job_id WHERE a.job_id=?", (jid,)
+            ).fetchone()
             if a:
+                if (self.store.global_paused() or self.store.is_room_paused(rid)
+                        or self.store.is_room_ended(rid)
+                        or a[1] not in self._members(rid)
+                        or self.store.get_agent_guard(rid, a[1]).get("paused")):
+                    return []
                 return self._release_ready(rid, a[0])
         if kind == "plan" and msg:
             row = self._row(rid)
@@ -919,7 +1047,7 @@ class Collaboration(VerificationMixin, MatrixMixin):
                 try:
                     raw = text.strip()
                     match = re.search(r"(?s)" + chr(96) * 3 + r"(?:json)?\s*(.*?)" + chr(96) * 3, raw)
-                    plan = self._validate_plan(json.loads(match[1] if match else raw), members)
+                    plan = self._validate_plan(json.loads(match[1] if match else raw), members, rid=rid)
                 except (CollaborationError, ValueError):
                     self.conn.execute(
                         "UPDATE room_collaboration SET plan_request='',plan_error=? WHERE room_id=?",

@@ -248,11 +248,19 @@ def get_wait_mention(self, server, store, p, q, body):
     roster = status_snap["members"]
     with store.lock:
         is_lead_me = store.dispatch.is_lead_in_tx(rid, aid_p)
+    sealed_job = False
+    assembled_ctx = None
     if claimed_info:
         with store.lock:
             if store.collaboration.sealed(claimed_info["job"]["jobId"]):
+                sealed_job = True
                 recent, active_tasks, roster = [], [], []
-                rm_obj={"id":rid,"name":rm_obj.get("name",""),"dirs":[]}
+                rm_obj = {"id": rid, "name": rm_obj.get("name", ""), "dirs": []}
+        import agentchat_memory as _mem_mod
+        with store.write_transaction():
+            assembled_ctx = _mem_mod.assemble_for_dispatch_in_tx(
+                store, rid, aid_p, claimed_info["job"]["jobId"], claimed_info["attemptId"], surface="wait_mention",
+            )
     fd_info = server.get_final_delivery(rid)
     return self._send(200, {
         "triggered": bool(triggered_msgs),
@@ -269,20 +277,22 @@ def get_wait_mention(self, server, store, p, q, body):
             "sealed": claimed_info["sealed"],
             "collaborationKind": claimed_info.get("collaborationKind"),
             "collaborationPrompt": claimed_info.get("collaborationPrompt"),
+            "memoryContext": (assembled_ctx or {}).get("memoryContext", ""),
+            "assembledContext": assembled_ctx,
         } if claimed_info else {}),
         "role": role,
         "isLead": is_lead_me,
         "room": rm_obj,
         "members": roster,
-        "modePrompt": m_info["prompt"] if m_info else "",
+        "modePrompt": "" if sealed_job else (m_info["prompt"] if m_info else ""),
         "collabRule": COLLAB_RULE,
-        "dirs": [
+        "dirs": [] if sealed_job else [
             (ensure_workspace_output_dirs(d["path"]), d)[1]
             for d in store.dirs(rid)
         ],
-        "outputDirs": WORKSPACE_OUTPUT_DIRS,
+        "outputDirs": {} if sealed_job else WORKSPACE_OUTPUT_DIRS,
         "tasks": active_tasks,
-        "checkpoint": store.get_checkpoint(rid),
+        "checkpoint": {"seq": 0, "summary": ""} if sealed_job else store.get_checkpoint(rid),
         "guard": guard_info,
         "paused": is_paused,
         "stop": stop_now,
@@ -306,6 +316,15 @@ def get_messages(self, server, store, p, q, body):
     member, role = store.agent_room_role(ag["id"], rid)
     if not member:
         return self._send(403, {"error": "不在该群"})
+    with store.lock:
+        if store.collaboration.sealed_member(rid, ag["id"]):
+            return self._send(200, {
+                "messages": [], "lastSeq": 0, "hasMore": False,
+                "dirs": [], "tasks": [], "members": [],
+                "checkpoint": {"seq": 0, "summary": ""},
+                "sealed": True,
+                "notice": "独立核对交齐前隔离群聊上下文，请仅依据共同摘录独立提交。",
+            })
     server.touch(ag["id"], rid)
     after = int(q.get("after", ["0"])[0] or 0)
     wait = min(float(q.get("wait", ["0"])[0] or 0), 50)
@@ -423,6 +442,9 @@ def get_room_status(self, server, store, p, q, body):
     member, _ = store.agent_room_role(ag["id"], rid)
     if not member:
         return self._send(403, {"error": "不在该群"})
+    with store.lock:
+        if store.collaboration.sealed_member(rid, ag["id"]):
+            return self._send(200, {"roomId": rid, "members": [], "unresponsive": [], "sealed": True})
     server.touch(ag["id"], rid)
     from agentchat_lead_patrol import room_member_statuses
     snap = room_member_statuses(server, store, rid)
@@ -545,6 +567,13 @@ def post_dispatch_claim(self, server, store, p, q, body):
     with store.lock:
         cl = (store.dispatch.claim_job(rid, ag["id"], mode, consumer_id=consumer_id, lease_sec=lease_sec)
               if _current_consumer(server, rid, ag["id"], consumer_id) else None)
+    if cl:
+        import agentchat_memory as _mem_mod
+        with store.write_transaction():
+            asm = _mem_mod.assemble_for_dispatch_in_tx(
+                store, rid, ag["id"], cl["job"]["jobId"], cl["attemptId"], surface="dispatch_claim",
+            )
+        cl = {**cl, "memoryContext": asm.get("memoryContext", ""), "assembledContext": asm}
     return self._send(200, {"claimed": bool(cl), **(cl or {})})
 
 
@@ -562,6 +591,13 @@ def post_dispatch_start(self, server, store, p, q, body):
                 rid, ag["id"], job_id, att_id, consumer_id=consumer_id)
         else:
             code, resp = 409, {"error": "托管进程已停止，请重新启动"}
+    if code == 200:
+        import agentchat_memory as _mem_mod
+        with store.write_transaction():
+            asm = _mem_mod.assemble_for_dispatch_in_tx(
+                store, rid, ag["id"], job_id, att_id, surface="dispatch_start",
+            )
+        resp = {**resp, "memoryContext": asm.get("memoryContext", ""), "assembledContext": asm}
     return self._send(code, resp)
 
 

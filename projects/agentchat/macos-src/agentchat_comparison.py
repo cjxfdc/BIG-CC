@@ -26,8 +26,12 @@ def paragraph(node):
 
 def extract(path):
     """Return key -> (location, text), shape, and explicit exclusions."""
+    from agentchat_office_evidence import (
+        extract_docx_extra_parts, extract_xlsx_evidence, _detect_file_guard, DEFAULT_LIMITS,
+    )
     items, shape, warnings = {}, [], []
-    if path.suffix in (".txt", ".md"):
+    suf = path.suffix.lower()
+    if suf in (".txt", ".md"):
         if path.stat().st_size > LIMIT:
             return {}, [], ["文本超过 8 MiB，未提取"]
         try:
@@ -39,8 +43,17 @@ def extract(path):
         for i, text in enumerate(lines[:20000], 1):
             items[f"L{i}"] = (f"第 {i} 行", text)
         return items, [len(lines)], warnings
-    if path.suffix != ".docx":
+    if suf == ".xlsx":
+        res = extract_xlsx_evidence(path)
+        sh_shape = [(s["name"], s["maxRow"], s["maxCol"]) for s in res.get("sheets") or []]
+        return res.get("items") or {}, sh_shape, res.get("warnings") or []
+    guard = _detect_file_guard(path, DEFAULT_LIMITS)
+    if guard and suf != ".docx":
+        return {}, [], [guard["warning"]]
+    if suf != ".docx":
         return {}, [], ["格式不支持文本提取"]
+    if guard:
+        return {}, [], [guard["warning"]]
     try:
         with ZipFile(path) as z:
             part = z.getinfo("word/document.xml")
@@ -50,7 +63,7 @@ def extract(path):
                 raw = fh.read(LIMIT + 1)
             if len(raw) > LIMIT:
                 return {}, [], ["正文 XML 超过 8 MiB，未提取"]
-        if b"<!DOCTYPE" in raw.replace(b"\x00",b"").upper():
+        if b"<!DOCTYPE" in raw.replace(b"\x00", b"").upper() or b"<!ENTITY" in raw.replace(b"\x00", b"").upper():
             return {}, [], ["含文档类型声明，未提取"]
         body = ET.fromstring(raw).find(W+"body")
         if body is None:
@@ -95,6 +108,14 @@ def extract(path):
                     items[f"T{t}R{i}C{j}"] = (name, value)
         elif part.tag != W+"sectPr":
             warnings.append("存在未提取的非标准正文结构")
+    # 39-02: 增列页眉、页脚、批注（仅在文档包含对应部件时追加，不影响纯正文简单文档的零告警约定）
+    extra = extract_docx_extra_parts(path)
+    for ek, ev in (extra.get("items") or {}).items():
+        if len(items) >= 20000:
+            warnings.append("仅处理前 20000 个文本位置")
+            break
+        items[ek] = ev
+    warnings.extend(extra.get("warnings") or [])
     return items, shape, list(dict.fromkeys(warnings))
 
 
@@ -131,6 +152,11 @@ def number_change(old, new):
 
 
 def compare(paths, delivery):
+    from agentchat_office_evidence import (
+        EXTRACTOR_VERSION, classify_change_categories, compare_xlsx, extract_docx_extra_parts,
+    )
+    if paths and paths[0].suffix.lower() == ".xlsx" and paths[1].suffix.lower() == ".xlsx":
+        return compare_xlsx(paths[0], paths[1])
     (a, sa, wa), (b, sb, wb) = map(extract, paths)
     warnings = list(dict.fromkeys(wa + wb))
     if sa != sb:
@@ -138,6 +164,10 @@ def compare(paths, delivery):
     if not a and not b:
         warnings.append("没有可比较的文本")
     changes, lines, size = [], [], 0
+    word = paths[0].suffix.lower() == ".docx"
+    extra_a = extract_docx_extra_parts(paths[0]) if word else {}
+    extra_b = extract_docx_extra_parts(paths[1]) if word else {}
+    unverified_items = list(extra_a.get("unverifiedItems") or []) + list(extra_b.get("unverifiedItems") or [])
     for key in dict.fromkeys([*a, *b]):
         if (wa or wb) and (key not in a or key not in b):
             continue  # An excluded table or truncated input is not a deletion.
@@ -150,13 +180,39 @@ def compare(paths, delivery):
             warnings.append("差异输出达到上限，剩余位置未展示")
             break
         numbers = number_change(old or "", new or "")
-        changes.append(dict(key=key, location=label, before=old, after=new, numbers=numbers))
+        part_name = ("word/header" if key.startswith("H") else "word/footer" if key.startswith("F")
+                     else "word/comments.xml" if key.startswith("CM") else ("word/document.xml" if word else "text"))
+        cats = classify_change_categories(old or "", new or "", key=key, part=part_name)
+        changes.append(dict(
+            key=key, location=label,
+            beforeLocation=(a[key][0] if key in a else ""),
+            afterLocation=(b[key][0] if key in b else ""),
+            part=part_name,
+            before=old, after=new, numbers=numbers,
+            categories=cats,
+        ))
         lines.extend([label+" "+numbers, "-"+(old if old is not None else "〔无〕"), "+"+(new if new is not None else "〔无〕")])
-    word = paths[0].suffix == ".docx"
-    scope = ("群内交付正文" if delivery else "登记文件") + (" · Word 顶层段落和普通表格单元格" if word else " · UTF-8 文本行")
-    excluded = "未比较页眉页脚、图件、格式样式、批注、修订语义及其他部件，须人工复核。" if word else "仅核对提取文字，换行编码和格式未比较。"
+    body_changes = [c for c in changes if not c["key"].startswith(("H", "F", "CM"))]
+    extra_changes = [c for c in changes if c["key"].startswith(("H", "F", "CM"))]
+    scope = ("群内交付正文" if delivery else "登记文件") + (" · Word 顶层段落、普通表格及页眉/页脚/批注" if word else " · UTF-8 文本行")
+    excluded = "未比较图件、格式样式、修订语义及其他未支持部件，须人工复核。" if word else "仅核对提取文字，换行编码和格式未比较。"
     coverage = f"{scope} · 对照 {len(a)} 处，目标 {len(b)} 处。{excluded}"
     if warnings:
         coverage += " 需人工核查。" + "。".join(warnings)
-    return dict(lines=lines, coverage=coverage, changes=changes, warnings=warnings,
-                summary="已定位文本变化" if changes else ("无法判断，请人工核查" if warnings else "仅提取范围内文字一致"))
+    if changes and word and not body_changes and extra_changes:
+        summary = "正文文字一致，已定位页眉/页脚或批注变化"
+    elif changes:
+        summary = "已定位文本变化"
+    elif warnings:
+        summary = "无法判断，请人工核查"
+    else:
+        summary = "仅提取范围内文字一致"
+    return dict(
+        extractorVersion=EXTRACTOR_VERSION,
+        lines=lines, coverage=coverage, changes=changes, warnings=warnings,
+        unverifiedItems=unverified_items[:100],
+        revisions={"before": extra_a.get("revisions") or [], "after": extra_b.get("revisions") or []},
+        bodyUnchanged=bool(word and not body_changes),
+        downgradeGuidance=(extra_a.get("downgradeGuidance") or extra_b.get("downgradeGuidance") or ""),
+        summary=summary,
+    )

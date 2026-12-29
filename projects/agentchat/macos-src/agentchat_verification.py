@@ -193,8 +193,17 @@ class VerificationMixin:
         return "留存版本 " + version + " · 仅取正文和普通表格文字\n" + text
 
     def _init_check(self, rid, batch, spec):
-        self._save_round(dict(**spec, roomId=rid, batchId=batch, kind="check", answers={}, disputes=[],
-                              material=self._material(rid, spec["versionId"]), state="sealed"))
+        from agentchat_adjudication import build_excerpt_pack
+        mat = self._material(rid, spec["versionId"])
+        items = self._content(rid, spec["versionId"])[0]
+        sha = self.conn.execute(
+            "SELECT digest FROM work_versions WHERE id=?", (spec["versionId"],)
+        ).fetchone()
+        pack = build_excerpt_pack(rid, spec["versionId"], sha[0] if sha else "", items, mat)
+        self._save_round(dict(**spec, roomId=rid, batchId=batch, kind="check",
+                              collaborationMode="independent_check",
+                              answers={}, disputes=[], excerptPack=pack,
+                              material=mat, state="sealed"))
 
     def sealed_member(self, rid, aid):
         return bool(self.conn.execute("""SELECT 1 FROM evidence_rounds e JOIN collaboration_assignments a
@@ -214,7 +223,11 @@ class VerificationMixin:
         data.pop("material", None)
         data.pop("frozen", None)
         if data["state"] == "sealed":
-            data["submitted"] = list(data.pop("answers"))
+            submitted = list(data.pop("answers"))
+            data["submitted"] = submitted
+            data["missingTasks"] = [t for t in (data.get("tasks") or []) if t not in submitted]
+            data["awaitingCount"] = len(data["missingTasks"])
+            data.pop("firstAnswers", None)
         if data["kind"]=="redo" and data["state"]=="review":
             data["eligibleVersions"] = self._review_versions(data)
         data["item"] = item
@@ -247,9 +260,23 @@ class VerificationMixin:
             a["delivery"], _ = self.store.artifacts.submit_text_in_tx(
                 rid, a["jobId"], a["jobId"], a["agent"], {"id": a["messageId"]}, a["text"])
         first = data["answers"][data["tasks"][0]]
+        import copy as _copy
+        from agentchat_adjudication import build_evidence_matrix
+        # 71-04: 永久冻结首次独立提交意见为只读，后续分歧讨论与补证另存不覆盖初答
+        data["firstAnswers"] = _copy.deepcopy(data["answers"])
+        matrix = build_evidence_matrix(data, items)
+        data["matrix"] = matrix
+        matrix_by_field = {m["field"]: m for m in matrix}
         for field in data["fields"]:
             values = [data["answers"][i]["fields"][field] for i in data["tasks"]]
-            if all(v["supported"] for v in values) and all(v == values[0] for v in values):
+            m_info = matrix_by_field.get(field) or {}
+            header_bad = any(not e.get("headerMatched", True) for e in m_info.get("entries") or [])
+            if (
+                m_info.get("status") == "matched"
+                and all(v["supported"] for v in values)
+                and all(v == values[0] for v in values)
+                and not header_bad
+            ):
                 continue
             question = f"核对「{field}」依据不足或有分歧，请选择汇总口径"
             choices = [f"{i} · {v['value'][:50]}{v['unit'][:20]} · {v['basis'][:80] or '依据待核'}"
@@ -257,7 +284,18 @@ class VerificationMixin:
             did = "dec_" + secrets.token_hex(10)
             self.conn.execute("INSERT INTO task_decisions(id,room_id,job_id,question,options,target) VALUES(?,?,?,?,?,?)",
                               (did, rid, first["jobId"], question, dump(choices), ""))
-            data["disputes"].append(dict(id=did, field=field))
+            data["disputes"].append(dict(id=did, field=field, status=m_info.get("status", "disputed")))
+            try:
+                import agentchat_resilience as _res_sw
+                if _res_sw.is_feature_enabled(self.store, "scheduler"):
+                    import agentchat_scheduler as _sched
+                    _sched.enqueue_notification_in_tx(
+                        self.store, rid,
+                        item_type="decision", item_id=did, revision=1,
+                        urgency="high", title=f"待裁决：{question[:60]}", body_text=question,
+                    )
+            except Exception:
+                pass
         data["state"] = "disputed" if data["disputes"] else "matched"
         self._save_round(data)
         self.store._insert_message_in_tx(rid, "system", "system", "系统",
@@ -274,7 +312,9 @@ class VerificationMixin:
     def _check_sources(self, data, deps, ident):
         if data.get("kind") != "check" or not set(deps).intersection(data["tasks"]):
             return []
-        if data["state"] == "sealed" or data.get("supplementPending"):
+        if data["state"] in ("sealed", "terminated_incomplete") or data.get("supplementPending"):
+            return None
+        if (data.get("disputeRound") or {}).get("state") == "active":
             return None
         first = data["tasks"][0]
         job = data["answers"][first]["jobId"]

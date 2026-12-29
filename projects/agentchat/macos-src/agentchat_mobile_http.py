@@ -122,7 +122,7 @@ def mobile_handler(gateway, origin):
             vary_parts = []
             if req_orig in NATIVE_ORIGINS and self._is_native():
                 self.send_header("Access-Control-Allow-Origin", req_orig)
-                self.send_header("Access-Control-Expose-Headers", "Content-Disposition, ETag, Content-Range, X-AgentChat-APK-SHA256")
+                self.send_header("Access-Control-Expose-Headers", "Content-Disposition, ETag, Content-Range, X-AgentChat-APK-SHA256, X-AgentChat-Version-Id, X-AgentChat-Sha256")
                 vary_parts.append("Origin")
             if extra.get("Content_Encoding"):
                 vary_parts.append("Accept-Encoding")
@@ -196,10 +196,13 @@ def mobile_handler(gateway, origin):
                 raise MobileError(400, "incomplete", "请求未接收完整")
             return raw
 
-        def _download(self, token, rid, vid, inline=False):
+        def _download(self, token, rid, vid, inline=False, expected_sha=""):
             with gateway.store.lock:
                 dev, _, _ = gateway._access_in_tx(token, rid, "download")
                 _, _, rel_path, fingerprint, suffix, size = gateway.store.artifacts._version(rid, vid)
+            exp = str(expected_sha or "").strip().lower()
+            if exp and exp != str(fingerprint or "").lower():
+                raise MobileError(409, "sha_mismatch", "下载版本摘要与预览不一致，请刷新核对")
             path = gateway.store.artifacts.file(rid, vid)
             filename = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
             suf = (suffix or path.suffix).lower()
@@ -213,6 +216,8 @@ def mobile_handler(gateway, origin):
                 "Content_Disposition": f"{disp}; filename*=UTF-8''" + quote(filename, safe=""),
                 "ETag": f'"{fingerprint}"',
                 "Accept_Ranges": "bytes",
+                "X_AgentChat_Version_Id": vid,
+                "X_AgentChat_Sha256": fingerprint,
             }
             byte_range = self.headers.get("Range")
             if byte_range and self.headers.get("If-Range", headers["ETag"]) != headers["ETag"]:
@@ -436,6 +441,14 @@ def mobile_handler(gateway, origin):
                 return self._json(gateway.inbox(token))
             if path == PREFIX + "/workboard":
                 return self._json(gateway.workboard(token))
+            if path == PREFIX + "/workbench/global":
+                qs_g = {k: v[0] for k, v in parse_qs(query, max_num_fields=12).items()}
+                return self._json(gateway.global_workbench(
+                    token, owner=qs_g.get("owner", ""), urgency=qs_g.get("urgency", ""),
+                ))
+            if path == PREFIX + "/notifications":
+                qs_n = {k: v[0] for k, v in parse_qs(query, max_num_fields=12).items()}
+                return self._json(gateway.notifications(token, lock_screen=(qs_n.get("lockScreen") == "1")))
             if path == PREFIX + "/stream":
                 return self._stream(token, query)
             if path == PREFIX + "/app-update/check":
@@ -513,6 +526,15 @@ def mobile_handler(gateway, origin):
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/compare", sub)
             if m:
                 return self._json(gateway.compare_artifacts(token, m[1], qs.get("first", ""), qs.get("second", "")))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/(av_[a-f0-9]+)/evidence", sub)
+            if m:
+                return self._json(gateway.artifact_evidence(
+                    token, m[1], m[2],
+                    offset=number(qs.get("offset"), 0),
+                    limit=number(qs.get("limit"), 40),
+                    sheet=qs.get("sheet", "") or None,
+                    cell_range=qs.get("range", "") or None,
+                ))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/(av_[a-f0-9]+)/preview", sub)
             if m:
                 return self._json(gateway.preview_artifact(
@@ -536,7 +558,8 @@ def mobile_handler(gateway, origin):
                                                      qs.get("expectedSha256", ""))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/(av_[a-f0-9]+)", sub)
             if m:
-                return self._download(token, m[1], m[2], inline=(qs.get("disposition") == "inline"))
+                return self._download(token, m[1], m[2], inline=(qs.get("disposition") == "inline"),
+                                      expected_sha=qs.get("expectedSha256", ""))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/operations", sub)
             if m:
                 return self._json(gateway.list_operations(token, m[1], number(qs.get("limit"), 20)))
@@ -555,6 +578,15 @@ def mobile_handler(gateway, origin):
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/guard", sub)
             if m:
                 return self._json(gateway.room_guard(token, m[1]))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/quota", sub)
+            if m:
+                return self._json(gateway.room_quota(token, m[1]))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/memory", sub)
+            if m:
+                return self._json(gateway.room_memory(token, m[1], qs.get("q", "")))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/decision-cards", sub)
+            if m:
+                return self._json(gateway.decision_cards(token, m[1]))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/members/(agt_[a-f0-9]+)/log", sub)
             if m:
                 return self._json(gateway.member_bridge_log(token, m[1], m[2]))
@@ -608,6 +640,8 @@ def mobile_handler(gateway, origin):
                 return self._json(gateway.logout_device(token), clear_cookie=SESSION_COOKIE)
             if path == PREFIX + "/global-pause":
                 return self._json(gateway.set_global_pause(token, body.get("paused")))
+            if path == PREFIX + "/notifications/verify-open":
+                return self._json(gateway.verify_notification_open(token, body))
             if path == PREFIX + "/spaces/create":
                 return self._json(gateway.create_space(token, body))
             if not path.startswith(PREFIX + "/spaces/"):

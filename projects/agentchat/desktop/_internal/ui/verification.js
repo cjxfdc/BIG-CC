@@ -43,16 +43,24 @@ function renderVerification(job) {
   if (!v) return '';
   if (v.kind === 'check') {
     const answers = Object.entries(v.answers || {});
-    return `<section class="quote-box"><h3>独立核对 · ${v.state==='sealed'?'等待交齐':v.disputes.length?'需人工判断':'数值和引文相符'}</h3>
-      <p>共同版本 ${esc(v.versionId)} · 分别提交，外部上下文未核实</p>
-      ${v.submitted?esc('已收到 '+v.submitted.length+' / '+v.tasks.length+' 份，交齐后可见'):''}
-      ${v.fields.map(f=>`<h4>${esc(f)} · ${v.disputes.some(d=>d.field===f)?'分歧或缺证':'核对项'}</h4>
+    const matrixMap = Object.fromEntries((v.matrix || []).map((m) => [m.field, m]));
+    const dr = v.disputeRound || null;
+    return `<section class="quote-box"><h3>独立核对 · ${v.state==='sealed'?'等待交齐':v.state==='terminated_incomplete'?'未交齐已终止':v.disputes.length?'需人工判断':'数值和引文相符'}</h3>
+      <p>共同版本 ${esc(v.versionId)} · 分别提交，外部上下文未核实${v.excerptPack?.packHash ? ' · 摘录摘要 ' + esc(v.excerptPack.packHash.slice(0, 10)) : ''}</p>
+      ${v.submitted?esc('已收到 '+v.submitted.length+' / '+v.tasks.length+' 份，交齐后可见'+(v.awaitingCount?'（待交 '+v.awaitingCount+' 份）':'')):''}
+      ${dr ? `<div class="wb-meta">有限讨论（第 ${dr.round}/${dr.maxRounds} 轮 · ${esc(dr.state)}）：${esc(dr.endedReason || ('争议字段：' + (dr.fields || []).join('、')))}</div>` : ''}
+      ${v.fields.map(f=>{
+        const mf = matrixMap[f];
+        const statusLbl = mf ? `${mf.statusLabel}${mf.requiresSupplement ? ' · 须补证' : ''}` : (v.disputes.some(d=>d.field===f)?'分歧或缺证':'核对项');
+        return `<h4>${esc(f)} · ${esc(statusLbl)}</h4>
+        ${mf?.reason ? `<div class="wb-meta">${esc(mf.reason)}</div>` : ''}
         ${answers.map(([id,a])=>{
           const r=a.fields[f];
           return `<div class="quote-row"><strong>${esc(id+' · '+a.name+' · '+(a.model?'实际上报 '+a.model:a.mode==='window_push'?'外部选择模型':a.preference?'偏好 '+a.preference:'未上报模型'))}</strong>
             <div>${esc([r.value+r.unit,r.basis,r.location,r.quote].filter(Boolean).join(' · ')||'普通文字，见原文')}
             <div class="wb-meta">${r.supported?'原文包含该数值和单位，口径仍需核对':'缺少可核对的原文或未按字段填写'}</div></div></div>`;
-        }).join('')}`).join('')}
+        }).join('')}`;
+      }).join('')}
       ${answers.map(([id,a])=>`<details><summary>${esc(id+' · '+a.name)} 原文</summary><div class="wb-text">${esc(a.text)}</div></details>`).join('')}
       ${(v.supplements||[]).map(s=>`<p class="wb-text">${esc(s.text)}</p>`).join('')}
       ${v.supplementPending?'<p>等待补证及逐项复审</p>':''}
@@ -69,12 +77,49 @@ function renderVerification(job) {
 
 function renderComparison(diff, first, second) {
   const out = $('#wb-output');
-  out.innerHTML=`<section class="quote-box"><h3>${esc(diff.summary)}</h3><p>${esc(diff.coverage)}</p>
-    <div class="wb-actions">${wbBtn('打开对照留存版','open-file',first,'snapshot')}${wbBtn('打开目标留存版','open-file',second,'snapshot')}</div>
-    ${diff.changes.map(c=>`<article><strong>${esc(c.location)}</strong>
-      <div class="wb-text">${esc(c.numbers)}</div><div class="quote-diff">
-      <del>−${esc(c.before??'〔无〕')}</del><ins>+${esc(c.after??'〔无〕')}</ins></div>
-      ${c.after!==null?wbBtn('批注此处','quote-point',second,c.key):wbBtn('批注对照原文','quote-point',first,c.key)}</article>`).join('')}</section>`;
+  const changes = diff.changes || [];
+  const unverified = diff.unverifiedItems || [];
+  const filterTabs = [
+    ['all', '全部 (' + changes.length + ')'],
+    ['amount', '金额'],
+    ['date', '日期'],
+    ['name', '名称'],
+    ['formula', '公式'],
+    ['unverified', '未核范围 (' + unverified.length + ')'],
+  ];
+  const renderRows = (cat) => {
+    if (cat === 'unverified') {
+      if (!unverified.length) return '<p class="wb-meta">本次提取未发现额外未核范围项（仍请注意上方覆盖说明）。</p>';
+      return unverified.map((u) => `<article class="wb-unverified-item"><strong>${esc(u.location || '未核范围')}</strong><div class="wb-meta">${esc(u.reason || '')}</div></article>`).join('');
+    }
+    const list = cat === 'all' ? changes : changes.filter((c) => (c.categories || []).includes(cat));
+    if (!list.length) return '<p class="wb-meta">该筛选条件下无差异项。</p>';
+    return list.map((c) => `<article><strong>${esc(c.location)}</strong>
+      ${c.beforeLocation && c.afterLocation && c.beforeLocation !== c.afterLocation ? `<div class="wb-meta">对照：${esc(c.beforeLocation)} ｜ 目标：${esc(c.afterLocation)}</div>` : ''}
+      ${c.numbers ? `<div class="wb-text">${esc(c.numbers)}</div>` : ''}
+      ${c.note ? `<div class="wb-meta">${esc(c.note)}</div>` : ''}
+      <div class="quote-diff">
+      <del>−${esc(c.before ?? '〔无〕')}${c.beforeFormula ? ' [=' + esc(c.beforeFormula) + ']' : ''}</del>
+      <ins>+${esc(c.after ?? '〔无〕')}${c.afterFormula ? ' [=' + esc(c.afterFormula) + ']' : ''}</ins></div>
+      <div class="wb-actions">
+        ${c.after !== null ? wbBtn('定位并批注目标版', 'quote-point', second, c.key) : ''}
+        ${c.before !== null ? wbBtn('定位并批注对照版', 'quote-point', first, c.key) : ''}
+      </div></article>`).join('');
+  };
+  out.innerHTML = `<section class="quote-box"><h3>${esc(diff.summary)}</h3><p>${esc(diff.coverage)}</p>
+    ${diff.downgradeGuidance ? `<p class="wb-meta">降级指引：${esc(diff.downgradeGuidance)}</p>` : ''}
+    <div class="wb-actions">${wbBtn('打开对照留存版', 'open-file', first, 'snapshot')}${wbBtn('打开目标留存版', 'open-file', second, 'snapshot')}</div>
+    <div class="wb-actions" id="diff-filter-bar">${filterTabs.map(([k, lbl], i) => `<button type="button" data-diff-filter="${esc(k)}" class="${i === 0 ? 'on' : ''}">${esc(lbl)}</button>`).join('')}</div>
+    <div id="diff-filter-body">${renderRows('all')}</div></section>`;
+  const bar = $('#diff-filter-bar');
+  if (bar) {
+    bar.onclick = (e) => {
+      const btn = e.target.closest('button[data-diff-filter]');
+      if (!btn) return;
+      bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === btn));
+      $('#diff-filter-body').innerHTML = renderRows(btn.dataset.diffFilter);
+    };
+  }
   out.scrollIntoView();
 }
 

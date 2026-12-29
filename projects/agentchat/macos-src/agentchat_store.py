@@ -28,6 +28,13 @@ class Store(ThreadDatabase):
     def __init__(self, db_path):
         import agentchat_log
         agentchat_log.configure(os.path.dirname(os.path.abspath(db_path)))
+        if os.path.isfile(db_path) and os.path.getsize(db_path) > 0:
+            from agentchat_resilience import check_db_compat_for_reader
+            from agentchat_update_trust import app_version
+            here = os.path.dirname(os.path.abspath(__file__))
+            compat = check_db_compat_for_reader(db_path, app_version(here))
+            if not compat["compatible"]:
+                raise RuntimeError(compat["reason"])
         super().__init__(db_path)
         try:
             self._init_schema()
@@ -1116,13 +1123,15 @@ class Store(ThreadDatabase):
         q = (query or "").strip()
         if not q:
             return []
+        from agentchat_adjudication import sealed_message_ids
         with self.lock:
+            sealed_mids = sealed_message_ids(self.conn, rid)
             rows = self.conn.execute(
                 "SELECT msg_id,room_id,seq,author_type,author_id,author_name,"
                 "text,mentions,reply_to,ts,simulated,hop,COALESCE(pinned,0),'',human_origin FROM messages "
                 "WHERE room_id=? AND text LIKE ? ORDER BY seq DESC LIMIT ?",
                 (rid, "%" + q + "%", min(200, int(limit or 80)))).fetchall()
-        return [self._row2msg(r) for r in rows]
+        return [self._row2msg(r) for r in rows if r[0] not in sealed_mids]
 
     def rooms_with_dirs(self):
         """rooms 列表带 dirs（供 human/state 使用）。"""

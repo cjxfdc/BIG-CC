@@ -56,6 +56,17 @@ def ensure_artifacts_schema(conn):
           room_id TEXT NOT NULL, origin TEXT NOT NULL, request_id TEXT NOT NULL,
           signature TEXT NOT NULL, version_id TEXT NOT NULL,
           PRIMARY KEY(room_id,origin,request_id));
+        CREATE TABLE IF NOT EXISTS work_delivery_items(
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          job_id TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          required INTEGER NOT NULL DEFAULT 1,
+          artifact_id TEXT NOT NULL DEFAULT '',
+          version_id TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_wdi_room ON work_delivery_items(room_id, job_id);
     """)
     if "source_text" not in {column[1] for column in conn.execute("PRAGMA table_info(work_decisions)")}:
         conn.execute("ALTER TABLE work_decisions ADD COLUMN source_text TEXT NOT NULL DEFAULT ''")
@@ -74,6 +85,36 @@ def ensure_artifacts_schema(conn):
 
 def _key(prefix):
     return prefix + "_" + secrets.token_hex(10)
+
+
+VALID_DECISION_KINDS = ("approve", "comment", "return")
+PENDING_DECISION_KIND = "pending_review"
+
+
+def normalize_decision_kind(raw):
+    """显式区分 approve / return / comment；缺失、无效或无法确认的类型一律归为待核 (pending_review)。"""
+    if raw is None:
+        return PENDING_DECISION_KIND
+    val = str(raw).strip().lower()
+    return val if val in VALID_DECISION_KINDS else PENDING_DECISION_KIND
+
+
+def decision_kind_from_check(check_obj_or_json):
+    """从 work_checks 字典、JSON 或类型字符串读取决定类型；缺失/损坏/无效一律归为 pending_review（绝不默认为 approve）。"""
+    if isinstance(check_obj_or_json, dict):
+        return normalize_decision_kind(check_obj_or_json.get("decisionKind"))
+    if isinstance(check_obj_or_json, str) and check_obj_or_json.strip():
+        s = check_obj_or_json.strip()
+        if s.lower() in VALID_DECISION_KINDS or s.lower() == PENDING_DECISION_KIND:
+            return normalize_decision_kind(s)
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, dict):
+                return normalize_decision_kind(parsed.get("decisionKind"))
+        except Exception:
+            return PENDING_DECISION_KIND
+    return PENDING_DECISION_KIND
+
 
 
 class Artifacts:
@@ -364,10 +405,16 @@ class Artifacts:
             raise
         return copy
 
-    def decide_in_tx(self, rid, vid, mid, text="", supersedes="", acknowledgment=None, decision_kind="approve"):
-        """事务内落库成果决定（调用方须已持 self.store.lock 并统一提交/回滚）。"""
+    def decide_in_tx(self, rid, vid, mid, text="", supersedes="", acknowledgment=None,
+                     decision_kind=None, expected_sha256=""):
+        """事务内落库成果决定（38-04/38-T3 单一当前有效决定链，调用方须已持 self.store.lock）。"""
         c = self.store.conn
-        artifact = self._version(rid, vid)[0]
+        dk = normalize_decision_kind(decision_kind)
+        vrow = self._version(rid, vid)
+        artifact, v_sha = vrow[0], str(vrow[3] or "").lower()
+        exp_sha = str(expected_sha256 or "").strip().lower()
+        if exp_sha and exp_sha != v_sha:
+            raise ArtifactError("成果版本摘要不匹配，请刷新后核对", 409)
         source = c.execute(
             "SELECT m.text,m.author_name,m.human_origin='relay' OR EXISTS("
             "SELECT 1 FROM dispatch_attempts x WHERE x.room_id=m.room_id "
@@ -380,10 +427,30 @@ class Artifacts:
             raise ArtifactError("人工代传可作为依据。请关联你独立发送的确认意见后拍板。")
         body = (str(text or "").strip() or source[0])[:4000]
         known = c.execute(
-            "SELECT id FROM work_decisions WHERE room_id=? AND version_id=? "
-            "AND msg_id=? AND text=? AND supersedes=?", (rid, vid, mid, body, supersedes)).fetchone()
+            "SELECT d.id, COALESCE(wc.check_json,'') FROM work_decisions d "
+            "LEFT JOIN work_checks wc ON wc.decision_id=d.id "
+            "WHERE d.room_id=? AND d.version_id=? "
+            "AND d.msg_id=? AND d.text=? AND d.supersedes=?", (rid, vid, mid, body, supersedes)).fetchone()
         if known:
-            return {"decisionId": known[0], "idempotent": True}
+            prev_dk = decision_kind_from_check(known[1])
+            if prev_dk != dk:
+                raise ArtifactError(
+                    f"重复请求的决定类型（{dk}）与已记录决定类型（{prev_dk}）不一致，请刷新后以替代方式更正", 409
+                )
+            return {"decisionId": known[0], "idempotent": True, "decisionKind": prev_dk}
+        # 38-04 & 38-T3: 对同一版本严格维持唯一当前有效决定（排除 2.6.19.0 遗留未确认代传记录）
+        active_on_ver = [
+            r[0] for r in c.execute(
+                "SELECT d.id FROM work_decisions d "
+                "LEFT JOIN messages m ON m.room_id=d.room_id AND m.msg_id=d.msg_id "
+                "WHERE d.room_id=? AND d.version_id=? "
+                "AND COALESCE(m.human_origin,'authored')!='relay' "
+                "AND NOT EXISTS (SELECT 1 FROM dispatch_attempts x WHERE x.room_id=d.room_id "
+                "AND x.result_msg_id=d.msg_id AND x.outcome_type='human_confirmed') "
+                "AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id) "
+                "ORDER BY d.created_at DESC, d.rowid DESC",
+                (rid, vid)).fetchall()
+        ]
         if supersedes:
             prior = c.execute(
                 "SELECT 1 FROM work_decisions d JOIN work_versions v ON v.id=d.version_id "
@@ -392,6 +459,10 @@ class Artifacts:
                 (supersedes, rid, artifact)).fetchone()
             if not prior:
                 raise ArtifactError("被替代决定已变化，请刷新", 409)
+            if active_on_ver and supersedes not in active_on_ver:
+                raise ArtifactError("该版本已有更新的有效决定，失效预览不得覆盖，请刷新后重试", 409)
+        elif active_on_ver:
+            raise ArtifactError("该版本已有当前有效决定，请刷新后基于最新决定更正或替代", 409)
         self.file(rid, vid)
         check = self.working_status(rid, vid)
         if check["state"] in ("changed", "unreadable") and acknowledgment != check:
@@ -400,12 +471,16 @@ class Artifacts:
         c.execute("INSERT INTO work_decisions VALUES(?,?,?,?,?,?,?,?,?)",
                   (decision, rid, vid, mid, source[1], body, supersedes, now_ms(), source[0]))
         c.execute("INSERT INTO work_checks VALUES(?,?,?)",
-                  (decision, rid, json.dumps({**check, "decisionKind": decision_kind}, ensure_ascii=False)))
-        return {"decisionId": decision, "working": check, "decisionKind": decision_kind}
+                  (decision, rid, json.dumps({**check, "decisionKind": dk}, ensure_ascii=False)))
+        return {"decisionId": decision, "working": check, "decisionKind": dk}
 
-    def decide(self, rid, vid, mid, text="", supersedes="", acknowledgment=None, decision_kind="approve"):
+    def decide(self, rid, vid, mid, text="", supersedes="", acknowledgment=None,
+               decision_kind=None, expected_sha256=""):
         with self.store.lock, self.store.conn:
-            return self.decide_in_tx(rid, vid, mid, text, supersedes, acknowledgment, decision_kind=decision_kind)
+            return self.decide_in_tx(
+                rid, vid, mid, text, supersedes, acknowledgment,
+                decision_kind=decision_kind, expected_sha256=expected_sha256,
+            )
 
     def list(self, rid):
         with self.store.lock:
@@ -444,17 +519,404 @@ class Artifacts:
             versions[vid]["submissions"].append(dict(zip(
                 ("origin", "jobId", "attemptId", "messageId", "agentId", "at"), fields)))
         for did, vid, *fields in decisions:
-            versions[vid]["decisions"].append({"id": did, "working": json.loads(checks.get(did, "null")), **dict(zip(
+            raw_chk = checks.get(did, "")
+            parsed_chk = None
+            if raw_chk:
+                try:
+                    parsed_chk = json.loads(raw_chk)
+                except Exception:
+                    parsed_chk = None
+            dk = decision_kind_from_check(parsed_chk)
+            versions[vid]["decisions"].append({"id": did, "working": parsed_chk, "decisionKind": dk, **dict(zip(
                 ("messageId", "actor", "text", "supersedes", "at", "sourceText", "superseded",
                  "requiresConfirmation"), fields))})
+        # 38-02: 为每份成果附加并排视图（工作文件 / 当前留存版 / 上次验收版 / 最近变动）
+        for art in results.values():
+            vers = art["versions"]
+            cur_v = next((v for v in vers if v["id"] == art["currentVersionId"]), vers[0] if vers else None)
+            last_acc = None
+            for v in vers:
+                for dec in v["decisions"]:
+                    if dec.get("superseded") or dec.get("requiresConfirmation"):
+                        continue
+                    dk = decision_kind_from_check(dec.get("decisionKind") or dec.get("working"))
+                    if dk == "approve":
+                        last_acc = {
+                            "versionId": v["id"], "sha256": v["sha256"],
+                            "decisionId": dec["id"], "actor": dec["actor"],
+                            "at": dec["at"], "text": dec["text"],
+                        }
+                        break
+                if last_acc:
+                    break
+            wk = (cur_v or {}).get("working") or {"state": "unregistered", "label": "未登记", "digest": ""}
+            if wk.get("state") == "changed":
+                recent_change = "工作原件相对留存版已发生变化"
+            elif wk.get("state") == "unreadable":
+                recent_change = "工作原件已移走或不可读"
+            elif last_acc and cur_v and last_acc["versionId"] != cur_v["id"]:
+                recent_change = f"留存版已更新（上次验收版为 {last_acc['versionId']}）"
+            elif last_acc:
+                recent_change = "工作原件、留存版与验收版一致"
+            else:
+                recent_change = "已留存，尚未正式验收"
+            art["sideBySide"] = {
+                "working": wk,
+                "retained": ({
+                    "versionId": cur_v["id"], "sha256": cur_v["sha256"],
+                    "size": cur_v["size"], "at": cur_v["at"],
+                } if cur_v else None),
+                "lastAccepted": last_acc,
+                "recentChange": recent_change,
+            }
         return {"artifacts": list(results.values())}
+
+    # ---------- 38-01 交付清单 ----------
+    def create_delivery_item(self, rid, title, *, required=True, job_id="", version_id=""):
+        title_s = str(title or "").strip()[:160]
+        if not title_s:
+            raise ArtifactError("交付清单项名称不能为空")
+        with self.store.lock:
+            if not self.store.room(rid):
+                raise ArtifactError("空间不存在", 404)
+            aid = ""
+            vid = str(version_id or "").strip()
+            if vid:
+                aid = self._version(rid, vid)[0]
+                self.file(rid, vid)
+            now = now_ms()
+            item_id = _key("dlv")
+            with self.store.conn:
+                self.store.conn.execute(
+                    "INSERT INTO work_delivery_items(id,room_id,job_id,title,required,artifact_id,version_id,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (item_id, rid, str(job_id or "").strip(), title_s, 1 if required else 0, aid, vid, now, now),
+                )
+        return {"id": item_id, "roomId": rid, "jobId": str(job_id or "").strip(),
+                "title": title_s, "required": bool(required), "artifactId": aid, "versionId": vid}
+
+    def bind_delivery_item(self, rid, item_id, version_id):
+        """显式绑定清单项到指定留存版本（绝不因同名文件自动认领）。"""
+        vid = str(version_id or "").strip()
+        if not vid:
+            raise ArtifactError("请指定要绑定的留存版本标识")
+        self.file(rid, vid)
+        with self.store.lock, self.store.conn:
+            row = self.store.conn.execute(
+                "SELECT id FROM work_delivery_items WHERE id=? AND room_id=?", (item_id, rid)
+            ).fetchone()
+            if not row:
+                raise ArtifactError("交付清单项不存在", 404)
+            aid, dir_id, _, digest, _, _ = self._version(rid, vid)
+            if dir_id == "@delivery":
+                raise ArtifactError("群内正文不能代替必交文件附件，请绑定已登记的文件留存版本", 409)
+            self.store.conn.execute(
+                "UPDATE work_delivery_items SET artifact_id=?, version_id=?, updated_at=? WHERE id=? AND room_id=?",
+                (aid, vid, now_ms(), item_id, rid),
+            )
+        return {"id": item_id, "artifactId": aid, "versionId": vid, "sha256": digest}
+
+    def list_delivery_items(self, rid, job_id=""):
+        with self.store.lock:
+            if not self.store.room(rid):
+                raise ArtifactError("空间不存在", 404)
+            c = self.store.conn
+            sql = ("SELECT id,room_id,job_id,title,required,artifact_id,version_id,created_at,updated_at "
+                   "FROM work_delivery_items WHERE room_id=?")
+            args = [rid]
+            if job_id:
+                sql += " AND job_id=?"
+                args.append(job_id)
+            sql += " ORDER BY required DESC, created_at ASC"
+            rows = c.execute(sql, args).fetchall()
+            out = []
+            for iid, r_id, jid, title, req, aid, vid, cat, uat in rows:
+                sha = ""
+                active_dec = None
+                working = None
+                accepted = False
+                if vid:
+                    vrow = c.execute(
+                        "SELECT v.digest, a.rel_path FROM work_versions v JOIN work_artifacts a ON a.id=v.artifact_id "
+                        "WHERE v.id=? AND a.room_id=?", (vid, rid)
+                    ).fetchone()
+                    if vrow:
+                        sha = vrow[0]
+                    drow = c.execute(
+                        "SELECT d.id, d.actor, d.text, d.created_at, COALESCE(wc.check_json,'') "
+                        "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
+                        "LEFT JOIN messages m ON m.room_id=d.room_id AND m.msg_id=d.msg_id "
+                        "WHERE d.room_id=? AND d.version_id=? "
+                        "AND COALESCE(m.human_origin,'authored')!='relay' "
+                        "AND NOT EXISTS (SELECT 1 FROM dispatch_attempts x WHERE x.room_id=d.room_id "
+                        "AND x.result_msg_id=d.msg_id AND x.outcome_type='human_confirmed') "
+                        "AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id) "
+                        "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
+                        (rid, vid),
+                    ).fetchone()
+                    if drow:
+                        dk = decision_kind_from_check(drow[4])
+                        active_dec = {"id": drow[0], "actor": drow[1], "text": drow[2], "at": drow[3], "decisionKind": dk}
+                        accepted = (dk == "approve")
+                out.append({
+                    "id": iid, "roomId": r_id, "jobId": jid, "title": title,
+                    "required": bool(req), "artifactId": aid, "versionId": vid,
+                    "sha256": sha, "accepted": accepted, "activeDecision": active_dec,
+                    "deliverableReady": bool(vid and accepted) if req else True,
+                    "createdAt": cat, "updatedAt": uat,
+                })
+        for it in out:
+            if it["versionId"]:
+                try:
+                    it["working"] = self.working_status(rid, it["versionId"])
+                except ArtifactError:
+                    it["working"] = {"state": "unreadable", "label": "留存版本不可读", "digest": ""}
+        return {"roomId": rid, "items": out}
+
+    # ---------- 38-05 正式成果导出 ----------
+    def export_accepted(self, rid, target_dir, *, version_ids=None, interrupt_after=0):
+        """从已验收快照导出至新目录；缺件、损坏、尚有必答问题或中断时绝不产生成功记录。"""
+        import agentchat_files as files
+        dest_root = Path(str(target_dir or "").strip())
+        if not dest_root.is_absolute() or not files.local(dest_root):
+            raise ArtifactError("导出目标必须为有效的本机绝对目录路径")
+        with self.store.lock:
+            if not self.store.room(rid):
+                raise ArtifactError("空间不存在", 404)
+            c = self.store.conn
+            # 1) 尚有未答复必答问题 -> 阻止正式导出
+            unanswered = c.execute(
+                "SELECT COUNT(*) FROM task_decisions WHERE room_id=? AND answer=''", (rid,)
+            ).fetchone()[0]
+            if unanswered > 0:
+                raise ArtifactError(f"本空间尚有 {unanswered} 项未答复必答拍板问题，已阻止正式导出", 409)
+
+            # 2) 检查必交清单项（必交项缺件或未全部有效批准 -> 阻止正式导出）
+            checklist = c.execute(
+                "SELECT id, title, required, version_id FROM work_delivery_items WHERE room_id=?", (rid,)
+            ).fetchall()
+            req_vids = []
+            unverified_scope = []
+            for iid, title, req, vid in checklist:
+                if req:
+                    if not vid:
+                        raise ArtifactError(f"必交项「{title}」尚未绑定留存版本，已阻止正式导出", 409)
+                    req_vids.append((iid, title, vid))
+                else:
+                    if not vid:
+                        unverified_scope.append(f"可选项未绑定：{title}")
+
+            # 收集待导出版本：若有必交清单优先以清单必交项为准，否则取调用方显式指定或本空间全部已批准文件版本
+            candidate_vids = []
+            if version_ids:
+                candidate_vids = list(dict.fromkeys(str(v) for v in version_ids if v))
+                # 若存在必交清单，仍要求所有必交项包含在内且均已通过
+                for _, title, rvid in req_vids:
+                    if rvid not in candidate_vids:
+                        raise ArtifactError(f"正式导出缺少必交项「{title}」", 409)
+            elif req_vids:
+                candidate_vids = list(dict.fromkeys(v for _, _, v in req_vids))
+            else:
+                # 查找本空间所有非 @delivery 且具备当前有效明确批准决定的版本
+                for v_id, chk_j in c.execute("""
+                    SELECT d.version_id, COALESCE(wc.check_json,'')
+                    FROM work_decisions d
+                    JOIN work_versions v ON v.id=d.version_id
+                    JOIN work_artifacts a ON a.id=v.artifact_id
+                    LEFT JOIN work_checks wc ON wc.decision_id=d.id
+                    LEFT JOIN messages m ON m.room_id=d.room_id AND m.msg_id=d.msg_id
+                    WHERE d.room_id=? AND a.dir_id<>'@delivery'
+                      AND COALESCE(m.human_origin,'authored')!='relay'
+                      AND NOT EXISTS (SELECT 1 FROM dispatch_attempts x WHERE x.room_id=d.room_id
+                        AND x.result_msg_id=d.msg_id AND x.outcome_type='human_confirmed')
+                      AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id)
+                    ORDER BY d.created_at DESC
+                """, (rid,)):
+                    dk = decision_kind_from_check(chk_j)
+                    if dk == "approve" and v_id not in candidate_vids:
+                        candidate_vids.append(v_id)
+
+            if not candidate_vids:
+                raise ArtifactError("没有已通过正式人工验收的文件版本可导出（群内正文不代替附件）", 409)
+
+            export_specs = []
+            for vid in candidate_vids:
+                aid, did, rel_path, digest, suffix, size = self._version(rid, vid)
+                if did == "@delivery":
+                    raise ArtifactError("正文留存不代替正式文件附件导出", 409)
+                drow = c.execute(
+                    "SELECT d.id, d.actor, d.text, d.created_at, COALESCE(wc.check_json,'') "
+                    "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
+                    "LEFT JOIN messages m ON m.room_id=d.room_id AND m.msg_id=d.msg_id "
+                    "WHERE d.room_id=? AND d.version_id=? "
+                    "AND COALESCE(m.human_origin,'authored')!='relay' "
+                    "AND NOT EXISTS (SELECT 1 FROM dispatch_attempts x WHERE x.room_id=d.room_id "
+                    "AND x.result_msg_id=d.msg_id AND x.outcome_type='human_confirmed') "
+                    "AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id) "
+                    "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
+                    (rid, vid),
+                ).fetchone()
+                dk = decision_kind_from_check(drow[4]) if drow else "none"
+                if not drow or dk != "approve":
+                    raise ArtifactError(f"版本 {vid}（{rel_path}）尚未获得当前有效批准决定（当前状态：{dk}），已阻止正式导出", 409)
+                export_specs.append({
+                    "artifactId": aid, "versionId": vid, "originalPath": rel_path,
+                    "sha256": digest, "suffix": suffix, "size": size,
+                    "decisionId": drow[0], "acceptedBy": drow[1],
+                    "decisionText": drow[2], "acceptedAt": drow[3],
+                })
+
+        # 3) 逐份核对快照完整性（损坏立刻阻断，零落盘）
+        verified_sources = []
+        for spec in export_specs:
+            src_path = self.file(rid, spec["versionId"], working=False)
+            verified_sources.append((spec, src_path))
+
+        # 4) 暂存目录复制 + 同名重命名 + 落盘后二次 SHA-256 校验，最后原子落盘成功清单
+        dest_root.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".export-staging-", dir=dest_root))
+        exported_files = []
+        used_names = set()
+        copied_count = 0
+        try:
+            for spec, src_path in verified_sources:
+                base_name = Path(spec["originalPath"]).name
+                stem, suf = Path(base_name).stem, Path(base_name).suffix
+                out_name = base_name
+                seq_n = 2
+                while out_name.casefold() in used_names or (dest_root / out_name).exists():
+                    out_name = f"{stem} ({seq_n}){suf}"
+                    seq_n += 1
+                used_names.add(out_name.casefold())
+                stage_file = staging / out_name
+                shutil.copyfile(src_path, stage_file)
+                copied_count += 1
+                if interrupt_after and copied_count >= int(interrupt_after):
+                    raise OSError("模拟导出过程意外中断")
+                # 校验复制结果字节摘要与快照完全一致
+                actual_sha, actual_size = self._digest_copy(stage_file)
+                if actual_sha != spec["sha256"] or actual_size != spec["size"]:
+                    raise ArtifactError(f"导出文件 {out_name} 校验不一致，已中止导出", 409)
+                exported_files.append({
+                    "exportName": out_name,
+                    "originalPath": spec["originalPath"],
+                    "artifactId": spec["artifactId"],
+                    "versionId": spec["versionId"],
+                    "sha256": actual_sha,
+                    "size": actual_size,
+                    "acceptedAt": spec["acceptedAt"],
+                    "acceptedBy": spec["acceptedBy"],
+                    "decisionId": spec["decisionId"],
+                    "decisionText": spec["decisionText"],
+                })
+
+            unverified_scope.append("外部编辑工具自行写入或未登记至本系统的工作副本不在本次正式验收范围内。")
+            manifest = {
+                "formalDelivery": True,
+                "roomId": rid,
+                "exportedAt": now_ms(),
+                "fileCount": len(exported_files),
+                "files": exported_files,
+                "unverifiedScope": unverified_scope,
+            }
+            manifest_stage = staging / "formal-delivery-manifest.json"
+            manifest_stage.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 全部校验通过后依次移入最终目录，最后放清单文件（清单存在才代表正式导出成功！）
+            for ef in exported_files:
+                os.replace(staging / ef["exportName"], dest_root / ef["exportName"])
+            manifest_final = dest_root / "formal-delivery-manifest.json"
+            os.replace(manifest_stage, manifest_final)
+            return {"ok": True, "exportDir": str(dest_root), "manifestPath": str(manifest_final), "manifest": manifest}
+        except Exception:
+            # 中断或异常时清理暂存，绝不留下 formal-delivery-manifest.json 假成功记录
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
 
     def compare(self, rid, first, second):
         with self.store.lock:
             if self._version(rid, first)[0] != self._version(rid, second)[0]:
                 raise ArtifactError("请选择同一成果的两个版本")
             delivery = self._version(rid, first)[1] == "@delivery"
-        return compare([self.file(rid, first), self.file(rid, second)], delivery)
+        res = compare([self.file(rid, first), self.file(rid, second)], delivery)
+        res["firstVersionId"] = first
+        res["secondVersionId"] = second
+        return res
+
+    def extract_evidence(self, rid, vid, *, sheet=None, cell_range=None, header_row=1, key_fields=None):
+        """39-01/39-03/R13: 从留存版本只读提取统一证据记录（严禁改动原件或编造页码）；受 office_evidence 开关控制。"""
+        from agentchat_office_evidence import (
+            EXTRACTOR_VERSION, extract_docx_extra_parts, extract_xlsx_evidence,
+            infer_basis_hints, make_evidence_record, parse_number_and_unit,
+        )
+        from agentchat_comparison import extract as comp_extract
+        path = self.file(rid, vid)
+        suf = path.suffix.lower()
+        if suf in (".docx", ".xlsx"):
+            import agentchat_resilience as _res_sw
+            if not _res_sw.is_feature_enabled(self.store, "office_evidence"):
+                raise ArtifactError(
+                    "Word / Excel 只读证据核对开关已停用，已停止新建结构化解析与跨文件对照（历史留存快照仍可只读查看）",
+                    503,
+                )
+        working = self.working_status(rid, vid)
+        if suf == ".xlsx":
+            res = extract_xlsx_evidence(
+                path, sheet=sheet, cell_range=cell_range, header_row=header_row,
+                key_fields=key_fields, version_id=vid,
+            )
+            return {
+                "versionId": vid, "kind": "xlsx", "extractorVersion": EXTRACTOR_VERSION,
+                "sheets": res.get("sheets") or [], "sheetNames": res.get("sheetNames") or [],
+                "evidence": res.get("evidence") or [], "warnings": res.get("warnings") or [],
+                "unverifiedItems": res.get("unverifiedItems") or [],
+                "downgradeGuidance": res.get("downgradeGuidance") or "",
+                "limits": res.get("limits") or {}, "working": working,
+            }
+        items, _, warnings = comp_extract(path)
+        extra = extract_docx_extra_parts(path, version_id=vid) if suf == ".docx" else {}
+        records = []
+        for k, (loc, txt) in items.items():
+            parsed = parse_number_and_unit(txt)
+            hints = infer_basis_hints(txt)
+            part_name = ("word/header" if k.startswith("H") else "word/footer" if k.startswith("F")
+                         else "word/comments.xml" if k.startswith("CM") else ("word/document.xml" if suf == ".docx" else "text"))
+            records.append(make_evidence_record(
+                version_id=vid, part=part_name, key=k, location=loc, raw_text=txt,
+                value=parsed["value"] if parsed else "", unit=parsed["unit"] if parsed else "",
+                basis=hints.get("scope") or "",
+                extract_method="docx_xml" if suf == ".docx" else "utf8_line",
+                confidence="verified_location",
+            ))
+        return {
+            "versionId": vid, "kind": "docx" if suf == ".docx" else "text",
+            "extractorVersion": EXTRACTOR_VERSION,
+            "evidence": records, "revisions": extra.get("revisions") or [],
+            "warnings": warnings, "unverifiedItems": extra.get("unverifiedItems") or [],
+            "downgradeGuidance": extra.get("downgradeGuidance") or "",
+            "limits": extra.get("limits") or {}, "working": working,
+        }
+
+    def cross_compare(self, rid, first_vid, second_vid, mappings):
+        """39-04/R13: 对本空间内两个留存版本执行只读跨文件对照（受 office_evidence 开关控制）。"""
+        import agentchat_resilience as _res_sw
+        if not _res_sw.is_feature_enabled(self.store, "office_evidence"):
+            raise ArtifactError(
+                "Word / Excel 只读证据核对开关已停用，已停止新建结构化解析与跨文件对照（历史留存快照仍可只读查看）",
+                503,
+            )
+        from agentchat_office_evidence import cross_file_compare
+        if not isinstance(mappings, list) or not mappings or len(mappings) > 60:
+            raise ArtifactError("请提供 1 至 60 项跨文件对照映射")
+        left_p = self.file(rid, first_vid)
+        right_p = self.file(rid, second_vid)
+        return cross_file_compare(
+            left_p, right_p, mappings,
+            left_version_id=first_vid, right_version_id=second_vid,
+        )
 
     def working_status(self, rid, vid, cached=None):
         with self.store.lock:

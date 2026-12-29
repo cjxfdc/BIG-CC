@@ -413,19 +413,81 @@ function addCollaborationTask(task = {}) {
     '<textarea name="prompt" aria-label="单项任务 Prompt" placeholder="单项任务 Prompt" maxlength="16000"></textarea>' +
     '<div class="grid2"><input name="inputs" aria-label="输入材料" placeholder="输入材料（可选）">' +
     '<input name="deliverable" aria-label="交付物" placeholder="交付物（可选）"></div>' +
+    '<input name="outputFile" aria-label="输出工作文件" placeholder="输出工作文件相对路径（可选，如 成果/报告.docx）">' +
     '<input name="dependsOn" aria-label="前置任务编号" placeholder="前置任务编号，用逗号分隔">';
   element.querySelector('[name="id"]').value = task.id || 't' + n;
-  for (const name of ['agentId', 'prompt', 'inputs', 'deliverable']) {
+  for (const name of ['agentId', 'prompt', 'inputs', 'deliverable', 'outputFile']) {
     element.querySelector('[name="' + name + '"]').value = task[name] || '';
   }
   element.querySelector('[name="dependsOn"]').value = (task.dependsOn || []).join(', ');
   addReviewFields(element, task, collaborationEditor.membership);
-  element.querySelector('button').onclick = () => { element.remove(); renderCheckTasks(); };
+  element.querySelector('button').onclick = () => { element.remove(); renderCheckTasks(); previewCollaborationPlan(); };
   element.addEventListener('change', event => {
-    if (event.target.name === 'id' || event.target.name === 'agentId') renderCheckTasks();
+    if (['id', 'agentId', 'dependsOn', 'outputFile', 'prompt', 'inputs', 'deliverable'].includes(event.target.name)) {
+      renderCheckTasks();
+      previewCollaborationPlan();
+    }
   });
   tasks.append(element);
   renderCheckTasks();
+}
+
+let collaborationPreviewSeq = 0;
+
+function isCollaborationRevisionStale(editor) {
+  return Boolean(
+    editor
+    && state.collaboration
+    && state.collaboration.roomId === editor.roomId
+    && typeof state.collaboration.revision === 'number'
+    && state.collaboration.revision !== editor.revision
+  );
+}
+
+async function previewCollaborationPlan() {
+  if (!collaborationEditor || collaborationEditor.roomId !== currentRoom) return;
+  const editor = collaborationEditor;
+  const roomId = editor.roomId;
+  const seq = ++collaborationPreviewSeq;
+  let box = $('#collaborationPreviewBox');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'collaborationPreviewBox';
+    box.className = 'wb-meta';
+    $('#collaborationError')?.before(box);
+  }
+  if (isCollaborationRevisionStale(editor)) {
+    box.innerHTML = '<div class="collaboration-note">⚠ 计划修订已过期，禁止按旧计划确认，请关闭并重新打开分工编辑器后再核对</div>';
+    return;
+  }
+  try {
+    const tasks = [...$('#collaborationTasks').children].map(row => {
+      const task = Object.fromEntries([...row.querySelectorAll('[name]')].map(input => [input.name, input.value.trim()]));
+      task.dependsOn = task.dependsOn.split(/[,，\s]+/).filter(Boolean);
+      return task;
+    });
+    const draft = {
+      goal: $('#collaborationGoal').value, scope: $('#collaborationScope').value,
+      acceptance: $('#collaborationAcceptance').value, tasks,
+    };
+    const res = await api('/api/human/planner/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId, draft }),
+    });
+    if (seq !== collaborationPreviewSeq || !collaborationEditor || collaborationEditor.roomId !== roomId) return;
+    if (isCollaborationRevisionStale(collaborationEditor)) {
+      box.innerHTML = '<div class="collaboration-note">⚠ 计划修订已过期，禁止按旧计划确认，请关闭并重新打开分工编辑器后再核对</div>';
+      return;
+    }
+    const stageStr = (res.stages || []).map(s => `第${s.stage}波(${s.parallel ? '并行' : '串行'})：${s.taskIds.join('、')}`).join(' → ');
+    const conflictHtml = (res.writeConflicts || []).map(c => `<div class="collaboration-note">⚠ ${esc(c.suggestion)}</div>`).join('');
+    const issueHtml = (res.issues || []).map(i => `<div class="collaboration-note">✕ [${esc(i.location)}] ${esc(i.message)}</div>`).join('');
+    box.innerHTML = `<div><strong>只读计划预览</strong> · 预计调用 ${res.estimatedMinCalls}–${res.estimatedMaxCalls} 单${stageStr ? ' · ' + esc(stageStr) : ''}</div>${conflictHtml}${issueHtml}`;
+  } catch (err) {
+    if (seq !== collaborationPreviewSeq || !collaborationEditor || collaborationEditor.roomId !== roomId) return;
+    box.innerHTML = `<div class="collaboration-note">✕ 计划预览失败：${esc(err?.message || '请求失败')}</div>`;
+  }
 }
 
 let collaborationSaveInFlight = false;
@@ -433,6 +495,10 @@ async function saveCollaborationEditor(confirmDispatch) {
   if (collaborationSaveInFlight || !collaborationEditor) return;
   const editor = collaborationEditor;
   if (editor.roomId !== currentRoom) return;
+  if (confirmDispatch && isCollaborationRevisionStale(editor)) {
+    $('#collaborationError').textContent = '计划修订已过期，禁止按旧计划确认，请关闭并重新打开分工编辑器后再核对确认';
+    return;
+  }
   collaborationSaveInFlight = true;
   try {
     const tasks = [...$('#collaborationTasks').children].map(row => {

@@ -142,10 +142,14 @@ async function loadWorkboard(more = false) {
     const counts = response.counts;
     const markup = Object.entries(wbGroups).map(([group, label]) => {
       const matches = wbState.rows.filter((r) => r.group === group);
-      return `<h3>${label} · ${counts[group]}</h3>` + matches.map((r) => `<button type="button" class="wb-item" data-action="detail" data-key="${esc(r.jobId)}" data-extra="${esc(r.roomId)}">
-        <span class="wb-item-top"><strong>${esc(r.roomName)} · ${esc(r.agentName)}</strong><span class="wb-${r.group}">${esc(r.label)}</span></span>
-        <span class="wb-meta">${esc(wbModes[r.mode] || r.mode)} · ${esc(wbModel(r))} · #${r.triggerSeq} · ${esc(wbWhen(r.updatedAt))}${r.noNewSteps ? ' · 无新步骤' : r.step ? ' · ' + esc(r.step) : ''}</span>
-      </button>`).join('');
+      return `<h3>${label} · ${counts[group]}</h3>` + matches.map((r) => {
+        const delivLbl = r.delivery?.label ? ` · ${r.delivery.label}` : '';
+        const blkLbl = (r.blockers || []).length ? ` · 阻塞：${r.blockers.map((b) => b.label).join('/')}` : '';
+        return `<button type="button" class="wb-item" data-action="detail" data-key="${esc(r.jobId)}" data-extra="${esc(r.roomId)}">
+        <span class="wb-item-top"><strong>${esc(r.roomName)} · ${esc(r.agentName)}</strong><span class="wb-${r.group}">${esc(r.label)}${esc(delivLbl)}</span></span>
+        <span class="wb-meta">${esc(wbModes[r.mode] || r.mode)} · ${esc(wbModel(r))} · #${r.triggerSeq} · ${esc(wbWhen(r.updatedAt))}${r.artifactCount ? ' · 成果 ' + r.artifactCount : ''}${esc(blkLbl)}${r.noNewSteps ? ' · 无新步骤' : r.step ? ' · ' + esc(r.step) : ''}</span>
+      </button>`;
+      }).join('');
     }).join('');
     $('#wb-list').innerHTML = markup + (response.cursor ? wbBtn('加载更多', 'more') : '');
   } catch (error) {
@@ -176,7 +180,8 @@ async function openWorkJob(rid, id) {
       ${wbBtn('查看空间成果', 'artifacts', rid)}${wbBtn('刷新详情', 'detail', id, rid)}</div>
       <h3>${esc(job.roomName)} · ${esc(job.agentName)}</h3>
       <p id="wb-job-status" class="wb-${job.group}">${esc(wbJobStatus(job))}</p>
-      <p class="wb-meta">派单 ${esc(job.jobId)}${job.attemptId ? ' · 尝试 ' + esc(job.attemptId) : ''} · ${esc(wbWhen(job.updatedAt))}</p>
+      <p class="wb-meta">派单 ${esc(job.jobId)}${job.attemptId ? ' · 尝试 ' + esc(job.attemptId) : ''} · 修订 ${esc(job.revision || '未核实')} · ${esc(wbWhen(job.updatedAt))}</p>
+      ${renderTaskViewSummary(job)}
       <div id="wb-job-step" class="wb-text" ${job.step || job.reason ? '' : 'hidden'}>${esc(job.step || dispatchReason(job.reason) || '')}</div>
       ${runInfo(job)}
       ${renderVerification(job)}
@@ -199,8 +204,32 @@ async function openWorkJob(rid, id) {
   }
 }
 
+function renderTaskViewSummary(job) {
+  const tv = job.taskView || {};
+  const deliv = tv.delivery || job.delivery || null;
+  const rev = tv.review || job.reviewSummary || null;
+  const blockers = tv.blockers || job.blockers || [];
+  if (!deliv && !rev && !blockers.length) return '';
+  const bits = [];
+  if (deliv?.label) {
+    bits.push(`<span>完成层级：<strong>${esc(deliv.label)}</strong>${deliv.tier === 'awaiting_files' ? '（缺必交文件，暂不可交付）' : ''}${deliv.artifactCount ? ' · 留存文件 ' + deliv.artifactCount + ' 份' : ''}</span>`);
+  }
+  if (rev) {
+    const revFlags = [];
+    if (rev.decisionReceived) revFlags.push('已收到决定');
+    if (rev.downstreamStarted) revFlags.push(`下游已开工（${(rev.downstreamJobs || []).map((d) => d.agentName || d.jobId).join('、')}）`);
+    else if (rev.decisionReceived && (rev.downstreamJobs || []).length === 0) revFlags.push('下游尚未开工');
+    if (revFlags.length) bits.push(`<span>流转核实：${esc(revFlags.join(' · '))}</span>`);
+  }
+  const blkHtml = blockers.length
+    ? `<div class="wb-meta">异常/阻塞：${blockers.map((b) => `<strong>${esc(b.label)}</strong>（${esc(b.detail || '')}）`).join('；')}</div>`
+    : '';
+  return `<section class="wb-taskview">${bits.join(' ｜ ')}${blkHtml}</section>`;
+}
+
 function wbJobStatus(job) {
-  return [job.label, wbModes[job.mode] || job.mode, wbModel(job), job.noNewSteps ? '无新步骤' : '']
+  const delivLbl = job.delivery?.label && job.delivery.label !== job.label ? job.delivery.label : '';
+  return [job.label, delivLbl, wbModes[job.mode] || job.mode, wbModel(job), job.noNewSteps ? '无新步骤' : '']
     .filter(Boolean).join(' · ');
 }
 
@@ -469,6 +498,52 @@ async function openArtifacts(rid = currentRoom) {
       <section id="artPending">${candidates.map(renderCandidate).join('')}
       ${prior.map((x,i)=>'<p class="wb-meta">历史正文 · #'+x.seq+' '+esc(x.summary)+' <button data-prior="'+i+'">补录历史正文</button></p>').join('')}</section>
       <section id="artList">${artifacts.map(wbArtifact).join('') || '<p class="wb-meta">尚未登记留存版本。</p>'}</section>
+      <details id="wb-delivery-tools"><summary>正式交付工具 · 交付清单 / 正式导出 / 安全副本 / 跨文件对照</summary>
+        <div style="display:grid;gap:12px;margin-top:8px">
+          <section id="wb-checklist-box" style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+            <strong>正式交付清单</strong>
+            <div id="wb-checklist-items" class="wb-meta" style="margin:6px 0">正在读取交付清单…</div>
+            <form class="wb-form" id="wb-checklist-form">
+              <label>清单项名称<input id="wb-cl-title" placeholder="例如：最终报价单（必交）" required></label>
+              <label>绑定留存版本（选填）<select id="wb-cl-ver"><option value="">暂不绑定（待补交）</option>${artifacts.filter(a=>a.dirId!=='@delivery').flatMap(a=>a.versions.map(v=>`<option value="${esc(v.id)}">${esc(a.path)} · ${esc(v.id.slice(0,12))} (${esc(v.sha256.slice(0,8))})</option>`)).join('')}</select></label>
+              <label><span><input type="checkbox" id="wb-cl-req" checked> 必交项</span></label>
+              <div class="wb-actions"><button type="submit">新增清单项</button></div>
+            </form>
+          </section>
+          <section id="wb-formal-export-box" style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+            <strong>正式成果导出（仅放行已批准版本与完整必交项）</strong>
+            <form class="wb-form" id="wb-formal-export-form">
+              <label>导出目标绝对目录<input id="wb-export-dir" placeholder="例如：D:\\正式交付\\项目终稿" required></label>
+              <div class="wb-actions"><button type="submit">正式导出已验收快照</button></div>
+            </form>
+            <div id="wb-export-result" class="wb-meta"></div>
+          </section>
+          ${dirs.length ? `<section id="wb-safe-write-box" style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+            <strong>安全副本写入（冲突自动生成副本，原文件不变）</strong>
+            <form class="wb-form" id="wb-safe-write-form">
+              <label>映射目录<select id="wb-sw-dir">${dirs.map((d) => `<option value="${esc(d.id)}">${esc(d.label || d.path)}</option>`).join('')}</select></label>
+              <label>目标相对路径<input id="wb-sw-path" placeholder="例如：交付/终稿.txt" required></label>
+              <label>基线 SHA-256（选填，不符则自动落副本）<input id="wb-sw-base-sha" placeholder="留空默认新建副本"></label>
+              <label>副本标签<input id="wb-sw-tag" value="新稿"></label>
+              <label>写入正文<textarea id="wb-sw-content" required></textarea></label>
+              <div class="wb-actions"><button type="submit">安全写入副本</button></div>
+            </form>
+            <div id="wb-sw-result" class="wb-meta"></div>
+          </section>` : ''}
+          <section id="wb-cross-compare-box" style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+            <strong>跨文件只读对照（Word / Excel / 文本）</strong>
+            <form class="wb-form" id="wb-cross-compare-form">
+              <label>基准留存版本<select id="wb-cc-v1" required>${artifacts.filter(a=>a.dirId!=='@delivery').flatMap(a=>a.versions.map(v=>`<option value="${esc(v.id)}">${esc(a.path)} · ${esc(v.id.slice(0,12))}</option>`)).join('')}</select></label>
+              <label>对照留存版本<select id="wb-cc-v2" required>${artifacts.filter(a=>a.dirId!=='@delivery').flatMap(a=>a.versions.map(v=>`<option value="${esc(v.id)}">${esc(a.path)} · ${esc(v.id.slice(0,12))}</option>`)).join('')}</select></label>
+              <label>对照字段名<input id="wb-cc-field" value="总投资" required></label>
+              <label>基准定位键（如 P1 / L1）<input id="wb-cc-k1" value="P1" required></label>
+              <label>对照定位键（如 Sheet1!B2 / L1）<input id="wb-cc-k2" value="Sheet1!B2" required></label>
+              <div class="wb-actions"><button type="submit">执行跨文件对照</button></div>
+            </form>
+            <div id="wb-cc-result" class="wb-meta"></div>
+          </section>
+        </div>
+      </details>
       <details id="manualRegister" ${fromDetail||source||!artifacts.length?'open':''}><summary>登记文件 · 登记前核对相对路径与摘要</summary>
       ${dirs.length ? `<form class="wb-form" id="wb-register">
         <label>映射目录<select id="wb-dir">${dirs.map((d) => `<option value="${esc(d.id)}">${esc(d.label || d.path)}</option>`).join('')}</select></label>
@@ -630,6 +705,98 @@ async function openArtifacts(rid = currentRoom) {
       } catch (err) { toast(err.message); }
       finally { submit.disabled = false; }
     };
+    // R10: 绑定交付清单、正式导出、安全副本写入与跨文件对照交互路径
+    const loadChecklist = async () => {
+      const box = $('#wb-checklist-items');
+      if (!box) return;
+      try {
+        const res = await wbGet('artifacts/checklist', { room: rid });
+        if (!wb.open || wbState.revision !== generation) return;
+        const clItems = res.items || [];
+        if (!clItems.length) { box.textContent = '暂无交付清单项。'; return; }
+        box.innerHTML = clItems.map(it =>
+          `<div>${it.required ? '【必交】' : '【可选】'}<strong>${esc(it.title)}</strong> · ${it.versionId ? esc(it.versionId) + (it.accepted ? ' · 已批准' : ' · 待批准') : '未绑定版本'}</div>`
+        ).join('');
+      } catch (err) {
+        if (wb.open && wbState.revision === generation) box.textContent = '加载清单失败：' + err.message;
+      }
+    };
+    loadChecklist();
+    if ($('#wb-checklist-form')) {
+      $('#wb-checklist-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await wbPost('artifacts/checklist', {
+            roomId: rid,
+            title: $('#wb-cl-title').value.trim(),
+            required: Boolean($('#wb-cl-req')?.checked),
+            versionId: $('#wb-cl-ver')?.value || '',
+          });
+          $('#wb-cl-title').value = '';
+          toast('已更新交付清单');
+          await loadChecklist();
+        } catch (err) { toast(err.message); }
+      };
+    }
+    if ($('#wb-formal-export-form')) {
+      $('#wb-formal-export-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await wbPost('artifacts/export', {
+            roomId: rid,
+            targetDir: $('#wb-export-dir').value.trim(),
+          });
+          $('#wb-export-result').textContent = `正式导出成功（${res.manifest?.fileCount || 0} 份）：${res.manifestPath || ''}`;
+          toast('正式成果导出完成');
+        } catch (err) {
+          $('#wb-export-result').textContent = '导出已阻止：' + err.message;
+          toast(err.message);
+        }
+      };
+    }
+    if ($('#wb-safe-write-form')) {
+      $('#wb-safe-write-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await wbPost('artifacts/safe-write', {
+            roomId: rid,
+            dirId: $('#wb-sw-dir').value,
+            path: $('#wb-sw-path').value.trim(),
+            baseSha256: $('#wb-sw-base-sha').value.trim(),
+            copyTag: $('#wb-sw-tag').value.trim() || '新稿',
+            content: $('#wb-sw-content').value,
+          });
+          $('#wb-sw-result').textContent = `写入路径：${res.writtenPath || ''}（mode=${res.mode || ''}${res.leaseConflict ? ' · 检测到编辑冲突已保护原件' : ''}）`;
+          toast('安全写入完成');
+        } catch (err) {
+          $('#wb-sw-result').textContent = '写入失败：' + err.message;
+          toast(err.message);
+        }
+      };
+    }
+    if ($('#wb-cross-compare-form')) {
+      $('#wb-cross-compare-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await wbPost('artifacts/cross-compare', {
+            roomId: rid,
+            firstVersionId: $('#wb-cc-v1').value,
+            secondVersionId: $('#wb-cc-v2').value,
+            mappings: [{
+              field: $('#wb-cc-field').value.trim(),
+              leftKey: $('#wb-cc-k1').value.trim(),
+              rightKey: $('#wb-cc-k2').value.trim(),
+            }],
+          });
+          const rows = (res.results || []).map(c => `${c.field || ''}：${c.status || ''}（${c.reason || ''}）`).join('；');
+          $('#wb-cc-result').textContent = rows || '对照完成';
+          toast('跨文件对照完成');
+        } catch (err) {
+          $('#wb-cc-result').textContent = '对照失败：' + err.message;
+          toast(err.message);
+        }
+      };
+    }
   } catch (err) {
     if (wb.open && wbState.revision === generation) $('#wb-content').textContent = err.message;
   }
@@ -656,15 +823,22 @@ function wbArtifact(art) {
         ${d.sourceText && d.sourceText !== d.text ? `<details><summary>记录时的人类原话</summary><div class="wb-text">${esc(d.sourceText)}</div></details>` : ''}
         <div class="wb-actions">${wbBtn(d.requiresConfirmation ? '定位代传依据' : '定位拍板原话', 'jump-source', d.messageId)}</div>`).join('')}
     </article>`).join('')}
-    ${art.versions.length > 1 && /\.(docx|txt|md)$/i.test(art.path) ? `<div class="wb-actions">
+    ${art.versions.length > 1 && /\.(docx|xlsx|txt|md)$/i.test(art.path) ? `<div class="wb-actions">
       <select aria-label="选择对照版本" data-compare="${esc(art.id)}">${art.versions.filter((v) => v.id !== current).map((v) => `<option value="${esc(v.id)}">${esc(wbWhen(v.at))} · ${esc(v.sha256.slice(0, 8))}</option>`).join('')}</select>
-      ${wbBtn(art.path.toLowerCase().endsWith('.docx')?'与最近版本比较 Word 段落及表格':'与最近版本比较', 'compare', current, art.id)}</div>` : ''}
+      ${wbBtn(art.path.toLowerCase().endsWith('.docx')?'与最近版本比较 Word 段落、表格与页眉页脚':art.path.toLowerCase().endsWith('.xlsx')?'与最近版本比较 Excel 单元格与公式':'与最近版本比较', 'compare', current, art.id)}</div>` : ''}
   </details>`;
 }
 
 function wbDecisionLabel(decision) {
   if (decision.requiresConfirmation) return '历史记录 · 代传依据待人工确认';
-  return decision.superseded ? '已替代' : '拍板记录';
+  const kind = decision.decisionKind || decision.working?.decisionKind || 'pending_review';
+  const kindLabel = {
+    approve: '已批准验收',
+    return: '已退回修改',
+    comment: '意见（待核）',
+    pending_review: '待核（类型未明）',
+  }[kind] || '待核（类型未明）';
+  return decision.superseded ? `已替代（原：${kindLabel}）` : kindLabel;
 }
 
 function wbDecide(version, artifact) {
@@ -675,12 +849,18 @@ function wbDecide(version, artifact) {
   const source = wbSource && wbSource.room === rid && wbSource.human ? wbSource : null;
   if (source && !candidates.some((c) => c.id === source.id)) candidates.unshift({ id: source.id, name: '已选择 #'+ source.seq });
   const active = art.versions.flatMap((v) => v.decisions).filter((d) => !d.superseded)
-    .map((d) => ({ id: d.id, name: wbWhen(d.at) + ' · ' + d.text.slice(0, 50) }));
-  const working = art.versions.find(v=>v.id===version).working;
+    .map((d) => ({ id: d.id, name: wbWhen(d.at) + ' · ' + wbDecisionLabel(d) + ' · ' + d.text.slice(0, 45) }));
+  const verObj = art.versions.find(v => v.id === version);
+  const working = verObj.working;
   wbShow('decision', '记录人工拍板', `<form class="wb-form" id="wb-decision-form">
-    <p>${esc(art.path)} · ${esc(art.versions.find((v) => v.id === version).sha256.slice(0, 12))}…</p>
+    <p>${esc(art.path)} · ${esc(verObj.sha256.slice(0, 12))}…</p>
     <p>${esc(working.label)}</p>
     ${['changed','unreadable'].includes(working.state)?'<label><span><input type="checkbox" id="snapshot-only" required> 我已人工核对，仅确认上述留存版本</span></label>':''}
+    <label>决定类型<select id="wb-decision-kind" required>
+      <option value="comment" selected>仅留意见（待核，不放行正式导出）</option>
+      <option value="return">退回修改（否决，禁止正式导出）</option>
+      <option value="approve">批准验收（允许正式导出此版本）</option>
+    </select></label>
     <label>本人确认原话<select id="wb-decision-source" required>${wbOptions(candidates, source?.id, '选择你独立发送的确认意见')}</select></label>
     <p class="wb-meta">人工代传保留为依据。请关联你在本空间独立发送的确认意见。</p>
     <label>拍板说明（选填，留空采用原文）<textarea id="wb-decision-text"></textarea></label>
@@ -689,9 +869,12 @@ function wbDecide(version, artifact) {
   $('#wb-decision-form').onsubmit = async (event) => {
     event.preventDefault();
     try {
-      await wbPost('artifacts/decide', { roomId: rid, versionId: version, messageId: $('#wb-decision-source').value,
-        acknowledgment: working, supersedes: $('#wb-decision-prior').value, text: $('#wb-decision-text').value });
-      toast('已按来源和版本记录拍板');
+      await wbPost('artifacts/decide', {
+        roomId: rid, versionId: version, messageId: $('#wb-decision-source').value,
+        decisionKind: $('#wb-decision-kind').value, expectedSha256: verObj.sha256,
+        acknowledgment: working, supersedes: $('#wb-decision-prior').value, text: $('#wb-decision-text').value,
+      });
+      toast('已按来源、类型和版本记录拍板');
       openArtifacts(rid);
     } catch (err) { toast(err.message); }
   };

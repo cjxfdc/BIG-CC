@@ -245,6 +245,7 @@ async function autoFillNewRoomDir() {
 }
 
 let _quickTeamBusy = false;
+let _quickSetupOpId = '';
 async function createRoomWithTeam(preset = 'standard') {
   if (_quickTeamBusy) return;
   let name = ($('#newName')?.value || '').trim();
@@ -255,35 +256,28 @@ async function createRoomWithTeam(preset = 'standard') {
     if ($('#newName')) $('#newName').value = name;
   }
   _quickTeamBusy = true;
-  let created = "";
-  const allowEdit = $('#newTeamEdit').checked;
+  if (!_quickSetupOpId) _quickSetupOpId = 'qs_' + crypto.randomUUID().replaceAll('-', '').slice(0, 24);
+  const allowEdit = Boolean($('#newTeamEdit')?.checked);
   try {
     const dirVal = ($('#newDir')?.value || '').trim();
-    const r = await api('/api/human/rooms', {
+    const res = await api('/api/human/rooms/quick-setup', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        operationId: _quickSetupOpId,
         name, topic: ($('#newTopic')?.value || '').trim(), dir: dirVal,
-        autoDir: !dirVal,
+        autoDir: !dirVal, preset, allowEdit,
         ...customModePayload('new'), groupName: ($('#newGroup')?.value || '').trim(),
         mobilePrivate: Boolean($('#newMobilePrivate')?.checked),
       }),
     });
-    const rid = r.room.id;
-    created = rid;
-    const qt = await api('/api/human/rooms/quick-team', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: rid, preset, allowEdit, autoDir: true }),
-    });
+    _quickSetupOpId = '';
+    const rid = res.room.id;
     closeAll();
     await switchRoom(rid);
-    toast(qt.message || "已创建空间并配置团队");
+    toast(res.message || "已创建空间并配置团队");
     setTimeout(() => $('#input')?.focus(), 50);
   } catch (e) {
-    if (created) {
-      closeAll();
-      await switchRoom(created).catch(()=>{});
-      toast('空间已创建，请在原空间继续配齐团队。' + e.message);
-    } else toast('一键创建团队失败：' + e.message);
+    toast('一键创建团队失败（重试将沿用原单号防重）：' + e.message);
   } finally {
     _quickTeamBusy = false;
   }
@@ -293,9 +287,10 @@ async function quickSetupTeam(preset = 'standard') {
   if (!currentRoom || _quickTeamBusy) return;
   _quickTeamBusy = true;
   try {
+    const opId = 'qt_' + currentRoom + '_' + preset + '_' + Date.now().toString(36);
     const qt = await api('/api/human/rooms/quick-team', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId: currentRoom, preset, allowEdit: false, autoDir: true }),
+      body: JSON.stringify({ roomId: currentRoom, preset, allowEdit: false, autoDir: true, operationId: opId }),
     });
     await refresh();
     toast(qt.message || "团队配置已更新");
@@ -304,6 +299,73 @@ async function quickSetupTeam(preset = 'standard') {
     toast('一键配齐团队失败：' + e.message);
   } finally {
     _quickTeamBusy = false;
+  }
+}
+
+async function selectOnboardingScenario(scenarioId) {
+  if (!currentRoom) return;
+  const sc = (state.onboardingScenarios || []).find((x) => x.id === scenarioId);
+  const sourcesCount = (pendingAttachments.chat || []).length;
+  try {
+    const pre = await api('/api/human/onboarding/preflight?' + new URLSearchParams({
+      room: currentRoom, scenario: scenarioId,
+      sources: String(sourcesCount), versions: String(sourcesCount),
+    }));
+    const chk = pre.scenarioCheck || {};
+    if (chk.missingInputs?.length) {
+      toast(`${sc?.title || '当前场景'}：${chk.missingInputs[0]}，请先添加对应材料`);
+      if (typeof pickAttachments === 'function') pickAttachments('chat');
+    }
+    if (sc?.promptTemplate) {
+      const inp = $('#input');
+      if (inp && !inp.value.trim()) {
+        inp.value = sc.promptTemplate;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      inp?.focus();
+    }
+    if (!(state.members || []).length && sc?.recommendedPreset) {
+      await quickSetupTeam(sc.recommendedPreset);
+    }
+  } catch (e) {
+    toast('读取场景预检失败：' + e.message);
+  }
+}
+
+async function openLocalDemoModal(step = 'start') {
+  try {
+    const draftText = $('#input')?.value || '';
+    const res = await api('/api/human/onboarding/demo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: step, draftText }),
+    });
+    const st = res.state || {};
+    const hg = res.helpGuide || {};
+    const nextLabels = {
+      start: '重新开始演示',
+      simulate_failure: '模拟异常（仅问题代传）',
+      revise: '返回修订草稿',
+      continue: '继续原单并完成',
+      exit: '退出演示',
+    };
+    const btns = (st.allowedNext || []).map((act) =>
+      `<button type="button" class="${act === 'continue' ? 'primary' : ''}" data-ac-click="runLocalDemoStep" data-ac-click-0="${esc(JSON.stringify(act))}">${esc(nextLabels[act] || act)}</button>`
+    ).join('');
+    if (typeof wbShow === 'function') {
+      wbShow('demo', '本地模拟演示（零外部调用）', `
+        <div class="demo-banner">${esc(res.demoBanner || '本地模拟演示')}</div>
+        <h3>${esc(st.title || '')}</h3>
+        <p>${esc(st.summary || '')}</p>
+        <div class="wb-actions">${btns}</div>
+        <h3>常见操作帮助</h3>
+        <details open><summary>${esc(hg.manualRelay?.title || '手工代传')}</summary><ul>${(hg.manualRelay?.steps || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>
+        <details><summary>${esc(hg.whenAcceptable?.title || '何时可验收')}</summary><ul>${(hg.whenAcceptable?.rules || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>
+        <details><summary>${esc(hg.howToFindTasks?.title || '如何找回任务')}</summary><ul>${(hg.howToFindTasks?.paths || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>
+      `);
+    }
+    if (step === 'exit' && typeof wb !== 'undefined' && wb.open) wb.close();
+  } catch (e) {
+    toast('打开本地演示失败：' + e.message);
   }
 }
 

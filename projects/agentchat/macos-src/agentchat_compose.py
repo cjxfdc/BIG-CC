@@ -203,11 +203,74 @@ def preview(store, rid, payload, *, mobile=False):
                     options.append(dict(name=name, replacement=replacement))
             issues.append(dict(token=token[:180], reason=part["reason"], options=options))
         # The comparison covers the text, stage, effective recipients, modes,
-        # and member configurations. It is a freshness check, never authorization.
-        routing = [(t["id"], t["name"], t["mode"], choices[t["id"]]["memberConfigVer"]) for t in rows]
-        stamp = _fingerprint([rid, turn, stage, text, routing, missed, parsed["unmatched"]])
+        # member configurations and mapped directories. It is a freshness check, never authorization.
+        dirs = store.dirs(rid)
+        dir_sig = [(d["id"], d.get("path", "")) for d in dirs]
+        routing = [
+            (t["id"], t["name"], t["mode"], choices[t["id"]]["memberConfigVer"],
+             bool(choices[t["id"]].get("cliAllowEdit")), bool(choices[t["id"]].get("cliAllowExec")))
+            for t in rows
+        ]
+        stamp = _fingerprint([rid, turn, stage, text, routing, missed, parsed["unmatched"], dir_sig])
+
+        # 37-05: First-order confirmation summary (least privilege by default, explicit manual steps & file destination).
+        from agentchat_config import WORKSPACE_OUTPUT_DIRS
+        materials = []
+        for m_att in re.finditer(r"\[已上传文件[：:]\s*([^\]]+)\]", text):
+            materials.append(m_att.group(1).strip())
+        if not materials and _ATTACHMENT.search(text):
+            materials.append("正文包含文件或附件引用")
+        editable_members = [choices[t["id"]]["name"] for t in rows if choices[t["id"]].get("cliAllowEdit")]
+        exec_members = [choices[t["id"]]["name"] for t in rows if choices[t["id"]].get("cliAllowExec")]
+        external_targets = [
+            f"{t['name']}（{'外部窗口代传' if t['mode']=='window_push' else '本机托管CLI' if t['mode']=='headless_cli' else '外部长轮询'}）"
+            for t in rows
+        ]
+        manual_steps = []
+        if any(t["mode"] == "window_push" for t in rows):
+            manual_steps.append("存在外部窗口代传成员：发送后需复制提示词到对应窗口，再回到本任务点「补交正文」回传结果。")
+            manual_steps.append("注意：只有【待拍板】问题的代传不算正式交稿，须补交完整正文后才可结单或放行下游。")
+        if any(t["mode"] == "long_poll" for t in rows):
+            manual_steps.append("若外部轮询成员未在线，请在对应客户端启动监听或查看群内任务卡提醒。")
+        if dirs:
+            d_label = (dirs[0].get("label") or "").strip()
+            if not d_label or "/" in d_label or "\\" in d_label or ":" in d_label:
+                d_label = "主目录"
+            out_dest = f"{d_label} / {WORKSPACE_OUTPUT_DIRS['deliverables']}"
+        else:
+            out_dest = "仅群内正文留存（尚未绑定工作目录，不写入本机磁盘）"
+        safe_dirs = []
+        for idx_d, d in enumerate(dirs):
+            lbl = (d.get("label") or "").strip()
+            if not lbl or "/" in lbl or "\\" in lbl or ":" in lbl:
+                lbl = "主目录" if idx_d == 0 else f"目录 {idx_d + 1}"
+            safe_dirs.append({"id": d["id"], "label": lbl})
+        first_order_confirm = {
+            "recipients": [dict(id=t["id"], name=t["name"], mode=t["mode"], reason=t["reason"]) for t in rows],
+            "materials": materials,
+            "externalNotice": (
+                "本次将发给外部处理对象：" + "、".join(external_targets)
+                if external_targets else "本次仅保存为群聊记录，不会调用外部客户端。"
+            ),
+            "permissions": {
+                "defaultReadOnly": not editable_members and not exec_members,
+                "canEditFiles": bool(editable_members),
+                "editableMembers": editable_members,
+                "execMembers": exec_members,
+                "label": (
+                    "仅读取/回复（默认最少权限，不改写工作目录）"
+                    if not editable_members and not exec_members
+                    else f"允许改写目录：{ '、'.join(editable_members) }" + (f"；允许执行：{ '、'.join(exec_members) }" if exec_members else "")
+                ),
+            },
+            "manualSteps": manual_steps,
+            "outputDestination": out_dest,
+            "directories": safe_dirs,
+            "routeStamp": stamp,
+        }
         return dict(roomId=rid, round=turn, discussion=stage, targets=rows, missed=missed,
-                    issues=issues, issueCount=len(parsed["unmatched"]), warnings=warnings, routeStamp=stamp)
+                    issues=issues, issueCount=len(parsed["unmatched"]), warnings=warnings,
+                    routeStamp=stamp, firstOrderConfirm=first_order_confirm)
 
 
 def check_submission(store, rid, payload, parsed, members):

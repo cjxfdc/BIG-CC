@@ -430,3 +430,10 @@ html[data-kind=warm] #workbench::backdrop {
   color: var(--btn-primary-ink);
   box-shadow: none;
 }
+.wb-taskview {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+}

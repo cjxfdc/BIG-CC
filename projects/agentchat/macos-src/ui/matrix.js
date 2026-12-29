@@ -7,6 +7,7 @@ function openMatrix() {
     <select id="matrix-room" aria-label="筛选空间">${wbOptions(state.rooms || [], '', '全部空间')}</select>
     ${wbBtn('团队与流程模板', 'workflows')}${wbBtn('任务总览','board')}${wbBtn('待我处理','inbox')}</div>
     <div class="wb-tools" id="matrix-filters"></div>
+    <div class="wb-meta" id="matrix-quota" hidden></div>
     <div class="wb-meta" id="matrix-time">正在读取…</div>
     <div id="matrix-pages" hidden><div class="wb-tools">
       <button type="button" data-page="back">上一页</button><span class="wb-meta" id="matrix-page"></span>
@@ -68,7 +69,21 @@ function openMatrix() {
       schedule();
     }else poll(true);
   }
-  $('#matrix-room').onchange=()=>switchView();
+  async function refreshQuotaBar(rid) {
+    const qEl = $('#matrix-quota');
+    if (!qEl) return;
+    if (!rid) { qEl.hidden = true; qEl.textContent = ''; return; }
+    try {
+      const q = await wbGet('remediation/quota', { room: rid });
+      if (!active() || $('#matrix-room').value !== rid) return;
+      const pool = q.roomBudgetPool || {};
+      const poolStr = pool.maxDispatches ? `空间池 ${pool.usedDispatches}/${pool.maxDispatches}` : '空间池不限';
+      const costStr = q.usage?.costDisplay || '未知';
+      qEl.textContent = `分项额度 · 流程派单 ${q.workflowDispatches}（尝试 ${q.attemptCount}，重试不虚增派单） · 整改轮次 ${q.remediationRounds} · 人工追问 ${q.humanFollowups} · ${poolStr} · 真实费用：${costStr}`;
+      qEl.hidden = false;
+    } catch { qEl.hidden = true; }
+  }
+  $('#matrix-room').onchange=()=>{ switchView(); refreshQuotaBar($('#matrix-room').value); };
   $('#matrix-filters').onclick=event=>{
     if(!event.target.dataset.filter)return;
     matrixFilter=event.target.dataset.filter;
@@ -189,6 +204,7 @@ async function openWorkflows() {
   $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('协作中心','matrix')}</div>
     <p>保留岗位、接入偏好、任务 Prompt、依赖、审计规则和预设拍板节点。临时提问不复用。新空间需重新核对接入与授权。</p>
     ${templates.map(t => `<div class="mx-row"><div><strong>${esc(t.name)}</strong>
+      <span class="wb-meta">${t.tier === 'recommended' && t.sourceStatus === 'verified' ? ' · 推荐模板（来源已验）' : (t.downgraded ? ' · 已降级草稿（' + esc(t.downgradeReason || '来源失效') + '）' : ' · 草稿')}</span>
       <div>${t.team.map(m=>esc(m.name)+' · '+esc(wbModes[m.listenMode] || '待接入')).join('　')}</div>
       ${t.legacyGatesDisabled ? '<p class="wb-attention">旧模板未区分临时问题和预设节点。已停用旧节点，请在新草稿中重新填写。</p>' :
         [...new Set(t.tasks.map(step => step.gateWarning).filter(Boolean))].map(w => '<p class="wb-attention">' + esc(w) + '</p>').join('')}

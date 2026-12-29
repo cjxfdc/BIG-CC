@@ -1,12 +1,15 @@
 """Desktop file access is scoped to a specific workspace, including uploads."""
 import base64
+import hashlib
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import quote, unquote, urlsplit
 
@@ -91,8 +94,18 @@ def resolve(raw_path,dirs=None):
         if Path(p).name!=p or d.get('private'):
             continue
         for folder,sub,files in os.walk(root,followlinks=False):
-            sub[:]=[] if len(Path(folder).relative_to(root).parts)>=2 else [
-                name for name in sub if checked(Path(folder)/name)]
+            safe_sub = []
+            for name in sub:
+                cand_d = Path(folder) / name
+                try:
+                    st_d = cand_d.lstat()
+                    if stat.S_ISLNK(st_d.st_mode) or (getattr(st_d, "st_file_attributes", 0) & 1024):
+                        continue
+                except OSError:
+                    continue
+                if checked(cand_d):
+                    safe_sub.append(name)
+            sub[:]=[] if len(Path(folder).relative_to(root).parts)>=2 else safe_sub
             if p in files and (found:=checked(Path(folder)/p)):
                 return found
     return ''
@@ -159,3 +172,97 @@ def open_path(path,reveal=False):
         subprocess.Popen(['open','-R',str(path)] if reveal else ['open',str(path)])
     else:
         subprocess.Popen(['xdg-open',str(path.parent if reveal else path)])
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _next_copy_path(target, copy_tag="新稿"):
+    target = Path(target)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stem, suffix = target.stem, target.suffix
+    safe_tag = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(copy_tag or "新稿")).strip(" .")[:24] or "新稿"
+    for n in range(1, 1000):
+        tail = f"-{safe_tag}-{stamp}" if n == 1 else f"-{safe_tag}-{stamp}-{n}"
+        cand = target.with_name(f"{stem}{tail}{suffix}")
+        if not cand.exists():
+            return cand
+    return target.with_name(f"{stem}-{safe_tag}-{secrets.token_hex(4)}{suffix}")
+
+
+def safe_write_copy(target_path, content, *, base_sha256="", allow_replace=False, copy_tag="新稿",
+                    max_bytes=64 * 1024 * 1024):
+    """38-03 防覆盖写入原语：默认独立副本，写回前重查基准摘要，存在变化或占用时自动另存新稿并保留原件。"""
+    raw = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+    if len(raw) > max_bytes:
+        raise ValueError("写入内容超过大小上限")
+    target = Path(target_path)
+    if not target.is_absolute() or not local(target):
+        raise ValueError("目标路径无效或为网络/设备路径")
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        raise ValueError("拒绝写入符号链接目标")
+
+    orig_exists = target.is_file()
+    orig_sha = _sha256_file(target) if orig_exists else ""
+    base = str(base_sha256 or "").strip().lower()
+    want_replace = bool(allow_replace and orig_exists and base and orig_sha == base)
+    save_as_copy = orig_exists and not want_replace
+    reason = ""
+    if orig_exists and not allow_replace:
+        reason = "默认使用独立副本，原件完整保留"
+    elif orig_exists and (not base or orig_sha != base):
+        reason = "原件相对基准版本已发生变化，已另存新稿以保护人工内容"
+
+    dest = _next_copy_path(target, copy_tag=copy_tag) if save_as_copy else target
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=parent, prefix=".ac-safe-", delete=False) as out:
+            tmp = Path(out.name)
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        written_sha = hashlib.sha256(raw).hexdigest()
+        # 写回前二次复查原件摘要，避免读取到写入期间被人工改动
+        if not save_as_copy and orig_exists:
+            live_sha = _sha256_file(target) if target.is_file() else ""
+            if live_sha != base:
+                save_as_copy = True
+                dest = _next_copy_path(target, copy_tag=copy_tag)
+                reason = "写回前检测到原件变动，已自动另存新稿保护原件"
+        try:
+            os.replace(tmp, dest)
+            tmp = None
+        except PermissionError:
+            # 文件被外部程序占用：自动另存新稿，绝不破坏原件
+            save_as_copy = True
+            dest = _next_copy_path(target, copy_tag=copy_tag)
+            reason = "原文件当前被占用，已另存新稿并完整保留原件"
+            os.replace(tmp, dest)
+            tmp = None
+        actual_sha = _sha256_file(dest)
+        if actual_sha != written_sha:
+            raise OSError("写回后摘要校验不一致")
+        return {
+            "ok": True,
+            "writtenPath": str(dest),
+            "writtenSha256": written_sha,
+            "originalPath": str(target),
+            "originalSha256": orig_sha,
+            "preservedOriginal": bool(orig_exists and (save_as_copy or not target.exists() is False)),
+            "savedAsCopy": bool(save_as_copy),
+            "reason": reason,
+            "externalBoundary": "本防覆盖保护仅作用于 AgentChat 托管写入；外部手工工具或独立进程的直接写盘需由操作系统与人工另行管理。",
+        }
+    finally:
+        if tmp and tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
