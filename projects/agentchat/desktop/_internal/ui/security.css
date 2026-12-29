@@ -18,7 +18,7 @@
 #security-center .sc-row:last-child {border:0}
 #security-center label.sc-row, .sc-budget summary {cursor:pointer;font-size:13px}
 #security-center input.sc-switch {appearance:none;cursor:pointer;width:34px;height:20px;flex:0 0 34px;border:0;border-radius:12px;background:var(--ink3);padding:3px;box-shadow:none;margin:0 2px}
-#security-center .sc-switch:checked {background:var(--accent)}
+#security-center .sc-switch:checked {background:var(--btn-primary)}
 #security-center .sc-switch::before {display:block;content:"";width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .14s}
 #security-center .sc-switch:checked::before {transform:translateX(14px)}
 #security-center .sc-switch::after {display:none}

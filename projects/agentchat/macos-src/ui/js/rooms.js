@@ -887,8 +887,8 @@ function delCustomTpl(e, i) {
 /* ---------- v5: 背景色 / 主题 / 字号切换（WCAG 2.1 相对亮度与逐表面对比度保障 >= 4.5:1） ---------- */
 const THEMES = {
   dark:     { name: 'macOS 深空黑', kind: 'dark',  bg: '#0e1013', panel: '#15181e', panel2: '#1c2027', hover: '#242932', line: '#252a33', line2: '#313845', ink: '#f2f4f8', ink2: '#b2bac7', ink3: '#8c96a6' },
-  light:    { name: 'macOS 银白',   kind: 'light', bg: '#f6f7f9', panel: '#eef0f4', panel2: '#ffffff', hover: '#e6e9ef', line: '#e4e7ec', line2: '#d0d5dd', ink: '#1d1d1f', ink2: '#3f444d', ink3: '#5a606c' },
-  warm:     { name: '护眼暖纸',     kind: 'warm',  bg: '#f7f5f0', panel: '#efebe2', panel2: '#ffffff', hover: '#e7e1d5', line: '#e4ded2', line2: '#d2cab9', ink: '#1d1d1f', ink2: '#433f37', ink3: '#5e594f' },
+  light:    { name: 'macOS 银白',   kind: 'light', bg: '#f6f7f9', panel: '#eef0f4', panel2: '#ffffff', hover: '#e6e9ef', line: '#e4e7ec', line2: '#d0d5dd', ink: '#293340', ink2: '#444f5c', ink3: '#5a606c' },
+  warm:     { name: '护眼暖纸',     kind: 'warm',  bg: '#f7f5f0', panel: '#efebe2', panel2: '#ffffff', hover: '#e7e1d5', line: '#e4ded2', line2: '#d2cab9', ink: '#37352f', ink2: '#49453d', ink3: '#5e594f' },
   midnight: { name: '午夜深蓝',     kind: 'dark',  bg: '#0b101b', panel: '#101726', panel2: '#162033', hover: '#1d2a42', line: '#202d47', line2: '#2c3e61', ink: '#edf2fb', ink2: '#aebdd6', ink3: '#889bba' },
   forest:   { name: '松石墨绿',     kind: 'dark',  bg: '#0d1412', panel: '#121c18', panel2: '#172420', hover: '#1f302a', line: '#233730', line2: '#2e483f', ink: '#eaf3ee', ink2: '#a8bfb4', ink3: '#849f92' },
 };
@@ -975,7 +975,7 @@ function applyTheme(id, customHex, fromServer) {
     const inkHex = _ensureContrast(isLight ? '#121519' : '#f4f6fa', surfaces, isLight, 7.0);
     const ink2Hex = _ensureContrast(isLight ? '#2d333b' : '#c6ceda', surfaces, isLight, 5.4);
     const ink3Hex = _ensureContrast(isLight ? '#48505c' : '#96a0b0', surfaces, isLight, 4.55);
-    const accentHex = _ensureContrast(isLight ? '#07a852' : '#07c160', surfaces, isLight, 4.55);
+    const accentHex = _ensureContrast(isLight ? '#305d62' : '#9bcac8', surfaces, isLight, 4.55);
     const pRgb = _hexRgb(panelHex), p2Rgb = _hexRgb(panel2Hex);
     const t = {
       bg: bgHex, panel: panelHex, panel2: panel2Hex,

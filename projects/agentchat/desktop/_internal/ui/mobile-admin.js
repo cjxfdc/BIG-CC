@@ -189,8 +189,8 @@
     const host = $m("mobile-editor");
     const box = document.createElement("div");
     box.className = "acm-box";
-    box.style.borderColor = "var(--accent, #07c160)";
-    box.style.boxShadow = "0 0 0 2px rgba(7,193,96,.18)";
+    box.style.borderColor = "var(--accent)";
+    box.style.boxShadow = "0 0 0 2px var(--accent-soft)";
     const h3 = document.createElement("h3");
     h3.textContent = isApproval
       ? `核对并授权设备：${item.label}（确认码 ${item.confirmation}）`
@@ -392,7 +392,7 @@
     for (const item of (state.approving || [])) {
       const card = document.createElement("div");
       card.className = "acm-request";
-      card.style.borderColor = "var(--accent, #07c160)";
+      card.style.borderColor = "var(--accent)";
       const txt = document.createElement("span");
       txt.innerHTML = `✅ <strong>${esc(item.label)}</strong>（确认码 <code>${esc(item.confirmation)}</code>）已批准，正等待手机自动领取凭据（余 ${Number(item.expiresIn || 0)} 秒；若手机停在等待页，请在手机点「立即检查授权状态」）`;
       card.append(txt, reject(item));

@@ -189,7 +189,7 @@ html[data-kind=warm] #workbench::backdrop {
   background: rgba(146, 110, 230, .16);
 }
 .wb-recent {
-  color: var(--room-done, #07c160);
+  color: var(--room-done);
   background: var(--accent-soft, rgba(16, 163, 127, .14));
 }
 
@@ -295,8 +295,8 @@ html[data-kind=warm] #workbench::backdrop {
 }
 #mobileStatusBadge:empty { display: none; }
 #mobileStatusBadge[data-on="1"] {
-  color: var(--accent, #07c160);
-  background: var(--accent-soft, rgba(7, 193, 96, .14));
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 /* Matrix 协作中心 */
@@ -316,8 +316,8 @@ html[data-kind=warm] #workbench::backdrop {
 .mx-row .wb-meta { margin-left: 6px; }
 .mx-row strong { margin-right: 6px; }
 #matrix-filters button[aria-pressed=true] {
-  background: var(--btn-primary, #07c160);
-  color: var(--btn-primary-ink, #0b1610);
+  background: var(--btn-primary);
+  color: var(--btn-primary-ink);
   box-shadow: none;
 }
 .mx-member {
@@ -351,7 +351,7 @@ html[data-kind=warm] #workbench::backdrop {
 .quote-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin: .6em 0; white-space: pre-wrap; }
 .quote-diff del, .quote-diff ins { border-radius: 8px; padding: 10px 12px; text-decoration: none; font-size: 13px; }
 .quote-diff del { background: var(--danger-soft, rgba(255, 69, 58, .12)); border-left: 3px solid var(--danger, #ff453a); }
-.quote-diff ins { background: var(--accent-soft, rgba(7, 193, 96, .14)); border-left: 3px solid var(--accent, #07c160); }
+.quote-diff ins { background: var(--accent-soft); border-left: 3px solid var(--accent); }
 #verifyTasks { display: flex; gap: 8px 16px; flex-wrap: wrap; padding-top: 10px; }
 #quote-alert, [id^=quote-] [role=alert] { color: var(--danger-ink, #ff6961); }
 
@@ -365,17 +365,17 @@ html[data-kind=warm] #workbench::backdrop {
   width: fit-content;
   height: 32px;
   padding: 0 14px;
-  color: var(--btn-primary-ink, #0b1610);
-  background: var(--btn-primary, #07c160);
+  color: var(--btn-primary-ink);
+  background: var(--btn-primary);
   border: none;
   border-radius: 99px;
-  box-shadow: 0 6px 20px rgba(7, 193, 96, .34), inset 0 .5px 0 rgba(255, 255, 255, .35);
+  box-shadow: 0 4px 14px rgba(17, 40, 47, .18), inset 0 .5px 0 rgba(255, 255, 255, .35);
   font-size: 12.5px;
   font-weight: 600;
   transition: transform .12s ease, background .14s ease, box-shadow .14s ease;
 }
 #wb-history:hover {
-  background: var(--btn-primary-hover, #06ad56);
+  background: var(--btn-primary-hover);
   transform: translateY(-1px);
   filter: none;
 }
@@ -387,8 +387,8 @@ html[data-kind=warm] #workbench::backdrop {
   width: 12px;
   height: 12px;
   flex: 0 0 12px;
-  border: 2px solid var(--accent-line, rgba(7, 193, 96, .36));
-  border-top-color: var(--accent, #07c160);
+  border: 2px solid var(--accent-line);
+  border-top-color: var(--accent);
   box-shadow: none;
   animation: roomWorking .95s linear infinite;
 }
@@ -426,7 +426,7 @@ html[data-kind=warm] #workbench::backdrop {
 .runSummary p { overflow-wrap: anywhere; }
 #artFilter button:focus,
 #artFilter button[aria-pressed=true] {
-  background: var(--btn-primary, #07c160);
-  color: var(--btn-primary-ink, #0b1610);
+  background: var(--btn-primary);
+  color: var(--btn-primary-ink);
   box-shadow: none;
 }

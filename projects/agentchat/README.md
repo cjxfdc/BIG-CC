@@ -2,8 +2,8 @@
 
 AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手机控制台，支持在同一协作空间内把讨论澄清、起草、独立核对、独立审计和汇总定稿分派给不同成员（覆盖 **A 后台 CLI、B 桌面窗口、C 长轮询** 三模式），统一追踪派单进度、结构化拍板、版本对比与成果归档，并通过手机端实现 4G/5G 远程全权协作、在线看稿、WPS 打开原件与结构化拍板。
 
-- **当前版本**：`v2.6.35.0`（2026-12-29）
-- **快捷入口**：[下载源码归档 v2.6.35.0](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.35.0.zip) · [Release 与桌面/Android 正式签名安装包](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.35.0) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
+- **当前版本**：`v2.6.35.1`（2026-12-29）
+- **快捷入口**：[下载源码归档 v2.6.35.1](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v2.6.35.1.zip) · [Release 与桌面/Android 正式签名安装包](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.35.1) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
 
 [设置与通道安全指南](docs/SECURITY-CHANNELS.md)
 
@@ -15,7 +15,7 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手
 | **[AgentChat 专门操作指南（SOP）](docs/OPERATION_GUIDE.md)** | 照着步骤直接干活：三模式接入、先讨论/一键开干、`【待拍板】`、Matrix 独立审计、模板复用、成果对比与盲审核对、局部重做、中途拉人审计与无损升级 |
 | **[手机独立 App 工程说明](mobile-app/README.md)** | Android / iPhone（直板与折叠屏）远程同步、Capacitor 工程打包与云端 APK 构建说明 |
 | **[原生 macOS 版安装与使用说明](macos/README.md)** | Apple Silicon / Intel Mac 原生 `AgentChat.app` 安装、首次放行、数据目录与 Tailscale 远程操控说明（按需发布，不随日常 Windows/Android 更新） |
-| **[版本更新记录](CHANGELOG.md)** | 查看 `2.6.35.0` 及历史各版本的逐版详细变更清单 |
+| **[版本更新记录](CHANGELOG.md)** | 查看 `2.6.35.1` 及历史各版本的逐版详细变更清单 |
 
 ## 目录结构
 
@@ -30,14 +30,18 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手
 ## 安装与升级说明
 
 - **Windows 桌面版**：
-  - **已安装旧版（`v2.6.20.0 – v2.6.34.3`）直接应用内升级**：打开桌面端「设置 → 更新」，点击 **检查更新** 后可直接点击 **「立即下载并重启安装」**（实时显示下载进度条，退出后自动弹出安装进度窗、无损保留 `app-data/` 并在完成后自动重新启动新版）。
-  - **全新安装或手动升级**：前往 [Release v2.6.35.0](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.35.0) 下载 `AgentChat-2.6.35.0-Windows-x64.zip` 解压后直接双击 `AgentChat.exe` 运行；手动覆盖升级请先关闭 `AgentChat.exe`（含托盘退出），保留 `app-data/` 目录。
-- **Android 手机端**：前往 [Releases](https://github.com/cjxfdc/BIG-CC/releases) 下载 `AgentChat-2.6.35.0-android-release.apk`（永久密钥签名，可直接覆盖升级 `v2.6.31.0+` 保留登录态），或在手机端「我 → 检查应用更新」中经电脑私网代理一键更新。
+  - **已安装旧版（`v2.6.20.0 – v2.6.35.0`）直接应用内升级**：打开桌面端「设置 → 更新」，点击 **检查更新** 后可直接点击 **「立即下载并重启安装」**（实时显示下载进度条，退出后自动弹出安装进度窗、无损保留 `app-data/` 并在完成后自动重新启动新版）。
+  - **全新安装或手动升级**：前往 [Release v2.6.35.1](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.35.1) 下载 `AgentChat-2.6.35.1-Windows-x64.zip` 解压后直接双击 `AgentChat.exe` 运行；手动覆盖升级请先关闭 `AgentChat.exe`（含托盘退出），保留 `app-data/` 目录。
+- **Android 手机端**：前往 [Releases](https://github.com/cjxfdc/BIG-CC/releases) 下载 `AgentChat-2.6.35.1-android-release.apk`（永久密钥签名，可直接覆盖升级 `v2.6.31.0+` 保留登录态），或在手机端「我 → 检查应用更新」中经电脑私网代理一键更新。
 - **macOS 原生版（按需发布）**：前往 [Release v2.6.33.0](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.0) 下载对应芯片架构的 `.dmg`（Apple Silicon 选 `arm64`，Intel 选 `x86_64`），详见 [原生 macOS 版说明](macos/README.md)。日常迭代仅更新 Windows 版与 Android APK，macOS 版按需单独更新。
 
 ---
 
 ## 版本演进脉络
+
+### 2.6.35.1 桌面雾青配色
+
+主按钮改为雾青底白字，消息气泡、链接和角标同步降低饱和度。保留原有主题和布局。Android 同步版本号，手机界面保持不变。
 
 ### 2.6.35.0 安全中心与双端更新校验
 

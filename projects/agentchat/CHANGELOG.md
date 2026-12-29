@@ -4,6 +4,16 @@
 
 > 说明：本目录同步维护 AgentChat Windows 桌面正式版与 Capacitor 手机独立 App 工程（云端 GitHub Actions 自动构建永久签名 Android Release APK）。
 
+## v2.6.35.1 (2026-12-29)
+
+本次更新调整桌面配色，保留现有布局、字号和主题选择。
+
+- **主操作**　「发起协作」「发送」「打开」统一使用雾青底白字，鼠标悬停时加深底色。
+- **聊天与阅读**　浅色主题正文改为深灰蓝，自己的消息气泡、文件链接、状态标签和未读角标降低了饱和度。深色主题使用较浅的青色链接。
+- **更新兼容**　Android 同步版本号，手机界面与功能保持不变。Windows 与 Android 继续共用签名更新清单。
+
+Windows 用户可在「设置 → 更新」检查新版本。手动升级前请退出托盘并备份安装目录，保留 app-data。
+
 ## v2.6.35.0 (2026-12-29)
 
 打开电脑端「设置 → 安全中心」，集中管理电脑会话、手机私网、Agent 和软件更新。详见[通道安全指南](https://github.com/cjxfdc/BIG-CC/blob/v2.6.35.0/projects/agentchat/docs/SECURITY-CHANNELS.md)。
