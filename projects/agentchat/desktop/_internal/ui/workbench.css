@@ -162,6 +162,9 @@ html[data-kind=warm] #workbench::backdrop {
 }
 .wb-text {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
   padding: 11px 13px;
   border: none;
   background: var(--panel, var(--bg));
@@ -457,7 +460,7 @@ html[data-kind=warm] #workbench::backdrop {
 .ev-pair small { color: var(--ink2); font-size: 12px; }
 .ev-point { background: var(--panel2, var(--bg)); border-radius: 8px; padding: 9px 11px; overflow-wrap: anywhere; min-width: 0; }
 .ev-point b { font-size: 12px; }
-.ev-quote { margin-top: 5px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+.ev-quote { margin-top: 5px; max-height: 180px; max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 #ev-review .wb-form label, #ev-review .wb-form select { min-width: 0; width: 100%; }
 #ev-review .wb-form input:not([type=checkbox]) { max-width: 100%; }
 #ev-review button[type=submit] { background: var(--btn-primary); color: var(--btn-primary-ink); }

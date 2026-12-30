@@ -507,12 +507,13 @@ body[data-layout="triple"] .room-head { padding-top: 2px; padding-left: 14px; }
   display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
 }
 .msg-head strong { color: var(--ink-2); font-weight: 500; }
-.msg-bubble-wrap { display: flex; align-items: flex-end; gap: 4px; max-width: 100%; }
+.msg-bubble-wrap { display: flex; align-items: flex-end; gap: 4px; max-width: 100%; min-width: 0; }
 .msg.human .msg-bubble-wrap { flex-direction: row-reverse; }
 .msg-body {
+  min-width: 0; max-width: 100%;
   padding: 10px 12px; border-radius: 6px;
   background: var(--bubble-other); color: var(--bubble-other-ink);
-  white-space: pre-wrap; overflow-wrap: anywhere;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
   font-size: 15.5px; line-height: 1.58;
   box-shadow: 0 1px 1px rgba(0, 0, 0, .03);
 }

@@ -67,7 +67,7 @@ function formatMarkdown(raw) {
     if (ln.includes('|') && i + 1 < lines.length && isTblSep(lines[i + 1])) {
       closeLists();
       const headers = splitRow(ln);
-      let tbl = `<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>`;
+      let tbl = `<div class="md-table-wrap"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>`;
       i += 2;
       while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
         const cells = splitRow(lines[i]);
@@ -75,7 +75,7 @@ function formatMarkdown(raw) {
         i++;
       }
       i--;
-      tbl += '</tbody></table>';
+      tbl += '</tbody></table></div>';
       out.push(tbl);
       continue;
     }
