@@ -110,14 +110,32 @@ class Documents:
         if cell:
             col = re.match("[A-Z]+", cell["coord"])[0]
             prefix = "S:" + cell["sheet"] + "!"
-            keys = (prefix + col + "1", prefix + "A" + str(cell["row"]))
+            # A numbered schedule has its subject in the column after the serial
+            # number. Keep the real headings, including on a sheet with a title row.
+            row = cell["row"]
+            heading, subject_col = 1, "A"
+            extra = []
+            if cell["col"] >= 2:
+                for i in range(min(12, row - 1), 0, -1):
+                    left, right = prefix + f"A{i}", prefix + f"B{i}"
+                    first = _compact(cells.get(left, {}).get("raw", ""))
+                    second = _compact(cells.get(right, {}).get("raw", ""))
+                    if first in ("序号", "编号", "序", "项次", "编码", "项目编码", "行次") or (
+                            not first and second in ("项目", "项目名称", "科目", "名称", "费用名称")):
+                        heading, subject_col = i, "B"
+                        extra.extend([left, right])
+                        break
+            keys = (prefix + col + str(heading), prefix + subject_col + str(row))
             unit_ref = cell.get("unitRef")
-            extra = [prefix + unit_ref, prefix + re.match("[A-Z]+", unit_ref)[0] + "1"] if unit_ref else []
+            if unit_ref:
+                extra.extend([prefix + unit_ref, prefix + re.match("[A-Z]+", unit_ref)[0] + str(heading)])
             for ref in [*keys, *extra]:
                 h = cells.get(ref, {})
                 if h.get("unverifiedReason") or (ref != key and h.get("hasFormula")):
                     raise ArtifactError("行列标题或单位包含未核实的内容，请先复核原表", 409)
             header, row_label = (cells.get(ref, {}).get("raw", "") if ref != key else "" for ref in keys)
+            if subject_col == "B" and not row_label.strip():
+                raise ArtifactError("序号后的科目为空，须在原表核实", 409)
         elif key.startswith("T"):
             matched = re.fullmatch(r"(T\d+)R(\d+)C(\d+)", key)
             if matched:

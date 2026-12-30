@@ -777,7 +777,7 @@ def validate(raw):
     cw_ok = (not cw or cw in ('auto', 'default', 'max')
              or (cw.isdigit() and 4096 <= int(cw) <= 2000000))
     hm = str(data.get('historyMode', 'auto')).strip().lower()
-    hm_ok = hm in ('auto', 'recent', 'stage', 'all', 'selected')
+    hm_ok = hm in ('auto', 'focus', 'recent', 'stage', 'all', 'selected')
     hl_raw = data.get('historyLimit')
     hl_ok = hl_raw is None or (str(hl_raw).isdigit() and 1 <= int(hl_raw) <= 500)
     if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,79}', str(data.get('model', 'default')))

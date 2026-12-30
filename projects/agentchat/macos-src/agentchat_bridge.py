@@ -11,7 +11,7 @@ prompt 走子进程 stdin，stdout 全文回帖。子进程 cwd = 主目录（�
 
 消息可靠性与省 token 机制（v3）：
 1. 启动时默认跳过历史消息，从最新 seq 开始监听（加 --catchup 补处理 lastRead 之后）；
-2. 被 @ 时排队处理，真正执行时再拉取前 12 条 + 触发后新发言拼 prompt，历史单条截断；
+2. 被 @ 时排队处理，真正执行时按预算取整条历史，合并重复正文，可选精简旧回复；
 3. stderr 与 stdout 分离，仅打印到控制台，非零退出码不发帖；
 4. 防循环：忽略自己与系统消息；服务端 hop + 本地连续接力上限（--hop-limit，默认 2）+
    Agent 触发冷却（--cooldown，默认 30 秒），人类真实发言不受限；
@@ -124,9 +124,129 @@ def api(port, path, params=None, payload=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _history_lines(msgs, trig_id, anchors, stats):
+    """Reference identical bodies only within this prompt. Never reuse model answers."""
+    seen = {}
+    lines = []
+    last = None
+    for m in msgs:
+        who, seq = m.get("authorName", "?"), m.get("seq", "")
+        text = str(m.get("text", ""))
+        label = "#%s %s：" % (seq, who)
+        if trig_id and m.get("id") == trig_id:
+            lines.append("【需回应】" + label + text)
+            last = None
+            continue
+        key = (m.get("authorType"), m.get("authorId"), who, m.get("simulated"),
+               m.get("humanOrigin"), m.get("replyTo"), text)
+        # Preserve the identity, order and number of turns, including a restored old draft.
+        if stats is not None and len(text) >= 96 and isinstance(seq, int):
+            target = anchors.get((seq, text))
+            if target:
+                body = "原文见下方" + target
+                last = None
+            elif last and key == last[0] and seq == last[2] + 1:
+                first, body = last[1], last[3]
+                lines[-1] = "#%s–#%s %s（连续%d条相同）：%s" % (
+                    first, seq, who, seq - first + 1, body)
+                last = (key, first, seq, body)
+                stats["copies"] += 1
+                continue
+            else:
+                origin = seen.setdefault(key, seq)
+                body = text if origin == seq else "原文同 #%s" % origin
+                last = (key, seq, seq, body)
+            if body != text:
+                stats["copies"] += 1
+        else:
+            body = text
+            last = None
+        lines.append(label + body)
+    return lines
+
+
+def _sequence_list(numbers):
+    """Keep long consecutive ranges legible even in short dispatch receipts."""
+    runs = []
+    for n in sorted(set(numbers)):
+        if runs and runs[-1][1] + 1 == n:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ",".join("#%d" % a if a == b else "#%d–#%d" % (a, b) for a, b in runs)
+
+
+def _select_history(trigger, selected, hist, capacity):
+    """Account for one newline per turn and the digit count in the history heading."""
+    chosen = [trigger]
+    ids = {trigger["id"]}
+    dropped = []
+    recent = sorted(hist, key=lambda x: (x.get("authorType") == "human",
+                    x["seq"] < trigger["seq"], x["seq"]), reverse=True)
+    for msg in sorted(selected, key=lambda x: x["seq"]) + recent:
+        if msg["id"] in ids:
+            continue
+        ids.add(msg["id"])
+        size = 1 + len(_history_lines([msg], None, {}, None)[0])
+        size += len(str(len(chosen) + 1)) - len(str(len(chosen)))
+        if size <= capacity:
+            capacity -= size
+            chosen.append(msg)
+        else:
+            dropped.append("#%d" % msg["seq"])
+    return sorted(chosen, key=lambda x: x["seq"]), dropped
+
+
+_CITATION = re.compile(r"[#＃]\s*([0-9]{1,15})(?![0-9])(?:\s*[-–—~～至到]\s*[#＃]?\s*([0-9]{1,15})(?![0-9]))?")
+_CORRECTION = re.compile(r"更正|纠正|作废|撤回|修正|以此为准|已调整|口径变更|不再采用|最终结论|@我|撤销|supersed|correction|retract", re.I)
+
+
+def _focus_history(trigger, history, selected, requested):
+    """Filter optional older agent messages only. Keep full turns and their reply chain."""
+    pool = {x["id"]: x for x in [*history, *selected, trigger]}
+    by_seq = {x["seq"]: x for x in pool.values()}
+    if set(requested) - set(by_seq):
+        raise ValueError("指定消息未取全，请核对序号后重新派单")
+    keep = {trigger["id"], *(x["id"] for x in selected)}
+    older = []
+    for x in pool.values():
+        if x.get("authorType") != "agent" or x["seq"] >= trigger["seq"] or x.get("pinned"):
+            keep.add(x["id"])
+        else:
+            older.append(x)
+            if _CORRECTION.search(x.get("text") or ""):
+                keep.add(x["id"])
+    if older:
+        keep.add(max(older, key=lambda x: x["seq"])["id"])
+    pending = list(keep)
+    while pending:
+        msg = pool[pending.pop()]
+        refs = []
+        if msg.get("replyTo"):
+            refs.append(msg["replyTo"])
+        # Numeric citations in human instructions can select earlier evidence.
+        if msg.get("authorType") == "human" or msg["id"] == trigger["id"]:
+            for start, end in _CITATION.findall(msg.get("text") or ""):
+                lo, hi = sorted((int(start), int(end or start)))
+                hits = [n for n in by_seq if lo <= n <= hi] if end else ([lo] if lo in by_seq else [])
+                if msg["id"] == trigger["id"] and len(hits) != hi - lo + 1:
+                    raise ValueError("引用 #%s 未取全，请填入指定序号或切换历史范围" % start)
+                refs.extend(by_seq[n]["id"] for n in hits)
+        for ref in refs:
+            if ref not in pool:
+                raise ValueError("回复关联的原消息不在取样范围，请补入原消息或切换历史范围")
+            if ref not in keep:
+                keep.add(ref)
+                pending.append(ref)
+    result = sorted((pool[k] for k in keep), key=lambda x:x["seq"])
+    return result, [x["seq"] for x in pool.values() if x["id"] not in keep]
+
+
+
+
 def build_prompt(me_role, room_name, dirs, msgs, trigger=None, resume=False,
                  tasks=None, checkpoint=None, mode_prompt="", members=None, require_reply=False,
-                 discussing=False, is_lead=False):
+                 discussing=False, is_lead=False, anchors=None, stats=None):
     lines = [
         "你是群「%s」的成员，角色：%s。" % (room_name or "AgentChat", me_role or "协作者"),
         PREFIX_RULES,
@@ -162,14 +282,7 @@ def build_prompt(me_role, room_name, dirs, msgs, trigger=None, resume=False,
     if require_reply and trigger and not any(m.get("id") == trig_id for m in msgs):
         msgs = [*msgs, trigger]
     lines.append("—— 群聊记录（最近 %d 条）——" % len(msgs))
-    for m in msgs:
-        who = m.get("authorName", "?")
-        seq = m.get("seq", "")
-        is_trig = bool(trig_id and m.get("id") == trig_id)
-        raw = str(m.get("text", ""))
-        body = raw
-        prefix = "【需回应】" if is_trig else ""
-        lines.append("%s#%s %s：%s" % (prefix, seq, who, body))
+    lines.extend(_history_lines(msgs, trig_id, anchors or {}, stats))
     if trigger:
         lines.append("")
         lines.append("请回应上文中标有【需回应】的那条消息（#%s %s）。" % (
@@ -792,7 +905,21 @@ def main():
                 previous = m.get("_pipelineInput")
                 if previous:
                     suffix += "\n【前置任务已交付的原文】\n"+previous["text"]
-                def compose(selected):
+                focused = history_mode == "focus" and not sealed
+                excluded = []
+                if focused:
+                    try:
+                        required, excluded = _focus_history(m, hist, selected_msgs, selected_seqs)
+                    except ValueError as exc:
+                        record(failure=str(exc))
+                        fail_job(job_id, attempt_id, "context_missing_reference")
+                        continue
+                    if excluded:
+                        suffix += "\n【精简历史】已省略 %d 条旧成员回复。依据不足时请指出需补入的原消息，勿猜测。" % len(excluded)
+                anchors = {(p["seq"], p["text"]): "【固定要求 #%s】" % p["seq"] for p in pref.get("pins", [])}
+                if previous and previous.get("seq"):
+                    anchors[previous["seq"], previous["text"]] = "【前置任务已交付的原文】"
+                def compose(selected, stats=None):
                     if sealed:
                         return "你的角色为%s。独立核对，仅使用本次材料，勿引用外部上下文。\n%s"%(
                             me.get("role") or "核对",m["text"])+suffix
@@ -800,45 +927,30 @@ def main():
                         resume=args.resume, tasks=active_tasks, checkpoint=cp,
                         mode_prompt="" if discussing else ctx_data.get("modePrompt",""),
                         members=ctx_data.get("members"), require_reply=require_reply,
-                        discussing=discussing, is_lead=bool(ctx_data.get("isLead")))+suffix
-                chosen = [m]
-                prompt = compose(chosen)
+                        discussing=discussing, is_lead=bool(ctx_data.get("isLead")),
+                        anchors=anchors, stats=stats)+suffix
+                chosen = required if focused else [m]
+                stats = {"copies": 0}
+                prompt = compose(chosen, stats if focused else None)
                 reserve = min(4096,budget//5)
                 if len(prompt)>budget-reserve:
                     record(failure="必带材料超过本次预算，请提高输入预算后重新派单",inputChars=len(prompt))
                     fail_job(job_id,attempt_id,"context_required_over_budget")
                     continue
                 dropped=[]
-                chosen_ids = {m["id"]}
-                # 1) 优先补入用户显式指定序号的消息
-                for x in sorted(selected_msgs, key=lambda v: v["seq"]):
-                    if x["id"] in chosen_ids:
-                        continue
-                    trial = sorted(chosen + [x], key=lambda v: v["seq"])
-                    more = compose(trial)
-                    if len(more) <= budget - reserve:
-                        chosen, prompt = trial, more
-                        chosen_ids.add(x["id"])
-                    else:
-                        dropped.append("#" + str(x["seq"]))
-                # 2) Whole messages only. Prefer human requirements and recent predecessors.
-                for x in sorted(hist,key=lambda x:(x.get("authorType")=="human",x["seq"]<m["seq"],x["seq"]),reverse=True):
-                    if x["id"] in chosen_ids:
-                        continue
-                    trial = sorted(chosen+[x],key=lambda v:v["seq"])
-                    more = compose(trial)
-                    if len(more)<=budget-reserve:
-                        chosen,prompt=trial,more
-                        chosen_ids.add(x["id"])
-                    else:
-                        dropped.append("#"+str(x["seq"]))
-                manifest = "消息 "+",".join("#"+str(x["seq"]) for x in chosen)
+                if not sealed and not focused:
+                    # Fit the original whole turns once. Never spend the savings on more history.
+                    chosen, dropped = _select_history(m, selected_msgs, hist, budget - reserve - len(prompt))
+                    prompt = compose(chosen, stats)
+                manifest = "消息 " + _sequence_list(x["seq"] for x in chosen)
                 if sealed:
                     manifest = "仅角色、核对任务及共同留存版"
                 if previous:
                     manifest += " · 前置全文 "+str(len(previous["text"]))+" 字"
                 manifest += " · 固定要求 %d 条 · 预留输出 %d 字"%(len(pref.get("pins",[])),reserve)
-                hm_labels = {"auto": "按预算自动扩展", "recent": "仅最近窗口", "stage": "本阶段（截断点起）", "all": "全部历史", "selected": "指定消息"}
+                if stats["copies"]:
+                    manifest = "合并重复正文 %d 条 · " % stats["copies"] + manifest
+                hm_labels = {"focus": "精简旧回复", "auto": "按预算自动扩展", "recent": "仅最近窗口", "stage": "本阶段（截断点起）", "all": "全部历史", "selected": "指定消息"}
                 if sealed:
                     hist_range_s = "独立核对隔离历史与目录"
                     omitted_s = "独立核对隔离历史和目录"
@@ -849,6 +961,9 @@ def main():
                     if selected_seqs:
                         hist_range_s += " · 指定补入 %s" % ",".join("#" + str(s) for s in selected_seqs)
                     om_parts = []
+                    if excluded:
+                        om_parts.append("精简省略旧成员回复 %d 条（%s）" % (
+                            len(excluded), _sequence_list(excluded)))
                     if out_of_range_cnt > 0:
                         om_parts.append("超出历史取样范围 %d 条（最早 #%d）" % (out_of_range_cnt, earliest_seq))
                     if stage_skipped > 0:

@@ -44,7 +44,7 @@
   };
   const hasNonDefaultPrefs = (p) => Boolean(p && (p.model || p.effort || p.context || p.historyMode || p.output || p.selectedSeqs));
   const EFFORT_LBL = { low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
-  const HIST_LBL = { stage: "本阶段", recent: "最近窗口", all: "全部历史", selected: "指定消息" };
+  const HIST_LBL = { auto: "按预算自动", focus: "精简旧回复", stage: "本阶段", recent: "最近窗口", all: "全部历史", selected: "指定消息" };
   const OUT_LBL = { short: "群内简答", summary: "摘要附全文" };
 
   let pairCode = new URLSearchParams(location.hash.slice(1)).get("pair");
@@ -4328,7 +4328,7 @@
         <div class="card">
           <strong>${esc(job.roomName)} · ${esc(job.agentName)}</strong>
           <div class="meta">${esc(MODE_LBL[job.mode] || job.mode)} · ${esc(job.label)} · 派单 ${esc(job.jobId)}${job.revision ? " · 修订 " + esc(job.revision) : " · 未核实修订"}</div>
-          <div class="meta">历史范围：${esc(rep.historyRange || pref.historyMode || "按预算自动扩展")}</div>
+          <div class="meta">历史范围：${esc(rep.historyRange || HIST_LBL[pref.historyMode] || pref.historyMode || "按预算自动扩展")}</div>
           <div class="meta">输入预算：${esc(rep.inputBudget || (pref.context || 32000) + " 字")}${rep.inputChars ? " · 实送 " + esc(rep.inputChars) + " 字" : ""}</div>
           <div class="meta">模型窗口：${esc(rep.modelWindow || pref.contextWindow || "客户端默认")}${rep.windowStatus ? "（" + esc(rep.windowStatus) + "）" : ""}</div>
           <div class="meta">实传参数：${esc(rep.sent || "未核实")}</div>

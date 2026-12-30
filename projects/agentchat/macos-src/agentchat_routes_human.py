@@ -688,7 +688,7 @@ def get_resilience(self, server, store, p, q, body):
     if p.endswith("/compat"):
         caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
         return self._send(200, res.evaluate_client_capabilities(
-            q.get("hostVersion", ["3.0.0.2"])[0],
+            q.get("hostVersion", ["3.0.0.3"])[0],
             q.get("clientKind", ["mobile"])[0],
             q.get("clientVersion", [""])[0],
             declared_caps=caps,

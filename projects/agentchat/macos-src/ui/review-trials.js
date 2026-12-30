@@ -57,6 +57,8 @@ function initReviewTrials(root, room, artifacts) {
         <label>任务要求<input name="prompt" maxlength="500" required placeholder="例如 核对概算并定位漏项"></label>
         <div class="ev-pair"><label>共同材料<select name="sourceVersionId" required>${options(files)}</select></label>
         <label>各组用时上限（分钟）<input type="number" name="limitMinutes" min="1" max="1440" required></label></div>
+        <label>预设关键问题编号（可选，每行一项）<textarea name="critical" rows="3" maxlength="16200" placeholder="按共同编号规则填写，例如 工程费、预备费分两行填写"></textarea></label>
+        <small>创建后锁定，评分前不展示清单。请事先约定编号规则，揭示后按编号精确核对共同漏项。清单外的有效发现仍单列计入。</small>
         <label>统一计费口径<input name="billing" maxlength="240" required placeholder="例如 仅本轮实际推理费用，含重试，不含人工"></label>
         ${groups.map(([k,n])=>`<div class="trial-group"><strong>${n}</strong>
           <label>答复文件<select name="${k}File" required>${options(files.filter(f=>!/\.xlsx$/i.test(f.path)))}</select></label>
@@ -76,6 +78,7 @@ function initReviewTrials(root, room, artifacts) {
       save.disabled = true;
       try {
         const res = await wbPost(route,{roomId:room,action:'create',requestId,attested:true,submissions,
+          critical:values.critical.split(/\r?\n/).map(v=>v.trim()).filter(Boolean),
           prompt:values.prompt,billing:values.billing,limitMinutes:Number(values.limitMinutes),sourceVersionId:values.sourceVersionId});
         if (form.isConnected) await load(res.id);
       } catch (err) {fail(err); save.disabled=false;}
@@ -86,10 +89,14 @@ function initReviewTrials(root, room, artifacts) {
     const signed = value => (Number(value)>0?'+':'')+esc(value);
     const listing = values => values.map(esc).join('、') || '无';
     return `<p class="trial-conclusion">合计发现 ${result.totalDistinct} 个不同的有效问题。${esc(result.recommendation)}</p>
+      ${result.criticalCount?`<p class="ev-reason">预设 ${result.criticalCount} 项关键问题 · 三组共同未命中 ${listing(result.allMissed)}</p>`:''}
       <p class="wb-meta">${esc(result.billing)} · 以单助手为基准，按问题编号去重。每项增量按费用或复核时间之差除以新增项数计算，遗漏另列。</p>
       <div class="trial-grid">${result.groups.map((r,i)=>`<section class="trial-result">
         <h4>${esc(r.name)} · ${r.label}</h4>
         <strong>${r.valid} 项有效</strong><p>${r.repeats} 条重复 · ${r.invalid} 条无效</p>
+        ${result.criticalCount?`<p>关键项命中 ${r.criticalFound}/${result.criticalCount}<br>关键漏项 ${listing(r.criticalMissed)}</p>
+          ${i?`<p>比基准多查出 ${listing(r.criticalAdditional)}<br>比基准少查出 ${listing(r.criticalLost)}</p>
+          ${r.criticalAdditional.length?`<p>每新增一项关键问题<br>${amount(r.costPerCritical)} · ${signed(r.secondsPerCritical)} 秒</p>`:''}`:''}`:''}
         <p>费用 ${amount(r.cost)}<br>人工复核 ${r.seconds} 秒</p>
         ${i?`<p>新增 ${listing(r.additional)}<br>遗漏 ${listing(r.missed)}<br>净增 ${signed(r.net)} 项</p>
           <p>费用差 ${amount(r.deltaCost)}<br>耗时差 ${signed(r.deltaSeconds)} 秒</p>

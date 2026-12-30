@@ -1301,7 +1301,7 @@ function selectSettings(scope,job=null){
     '<label>思考强度<select name="effort"><option value="">继承</option><option value="default">客户端默认</option>'+
     effortOpts+'</select></label></fieldset>'+
     '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">2. 历史范围与输入字数预算</legend>'+
-    '<label>历史范围<select name="historyMode"><option value="">继承（默认按预算自动扩展）</option><option value="auto">按预算自动扩展（高预算纳入更多历史）</option><option value="stage">本阶段（自截断点起）</option><option value="recent">仅最近窗口（前 12 / 后 6 条）</option><option value="all">全部历史（受输入字数预算约束）</option><option value="selected">仅指定消息 + 触发消息</option></select></label>'+
+    '<label>历史范围<select name="historyMode"><option value="">继承（默认按预算自动扩展）</option><option value="auto">按预算自动扩展（高预算纳入更多历史）</option><option value="focus">精简旧回复（保留取样内人类要求和最近一条成员回复）</option><option value="stage">本阶段（自截断点起）</option><option value="recent">仅最近窗口（前 12 / 后 6 条）</option><option value="all">全部历史（受输入字数预算约束）</option><option value="selected">仅指定消息 + 触发消息</option></select></label>'+
     '<label>指定补入消息序号（选填，逗号分隔如 1,5,12）<input name="selectedSeqs" placeholder="例如：1, 5, 12（优先纳入，与置顶硬约束并列）"></label>'+
     '<label>输入字数预算<select id="presetRange"><option value="">继承或自定义</option><option value="8000">精简 · 8 千字</option><option value="32000">标准 · 3.2 万字</option><option value="96000">深入 · 9.6 万字</option><option value="200000">超长 · 20 万字</option><option value="400000">极长 · 40 万字</option></select></label>'+
     '<label>自定义输入与输出合计字数<input type="number" min="1024" max="500000" name="context" placeholder="默认 32000，预留最多 4096 字输出"></label></fieldset>'+
@@ -1345,13 +1345,13 @@ function selectSettings(scope,job=null){
   }
   if(current?.context && [...$('#presetRange').options].some(o=>o.value===String(current.context)))$('#presetRange').value=String(current.context);
   const updatePreview = () => {
-    const hmLbl = { auto: '按预算自动扩展', stage: '本阶段', recent: '最近窗口(12+6)', all: '全部历史', selected: '仅指定消息' };
+    const hmLbl = { auto: '按预算自动扩展', focus: '精简旧回复', stage: '本阶段', recent: '最近窗口(12+6)', all: '全部历史', selected: '仅指定消息' };
     const hm = f.elements.historyMode.value || 'auto';
     const ctx = f.elements.context.value || '32000';
     const cw = f.elements.contextWindow.value || '客户端默认';
     const ef = f.elements.effort.value || '默认';
     const md = f.elements.model.value || '沿用接入模型';
-    $('#runParamPreview').textContent = `实传预览：历史范围=${hmLbl[hm] || hm} ｜ 输入预算=${ctx}字 ｜ 模型窗口=${cw} ｜ 实传参数=${md} / 强度 ${ef}`;
+    $('#runParamPreview').textContent = `实传预览：历史范围=${hmLbl[hm] || hm} ｜ 输入预算=${ctx}字 ｜ 模型窗口=${cw} ｜ 实传参数=${md} / 强度 ${ef}` + (hm === 'focus' ? '。仅适合依据明确的单项任务。旧回复请填序号补入，跨轮汇总请选全部历史。' : '');
   };
   f.addEventListener('input', updatePreview);
   f.addEventListener('change', updatePreview);
@@ -1373,7 +1373,7 @@ function selectSettings(scope,job=null){
 }
 function runInfo(job){
   const p=job.preferences||{},r=job.report||{};
-  const hmLbl={auto:'按预算自动扩展',recent:'仅最近窗口',stage:'本阶段',all:'全部历史',selected:'指定消息'};
+  const hmLbl={auto:'按预算自动扩展',focus:'精简旧回复',recent:'仅最近窗口',stage:'本阶段',all:'全部历史',selected:'指定消息'};
   const setting=[p.model||'沿用成员模型',p.effort||'默认',({full:'完整交付',summary:'摘要附全文',short:'简答'})[p.output]||'完整交付'].join(' · ');
   const histRange = r.historyRange || (hmLbl[p.historyMode || 'auto'] || '按预算自动扩展');
   const budgetTxt = r.inputBudget || ((p.context || 32000) + ' 字');

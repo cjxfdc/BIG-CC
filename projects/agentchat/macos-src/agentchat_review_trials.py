@@ -67,6 +67,12 @@ def _snapshot(documents, version, source=False):
     return dict(meta=meta, text="\n".join(lines).strip())
 
 
+def _issue_id(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 80 or re.search(r"[\x00-\x1f]", value):
+        raise ArtifactError("问题编号或简述须为 1 至 80 字的单行文本")
+    return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+
 def _new_trial(store, rid, body):
     _enabled(store)
     if body.get("attested") is not True:
@@ -74,6 +80,13 @@ def _new_trial(store, rid, body):
     prompt = _text(body, "prompt", 500)
     limit = _int(body.get("limitMinutes"), 1, 1440, "时间上限（分钟）")
     billing = _text(body, "billing", 240)
+    # Frozen at creation. Never copy the answer key to the reviewer packet.
+    critical = body.get("critical", [])
+    if not isinstance(critical, list) or len(critical) > 200:
+        raise ArtifactError("关键问题清单最多 200 项")
+    critical = [_issue_id(v) for v in critical]
+    if len(set(critical)) != len(critical):
+        raise ArtifactError("关键问题编号重复，请核对清单")
     submissions = body.get("submissions")
     if not isinstance(submissions, dict) or set(submissions) != set(GROUPS):
         raise ArtifactError("须分别提交单助手、主笔加独立复核和多人并行的三份答复")
@@ -96,7 +109,7 @@ def _new_trial(store, rid, body):
         reports.append(dict(out, group=group, cost=cost, unmeasured=unmeasured))
     secrets.SystemRandom().shuffle(reports)
     return dict(source=source, prompt=prompt, limitMinutes=limit, billing=billing,
-                answers=dict(zip(LABELS, reports)))
+                critical=critical, answers=dict(zip(LABELS, reports)))
 
 
 def _packet(tid, trial):
@@ -122,11 +135,7 @@ def _score(body, packet):
         ids = result.get("issues")
         if not isinstance(ids, list) or len(ids) > 200:
             raise ArtifactError("每份最多记录 200 条问题")
-        normalized = []
-        for key in ids:
-            if not isinstance(key, str) or not key.strip() or len(key) > 80 or re.search(r"[\x00-\x1f]", key):
-                raise ArtifactError("问题编号或简述须为 1 至 80 字的单行文本")
-            normalized.append(" ".join(unicodedata.normalize("NFKC", key).split()).casefold())
+        normalized = [_issue_id(key) for key in ids]
         distinct = sorted(set(normalized))
         graded[label] = dict(issues=distinct, repeats=len(ids)-len(distinct),
                              invalid=_int(result.get("invalid"), 0, 10000, "无效意见数"),
@@ -144,16 +153,25 @@ def _analysis(trial, graded):
                 for k, a in trial["answers"].items()}
     base = by_group["single"]
     known = set(base["issues"])
+    critical = set(trial.get("critical", []))
     rows, union = [], set()
     for group, name in GROUPS.items():
         row = by_group[group]
         issues = set(row["issues"])
         union |= issues
         gain = issues - known
+        if critical:
+            hits = critical & issues
+            newly_found = hits - known
+            row.update(criticalFound=len(hits), criticalMissed=sorted(critical - issues),
+                       criticalAdditional=sorted(newly_found), criticalLost=sorted((critical & known) - hits))
         delta = row["seconds"] - base["seconds"]
         fee = None
         if base["cost"] is not None and row["cost"] is not None:
             fee = Decimal(row["cost"]) - Decimal(base["cost"])
+        if critical:
+            row["costPerCritical"] = _rounded(fee/len(newly_found)) if fee is not None and newly_found else None
+            row["secondsPerCritical"] = _rounded(Decimal(delta)/len(newly_found)) if newly_found else None
         rows.append(dict(row, group=group, name=name, valid=len(issues), additional=sorted(gain),
                          missed=sorted(known-issues), common=len(issues & known), net=len(issues)-len(known),
                          deltaSeconds=delta, deltaCost=_rounded(fee) if fee is not None else None,
@@ -162,7 +180,14 @@ def _analysis(trial, graded):
     recommendation = ("三份答复均未检出有效问题，请核实样本与评分。"
                       if not union else "本次增加助手未检出额外有效问题，可优先考虑单助手。"
                       if union == known else "请结合新增、遗漏、无效意见和未计费用决定是否增加助手。")
-    return dict(groups=rows, totalDistinct=len(union), billing=trial["billing"], source=trial["source"]["meta"],
+    summary = {}
+    if critical:
+        summary.update(criticalCount=len(critical), allMissed=sorted(critical-union))
+        if critical-union:
+            recommendation = "三组均有未命中的关键问题，请核对评分编号并人工复查后再判断投入。"
+        elif any(r["criticalMissed"] for r in rows):
+            recommendation = "各组关键问题覆盖不同，请先核查漏项，再比较费用和人工时间。"
+    return dict(**summary, groups=rows, totalDistinct=len(union), billing=trial["billing"], source=trial["source"]["meta"],
                 recommendation=recommendation, unknownCosts=[r["name"] for r in rows if r["cost"] is None])
 
 
