@@ -25,6 +25,10 @@ class ArtifactError(ValueError):
 
 
 def ensure_artifacts_schema(conn):
+    from agentchat_evidence_review import schema as review_schema
+    from agentchat_review_trials import schema as trial_schema
+    review_schema(conn)
+    trial_schema(conn)
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS work_checks(
           decision_id TEXT PRIMARY KEY REFERENCES work_decisions(id) ON DELETE CASCADE,
@@ -52,6 +56,14 @@ def ensure_artifacts_schema(conn):
         CREATE INDEX IF NOT EXISTS idx_work_decisions_version ON work_decisions(version_id);
         CREATE TABLE IF NOT EXISTS work_current_versions(
           artifact_id TEXT PRIMARY KEY, version_id TEXT NOT NULL, registered_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS work_artifact_revisions(
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          artifact_id TEXT NOT NULL REFERENCES work_artifacts(id) ON DELETE CASCADE,
+          version_id TEXT NOT NULL, registered_at INTEGER NOT NULL, origin TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_work_revision_version
+          ON work_artifact_revisions(version_id,seq);
+        CREATE INDEX IF NOT EXISTS idx_work_revision_artifact
+          ON work_artifact_revisions(artifact_id,seq);
         CREATE TABLE IF NOT EXISTS work_registration_requests(
           room_id TEXT NOT NULL, origin TEXT NOT NULL, request_id TEXT NOT NULL,
           signature TEXT NOT NULL, version_id TEXT NOT NULL,
@@ -80,7 +92,35 @@ def ensure_artifacts_schema(conn):
         WHERE 1
         ON CONFLICT(artifact_id) DO UPDATE SET version_id=excluded.version_id,registered_at=excluded.registered_at
         WHERE excluded.registered_at>work_current_versions.registered_at
+          AND NOT EXISTS(SELECT 1 FROM work_artifact_revisions r
+                         WHERE r.artifact_id=work_current_versions.artifact_id)
     """)
+    # Existing databases know only the current snapshot, never infer an order between
+    # different legacy files from timestamps or the first creation of a deduplicated blob.
+    conn.execute("""
+        INSERT INTO work_artifact_revisions(artifact_id,version_id,registered_at,origin)
+        SELECT c.artifact_id,c.version_id,c.registered_at,'baseline' FROM work_current_versions c
+        JOIN work_artifacts a ON a.id=c.artifact_id
+        WHERE NOT EXISTS(SELECT 1 FROM work_artifact_revisions r
+                         WHERE r.artifact_id=c.artifact_id)
+    """)
+
+
+def _record_revision(conn, artifact, version, when, origin):
+    """Keep the immutable blob ID, but give each actual change (including A→B→A) its own order."""
+    conn.execute("""
+        INSERT INTO work_artifact_revisions(artifact_id,version_id,registered_at,origin)
+        SELECT ?,?,?,? WHERE NOT EXISTS(
+            SELECT 1 FROM work_current_versions WHERE artifact_id=? AND version_id=?)
+    """, (artifact, version, when, origin, artifact, version))
+    conn.execute("INSERT INTO work_current_versions VALUES(?,?,?) ON CONFLICT(artifact_id) "
+                 "DO UPDATE SET version_id=excluded.version_id,registered_at=excluded.registered_at",
+                 (artifact, version, when))
+
+
+def revision_of(conn, vid):
+    row = conn.execute("SELECT MAX(seq) FROM work_artifact_revisions WHERE version_id=?", (vid,)).fetchone()
+    return row[0] or 0
 
 
 def _key(prefix):
@@ -342,9 +382,7 @@ class Artifacts:
             source_key = json.dumps([job, linked_attempt, message, owner], ensure_ascii=False)
             c.execute("INSERT OR IGNORE INTO work_submissions VALUES(?,?,?,?,?,?,?,?,?)",
                       (_key("sub"), vid, origin, source_key, job, linked_attempt, message, owner, registered_at))
-            c.execute("INSERT INTO work_current_versions VALUES(?,?,?) ON CONFLICT(artifact_id) "
-                      "DO UPDATE SET version_id=excluded.version_id,registered_at=excluded.registered_at",
-                      (aid, vid, registered_at))
+            _record_revision(c, aid, vid, registered_at, origin)
             if request_id:
                 c.execute("INSERT INTO work_registration_requests VALUES(?,?,?,?,?)",
                           (rid, origin, request_id, signature, vid))
@@ -373,9 +411,7 @@ class Artifacts:
         origin = "human_relay" if outcome == "human_confirmed" else "agent"
         c.execute("INSERT INTO work_submissions VALUES(?,?,?,?,?,?,?,?,?)",
                   (_key("sub"), vid, origin, job, job, attempt, msg["id"], owner, when))
-        c.execute("INSERT INTO work_current_versions VALUES(?,?,?) ON CONFLICT(artifact_id) "
-                  "DO UPDATE SET version_id=excluded.version_id,registered_at=excluded.registered_at",
-                  (artifact, vid, when))
+        _record_revision(c, artifact, vid, when, origin)
         return vid, digest
 
     def _version(self, rid, vid):
@@ -720,7 +756,7 @@ class Artifacts:
         return {"roomId": rid, "items": out}
 
     # ---------- 38-05 正式成果导出 ----------
-    def export_accepted(self, rid, target_dir, *, version_ids=None, interrupt_after=0):
+    def export_accepted(self, rid, target_dir, *, version_ids=None, interrupt_after=0, include_evidence=False):
         """从已验收快照导出至新目录；缺件、损坏、尚有必答问题或中断时绝不产生成功记录。"""
         import agentchat_files as files
         dest_root = Path(str(target_dir or "").strip())
@@ -812,6 +848,11 @@ class Artifacts:
                     "decisionText": drow[2], "acceptedAt": drow[3],
                 })
 
+        from agentchat_evidence_review import delivery_evidence, evidence_html
+        evidence = delivery_evidence(self.store, rid, export_specs)
+        if include_evidence and not evidence:
+            raise ArtifactError("当前交付尚无已确认的依据关联，请先建立关联或取消附带索引", 409)
+
         # 3) 逐份核对快照完整性（损坏立刻阻断，零落盘）
         verified_sources = []
         for spec in export_specs:
@@ -865,14 +906,37 @@ class Artifacts:
                 "files": exported_files,
                 "unverifiedScope": unverified_scope,
             }
+            if include_evidence:
+                name = "交付依据索引.html"
+                n = 1
+                while (dest_root / name).exists():
+                    n += 1
+                    name = f"交付依据索引 ({n}).html"
+                page = staging / name
+                page.write_text(evidence_html(evidence), encoding="utf-8")
+                manifest["evidenceIndex"] = dict(exportName=name, sha256=self._digest_copy(page)[0],
+                                                 count=len(evidence), links=evidence)
             manifest_stage = staging / "formal-delivery-manifest.json"
             manifest_stage.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
             # 全部校验通过后依次移入最终目录，最后放清单文件（清单存在才代表正式导出成功！）
-            for ef in exported_files:
-                os.replace(staging / ef["exportName"], dest_root / ef["exportName"])
-            manifest_final = dest_root / "formal-delivery-manifest.json"
-            os.replace(manifest_stage, manifest_final)
+            with self.store.write_transaction() as conn:
+                if evidence != delivery_evidence(self.store, rid, export_specs):
+                    raise ArtifactError("回查记录已更新，请刷新后重新导出", 409)
+                if conn.execute("SELECT 1 FROM task_decisions WHERE room_id=? AND answer='' LIMIT 1", (rid,)).fetchone():
+                    raise ArtifactError("有新的待办拍板，请处理后再导出", 409)
+                if any(v not in candidate_vids for (v,) in conn.execute(
+                        "SELECT version_id FROM work_delivery_items WHERE room_id=? AND required=1", (rid,))):
+                    raise ArtifactError("必交清单已变化，请重新核对", 409)
+                for spec in export_specs:
+                    if conn.execute("SELECT 1 FROM work_decisions WHERE supersedes=?", (spec["decisionId"],)).fetchone():
+                        raise ArtifactError("批准决定已变更，请刷新后重新导出", 409)
+                for ef in exported_files:
+                    os.replace(staging / ef["exportName"], dest_root / ef["exportName"])
+                if include_evidence:
+                    os.replace(page, dest_root / name)
+                manifest_final = dest_root / "formal-delivery-manifest.json"
+                os.replace(manifest_stage, manifest_final)
             return {"ok": True, "exportDir": str(dest_root), "manifestPath": str(manifest_final), "manifest": manifest}
         except Exception:
             # 中断或异常时清理暂存，绝不留下 formal-delivery-manifest.json 假成功记录

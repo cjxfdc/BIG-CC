@@ -58,12 +58,18 @@ _CLOSE_PARENS = set(")）")
 
 
 def supports_amount(evidence, quote, value, unit):
-    """Parse the full amount expression at its original position; stay conservative on ambiguity."""
+    return next(supported_spans(evidence, quote, value, unit), None) is not None
+
+
+def supported_spans(evidence, quote, value, unit):
+    """Yield only original offsets that passed all sign, unit and quotation checks."""
+    from agentchat_amount_context import normalize
+    evidence, quote, value = map(normalize, (evidence, quote, value))
     if not quote or not _VALUE.fullmatch(value) or not _UNIT.fullmatch(unit):
-        return False
+        return
     start = evidence.find(quote)
     if start < 0 or evidence.find(quote, start + 1) != -1:
-        return False  # A repeated snippet can refer to an entirely different number.
+        return  # A repeated snippet can refer to an entirely different number.
     end = start + len(quote)
     norm_val = value.replace(",", "").replace("−", "-")
     want_neg = norm_val.startswith("-")
@@ -77,7 +83,9 @@ def supports_amount(evidence, quote, value, unit):
             continue
         # Reject adjacent digits or malformed grouping/decimal fragments immediately around digits.
         raw_left = evidence[:match.start()]
-        if raw_left and (raw_left[-1].isdigit() or raw_left[-1] in ".,，．'’eE"):
+        # A comma between two complete labelled amounts is not a thousands separator.
+        sep = re.search(r"(?:亿元|万元|千元|元)(?:[（(](?:不含税|含税|未税|除税)[）)])?\s*[,，]\s*$", raw_left)
+        if raw_left and (raw_left[-1].isdigit() or (raw_left[-1] in ".,，．'’eE" and not sep)):
             continue
         if match.end() < len(evidence) and (evidence[match.end()].isdigit() or evidence[match.end()] in ".,，．'’"):
             continue
@@ -113,7 +121,7 @@ def supports_amount(evidence, quote, value, unit):
         if ambiguous:
             continue
         # Anything immediately left of the expression must not be another sign, digit, paren, or negator.
-        if pos > 0 and (raw_left[pos - 1].isdigit() or raw_left[pos - 1] in _SIGN_CHARS or raw_left[pos - 1] in _AMBIGUOUS_LEFT):
+        if pos > 0 and (raw_left[pos - 1].isdigit() or raw_left[pos - 1] in _SIGN_CHARS or (raw_left[pos - 1] in _AMBIGUOUS_LEFT and not sep)):
             continue
 
         # Enforce sign consistency AND require any sign present in evidence to lie inside the cited quote.
@@ -139,7 +147,8 @@ def supports_amount(evidence, quote, value, unit):
         if not suffix or suffix.end() > end:
             continue
         right = evidence[suffix.end():].lstrip()
-        if right and right[0] not in "，,。；;、：:！!？?）)]】":
+        if (right and right[0] not in "，,。；;、：:！!？?）)]】"
+                and not re.match(r"(?:和|与|及|以及)\s*[-+−￥¥]?\d|[（(](?:(?:不?含(?:增值)?税|未税|除税)[）)]|其中[^()（）]{1,120}[）)])", right)):
             continue
         # Conservatively reject closing parenthesis if an unmatched opening paren preceded earlier in the same clause
         if right and right[0] in _CLOSE_PARENS:
@@ -148,8 +157,7 @@ def supports_amount(evidence, quote, value, unit):
             last_close = max(clause.rfind(")"), clause.rfind("）"))
             if last_open > last_close:
                 continue
-        return True
-    return False
+        yield match.start(), suffix.end()
 
 
 def read_fields(answer, fields, source):

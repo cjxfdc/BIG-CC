@@ -481,10 +481,17 @@ async function openArtifacts(rid = currentRoom) {
         ).join('') + `</section>`;
     };
     const displayRoundsList = roundsWithFiles.length ? roundsWithFiles : rounds.slice(0, 8);
+    const acceptedFiles = artifacts.filter(a=>a.dirId!=='@delivery').flatMap(a=>
+      a.versions.filter(v=>v.decisions?.find(d=>!d.superseded && !d.requiresConfirmation)?.decisionKind==='approve')
+        .map(v=>({id:v.id,path:a.path,hash:v.sha256,current:a.currentVersionId===v.id})));
     $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('跨空间总览', 'board')}
       ${fromDetail ? wbBtn('返回派单详情', 'detail', fromDetail.jobId, rid) : ''}${wbBtn('终稿与取消复核', 'final-audit', rid)}${wbBtn('刷新成果', 'artifacts', rid)}
       ${artifacts.length ? wbBtn('导出成果及拍板清单', 'export-artifacts') : ''}</div>
       <p class="wb-meta">${esc(room?.name || rid)}${source ? ' · 已选来源 #' + source.seq : ''}</p>
+      <section id="ev-review" aria-label="材料回查"></section>
+      <details id="wb-trials"><summary>三组答复盲评 · 费用与复核时间</summary>
+        <div role="status" class="ev-error"></div><div class="trial-body"></div>
+      </details>
       <div class="wb-actions" id="artFilter">${['全部','正文','文件','拍板','按轮次'].map((x,i)=>'<button data-filter="'+i+'">'+x+'</button>').join('')}</div>
       ${dirs.length ? `<section id="wb-output-folder">
         <div class="wb-actions"><strong>成果文件夹</strong><span class="wb-meta" id="wb-folder-count"></span>
@@ -514,6 +521,16 @@ async function openArtifacts(rid = currentRoom) {
             <strong>正式成果导出（仅放行已批准版本与完整必交项）</strong>
             <form class="wb-form" id="wb-formal-export-form">
               <label>导出目标绝对目录<input id="wb-export-dir" placeholder="例如：D:\\正式交付\\项目终稿" required></label>
+              <div class="wb-actions"><button type="button" id="wb-export-pick">选择文件夹</button></div>
+              <label>导出范围<select id="wb-export-mode"><option value="auto">按必交清单，未设必交项时按已批准文件</option>
+                <option value="selected">手动选定已批准的文件版本</option></select></label>
+              <div id="wb-export-approved" hidden>
+                <p class="wb-meta">已勾选当前留存稿中获批的版本。仍须包含全部必交项，通过关联回查。</p>
+                ${acceptedFiles.map(f=>`<label><span><input type="checkbox" value="${esc(f.id)}" ${f.current?'checked':''}>
+                  ${esc(f.path)} · ${f.current?'当前':'历史'} · ${esc(f.id.slice(-10))} · ${esc(f.hash.slice(0,12))}</span></label>`).join('') ||
+                  '<p class="wb-meta">当前没有已批准的文件版本。</p>'}
+              </div>
+              <label><span><input type="checkbox" id="wb-export-evidence"> 附带离线依据索引（含已关联原文、口径和文件摘要）</span></label>
               <div class="wb-actions"><button type="submit">正式导出已验收快照</button></div>
             </form>
             <div id="wb-export-result" class="wb-meta"></div>
@@ -569,6 +586,8 @@ async function openArtifacts(rid = currentRoom) {
       </form>` : '<p>在空间中添加映射目录后可登记文件。</p>'}
       </details>
       <div id="wb-output"></div>`;
+    initEvidenceReview($('#ev-review'), rid, artifacts);
+    initReviewTrials($('#wb-trials'), rid, artifacts);
     $('#artFilter').onclick=e=>{
       if(!e.target.dataset.filter)return;
       const i=Number(e.target.dataset.filter);
@@ -797,19 +816,36 @@ async function openArtifacts(rid = currentRoom) {
       };
     }
     if ($('#wb-formal-export-form')) {
+      const scope = $('#wb-export-mode'), choices = $('#wb-export-approved');
+      const result = $('#wb-export-result');
+      scope.onchange = () => {choices.hidden = scope.value!=='selected';};
+      $('#wb-export-pick').onclick = () => pickDirTo('wb-export-dir');
       $('#wb-formal-export-form').onsubmit = async (e) => {
         e.preventDefault();
+        const submit = e.currentTarget.querySelector('button[type=submit]');
+        if (submit.disabled) return;
+        const versionIds = scope.value==='selected' ?
+          [...choices.querySelectorAll('input:checked')].map(x=>x.value) : undefined;
+        if (versionIds && !versionIds.length) {
+          result.textContent = '请至少勾选一个已批准的文件版本。';
+          return;
+        }
+        submit.disabled = true;
+        result.textContent = '正在核对决定、必交项与关联依据…';
         try {
           const res = await wbPost('artifacts/export', {
-            roomId: rid,
+            roomId: rid, versionIds,
             targetDir: $('#wb-export-dir').value.trim(),
+            includeEvidence: $('#wb-export-evidence').checked,
           });
-          $('#wb-export-result').textContent = `正式导出成功（${res.manifest?.fileCount || 0} 份）：${res.manifestPath || ''}`;
+          if (!result.isConnected) return;
+          result.textContent = `正式导出成功（${res.manifest?.fileCount || 0} 份${res.manifest?.evidenceIndex ? '，含离线依据索引' : ''}）　${res.manifestPath || ''}`;
           toast('正式成果导出完成');
         } catch (err) {
-          $('#wb-export-result').textContent = '导出已阻止：' + err.message;
+          if (!result.isConnected) return;
+          result.textContent = '导出已阻止　' + err.message;
           toast(err.message);
-        }
+        } finally {submit.disabled = false;}
       };
     }
     if ($('#wb-safe-write-form')) {

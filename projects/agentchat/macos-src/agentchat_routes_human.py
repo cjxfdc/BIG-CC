@@ -107,6 +107,13 @@ def get_artifacts(self, server, store, p, q, body):
     if not store.room(rid):
         return self._send(404, {"error": "空间不存在"})
     try:
+        if p.endswith("/review-trials"):
+            from agentchat_review_trials import get
+            return self._send(200, get(store, rid, q.get("id", [""])[0]))
+        if p.endswith("/review-links"):
+            from agentchat_evidence_review import review_list, history
+            link = q.get("id", [""])[0]
+            return self._send(200, {"events": history(store, rid, link)} if link else review_list(store, rid))
         if p.endswith("/checklist"):
             return self._send(200, store.artifacts.list_delivery_items(rid, job_id=q.get("jobId", [""])[0]))
         if p.endswith("/outputs"):
@@ -681,7 +688,7 @@ def get_resilience(self, server, store, p, q, body):
     if p.endswith("/compat"):
         caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
         return self._send(200, res.evaluate_client_capabilities(
-            q.get("hostVersion", ["3.0.0.1"])[0],
+            q.get("hostVersion", ["3.0.0.2"])[0],
             q.get("clientKind", ["mobile"])[0],
             q.get("clientVersion", [""])[0],
             declared_caps=caps,
@@ -902,10 +909,24 @@ def post_artifacts_register(self, server, store, p, q, body):
                     job_id=str(body.get("jobId") or ""),
                     version_id=str(body.get("versionId") or ""),
                 )
+        elif p.endswith("/review-trials"):
+            from agentchat_review_trials import apply
+            result = apply(store, rid, body)
+            if body.get("action") != "sheet" and not result.get("idempotent"):
+                server_notify_refresh(server, rid)
+        elif p.endswith("/review-links"):
+            from agentchat_evidence_review import apply
+            result = apply(store, rid, body)
+            if body.get("action") not in ("preview", "previewSwap") and not result.get("idempotent"):
+                server_notify_refresh(server, rid)
         elif p.endswith("/export"):
+            if "versionIds" in body and (not isinstance(body["versionIds"], list) or not body["versionIds"]
+                    or not all(isinstance(v, str) and v.strip() for v in body["versionIds"])):
+                raise ArtifactError("请明确选择至少一个有效的已批准文件版本")
             result = store.artifacts.export_accepted(
                 rid, str(body.get("targetDir") or ""),
                 version_ids=body.get("versionIds") if isinstance(body.get("versionIds"), list) else None,
+                include_evidence=body.get("includeEvidence") is True,
             )
         elif p.endswith("/cross-compare"):
             import agentchat_resilience as _res_sw
@@ -2587,6 +2608,8 @@ GET = {
     '/api/human/artifacts/preview': get_artifacts,
     '/api/human/artifacts/outputs': get_artifacts,
     '/api/human/artifacts/inspect': get_artifacts,
+    '/api/human/artifacts/review-links': get_artifacts,
+    '/api/human/artifacts/review-trials': get_artifacts,
     '/api/human/artifacts/checklist': get_artifacts,
     '/api/human/final-delivery/preview': get_final_delivery_preview,
     '/api/human/final-delivery/audit': get_final_delivery_preview,
@@ -2630,6 +2653,8 @@ POST = {
     '/api/human/artifacts/register': post_artifacts_register,
     '/api/human/artifacts/open': post_artifacts_register,
     '/api/human/artifacts/decide': post_artifacts_register,
+    '/api/human/artifacts/review-links': post_artifacts_register,
+    '/api/human/artifacts/review-trials': post_artifacts_register,
     '/api/human/artifacts/checklist': post_artifacts_register,
     '/api/human/artifacts/export': post_artifacts_register,
     '/api/human/artifacts/cross-compare': post_artifacts_register,

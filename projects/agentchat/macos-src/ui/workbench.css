@@ -207,7 +207,7 @@ html[data-kind=warm] #workbench::backdrop {
 #workbench textarea:focus {
   box-shadow: 0 0 0 3px var(--accent-soft), inset 0 0 0 1px var(--accent);
 }
-.wb-artifact {
+.wb-artifact, #wb-trials {
   margin-bottom: 12px;
   border: none;
   background: var(--panel, var(--seg-bg));
@@ -215,9 +215,9 @@ html[data-kind=warm] #workbench::backdrop {
   padding: 11px 14px;
   border-radius: 11px;
 }
-.wb-artifact summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
-.wb-artifact article { padding: 9px 0; border-top: 1px solid var(--hairline, var(--line)); }
-.wb-artifact article:first-of-type { margin-top: 9px; }
+.wb-artifact summary, #wb-trials summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
+.wb-artifact article, #wb-trials article { padding: 9px 0; border-top: 1px solid var(--hairline, var(--line)); }
+.wb-artifact article:first-of-type, #wb-trials article:first-of-type { margin-top: 9px; }
 .wb-preview {
   width: 100%;
   height: min(52vh, 540px);
@@ -437,3 +437,49 @@ html[data-kind=warm] #workbench::backdrop {
   border-radius: 8px;
   font-size: 12.5px;
 }
+
+/* 材料回查 */
+#ev-review { margin: 12px 0; padding: 13px 15px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel, var(--bg)); font-size: 13px; line-height: 1.55; }
+.ev-top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.ev-top > strong { font-size: 14px; }
+.ev-top > span, .ev-top > strong:only-of-type + button { margin-right: auto; }
+#ev-review .ev-tabs { margin-top: 10px; }
+#ev-review .ev-tabs [aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+#ev-review .ev-card, #ev-review .ev-editor:not(:empty), #ev-review .ev-history details {
+  border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.ev-card .ev-status { color: var(--ink2); font-size: 12px; }
+.ev-card[data-status=review] .ev-status, .ev-card[data-status=blocked] .ev-status, .ev-error, .ev-reason {
+  color: var(--danger, #c95131); font-weight: 600; }
+.ev-reason { margin: 5px 0; }
+.ev-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 6px 0 9px; }
+.ev-pair > div { min-width: 0; display: grid; align-content: start; gap: 4px; }
+.ev-pair small { color: var(--ink2); font-size: 12px; }
+.ev-point { background: var(--panel2, var(--bg)); border-radius: 8px; padding: 9px 11px; overflow-wrap: anywhere; min-width: 0; }
+.ev-point b { font-size: 12px; }
+.ev-quote { margin-top: 5px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+#ev-review .wb-form label, #ev-review .wb-form select { min-width: 0; width: 100%; }
+#ev-review .wb-form input:not([type=checkbox]) { max-width: 100%; }
+#ev-review button[type=submit] { background: var(--btn-primary); color: var(--btn-primary-ink); }
+@media (max-width: 680px) { .ev-pair { grid-template-columns: minmax(0, 1fr); } }
+
+/* 匿名评审与单助手基准 */
+#wb-trials { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; scroll-margin-top: 12px; }
+#wb-trials[open] > summary { margin-bottom: 12px; }
+#wb-trials p { margin: 8px 0; }
+#wb-trials .wb-form label, #wb-trials .wb-form select, #wb-trials .wb-form input:not([type=checkbox]) {
+  min-width: 0; max-width: 100%; width: 100%; }
+#wb-trials .wb-form { grid-template-columns: minmax(0,1fr); }
+#wb-trials .trial-group { padding: 9px 0 0; border-top: 1px solid var(--line); }
+#wb-trials .trial-group strong { display:block; margin-bottom: 4px; }
+#wb-trials .trial-input { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+#wb-trials .trial-input > input { max-width: 100%; }
+#wb-trials .trial-text { padding: 10px 0; }
+#wb-trials .trial-text summary { font-size: 13px; }
+#wb-trials .trial-result, #wb-trials .ev-quote {
+  min-width: 0; padding: 12px; border-radius: 8px; background: var(--panel2, var(--bg)); }
+#wb-trials h4 { margin: 4px 0 10px; color: var(--ink); font-size: 14px; }
+#wb-trials .trial-result strong, #wb-trials .trial-conclusion { font-weight: 600; color: var(--accent); }
+#wb-trials .trial-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin: 12px 0; }
+#wb-trials button[type=submit], #wb-trials [data-trial=local] { background:var(--btn-primary); color:var(--btn-primary-ink); }
+@media (max-width: 700px) { #wb-trials .trial-grid { grid-template-columns: minmax(0,1fr); } }

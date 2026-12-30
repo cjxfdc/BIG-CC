@@ -4262,16 +4262,32 @@
       const caps = getRoomCaps(rid);
       const rep = job.report || {};
       const pref = job.preferences || {};
-      const decHtml = (job.decisions || []).map((d) =>
-        `<div class="card"><strong>${d.answer ? "已拍板" : "【待拍板】"} ${esc(d.question)}</strong>` +
-        (d.answer
-          ? `<div class="meta">结果：${esc(d.answer)}</div>`
-          : (caps.has("decide")
-            ? `<div class="row-gap">${(d.options || []).map((o) =>
-                `<button type="button" class="sm-btn primary" data-decide="${esc(rid)}|${esc(job.jobId)}|${esc(d.id)}|${esc(o)}">${esc(o)}</button>`
-              ).join("")}</div><div class="meta">拍板后记录决定并按规则放行后继任务。</div>`
-            : '<div class="meta">当前设备无拍板权限，请在电脑端操作。</div>')) + `</div>`
-      ).join("");
+      const decHtml = (job.decisions || []).map(d => {
+        const e = d.evidence;
+        const excerpts = new Map();
+        for (const entry of e?.entries || []) {
+          if (entry.original) excerpts.set(entry.location,entry);
+        }
+        const proof = e ? `<div class="mob-proof">
+          <div class="meta">${esc(e.status)} · 依据版本 ${esc(e.versionId.slice(-10))}</div>
+          ${[...excerpts.values()].map(v=>`<div class="preview-pre"><strong>留存原文 · ${esc(v.location)}</strong><br>${esc(v.original)}${v.originalTruncated?'…（原文较长，请查看完整留存版）':''}</div>`).join('')}
+          <div class="row-gap"><button type="button" class="sm-btn" data-preview-art="${esc(rid)}:${esc(e.versionId)}">查看留存版</button></div>
+          ${e.entries.map(v=>`<div class="meta">${esc(v.agentName)} · ${esc(v.value+v.unit)} · ${esc(v.basis)} · ${esc(v.location)}</div>
+            <div>引文　${esc(v.quote || '未提供')}</div>`).join('')}
+          <details><summary>查看核对原因</summary><div class="meta">${esc(e.reason)}</div></details>
+        </div>` : '';
+        const decide = `data-decide="${esc(rid)}|${esc(job.jobId)}|${esc(d.id)}" data-pack="${esc(e?.packHash || '')}"`;
+        const actions = d.answer
+          ? `<div class="meta">电脑已收到决定 · ${esc(d.answer)}</div>`
+          : (caps.has("decide") && caps.has("write"))
+            ? (e ? `<label>人工核定口径与依据<textarea rows="2" maxlength="200" class="manual-evidence" placeholder="例如，采用含税口径，依据第 2 段"></textarea></label>
+              <div class="row-gap"><button type="button" class="sm-btn primary" ${decide} data-manual="yes">提交人工决定</button></div>` : '') +
+              `<div class="row-gap">${(d.options || []).map(o =>
+                `<button type="button" class="sm-btn" ${decide} data-choice="${esc(o)}">${esc(o)}</button>`
+              ).join('')}</div><div class="meta">提交后电脑记录决定，下游开工状态另行核实。</div>`
+            : '<div class="meta">当前设备无拍板权限，请在电脑端操作。</div>';
+        return `<div class="card"><strong>${d.answer?'已拍板':'【待拍板】'} ${esc(d.question)}</strong>${proof}${actions}</div>`;
+      }).join("");
 
       const bodyForm = job.subState === "awaiting_human_body"
         ? (caps.has("decide")
@@ -6156,14 +6172,18 @@
     }
     if (el.dataset.decide) {
       if (st.resolvingJobBusy) return;
-      const [rid, jid, did, choice] = el.dataset.decide.split("|");
+      const [rid, jid, did] = el.dataset.decide.split("|");
+      const manual = el.dataset.manual === 'yes';
+      const choice = manual ? el.closest('.card').querySelector('.manual-evidence').value.trim() : el.dataset.choice;
+      if (!choice) return showNotice("请填写人工核定的口径与依据。");
       const myEpoch = st.authEpoch;
       const myDevId = st.device?.id || "";
       const stillValid = () => st.authEpoch === myEpoch && (st.device?.id || "") === myDevId && hasSpace(rid);
       const url = `/spaces/${rid}/decisions/${encodeURIComponent(did)}`;
       const existing = loadPendingActionOp(rid, jid);
-      const oid = (existing && existing.url === url && existing.body?.choice === choice) ? existing.operationId : opId();
-      const payload = { operationId: oid, jobId: jid, choice };
+      if (existing) return showNotice("上次操作尚待核实，请先查原单并续办。");
+      const oid = opId();
+      const payload = {operationId:oid, jobId:jid, choice, manual, packHash:el.dataset.pack || ""};
       savePendingActionOp(rid, jid, { operationId: oid, rid, jobId: jid, kind: "decision", url, body: payload, createdAt: Date.now() });
       st.resolvingJobBusy = true;
       try {
@@ -6171,7 +6191,7 @@
         if (!stillValid()) return;
         clearPendingActionOp(rid, jid);
         const downNote = res?.downstreamStarted ? " · 下游已开工" : " · 下游暂未开工";
-        showNotice("已收到拍板决定" + downNote);
+        showNotice((res?.decisionReceived ? "电脑已收到拍板决定" : "需核对电脑回执") + downNote);
         await openJobSheet(rid, jid);
         await refresh();
       } catch (err) {

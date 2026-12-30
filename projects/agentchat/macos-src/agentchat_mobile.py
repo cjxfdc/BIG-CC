@@ -2118,6 +2118,12 @@ class MobileGateway:
         with self.store.lock:
             # Re-verify view access after read_jobs outside lock (TOCTOU guard)
             self._access_in_tx(token, rid, "view")
+        if job.get("taskView") and job.get("decisions"):
+            from agentchat_scheduler import decision_evidence
+            for d in job["decisions"]:
+                proof = decision_evidence(job.get("verification"), d["id"])
+                if proof:
+                    d["evidence"] = proof
         return {"job": self._strip_host_paths(job)}
 
     def list_outputs(self, token, rid):
@@ -2735,7 +2741,10 @@ class MobileGateway:
         with self.store.lock:
             self._access_in_tx(token, rid, "view")
             self.store.conn.commit()
-        return self._strip_host_paths({"cards": build_decision_cards(self.store, rid), "lastSyncedAt": self._now_ms()})
+        cards = build_decision_cards(self.store, rid)
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
+        return self._strip_host_paths({"cards": cards, "lastSyncedAt": self._now_ms()})
 
     def notifications(self, token, *, lock_screen=False):
         """90-05 / 90-T2 / 90-T3: 仅返回已授权空间去重合并后的通知，锁屏默认隐藏正文。"""
@@ -3045,6 +3054,9 @@ class MobileGateway:
             job_id = field(data, "jobId", 100)
             choice = field(data, "choice", 200)
             fp_obj.update(jobId=job_id, decisionId=target_id, choice=choice)
+            pack_hash = field(data, "packHash", 80, required=False)
+            if pack_hash:
+                fp_obj.update(packHash=pack_hash, manual=data.get("manual") is True)
         elif action == "artifact_decide":
             version_id = field(data, "versionId", 100)
             note_txt = field(data, "text", 4000, required=False)
@@ -3317,6 +3329,10 @@ class MobileGateway:
                     req_caps = ["write", "decide"]
                     self._access_in_tx(token, rid, req_caps, active=True)
                     conn.execute("INSERT OR IGNORE INTO room_collaboration(room_id) VALUES(?)", (rid,))
+                    if pack_hash:
+                        check = self.store.collaboration.check_decision(job_id, target_id)
+                        if not check or check.get("roomId") != rid or (check.get("excerptPack") or {}).get("packHash") != pack_hash:
+                            raise MobileError(409, "stale_evidence", "依据版本与本次核对不符，请刷新拍板卡")
                     res_d = self.store.collaboration._decide(
                         rid, self.store.collaboration._row(rid),
                         {"jobId": job_id, "decisionId": target_id, "choice": choice, "manual": bool(data.get("manual"))})

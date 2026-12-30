@@ -639,8 +639,8 @@ def extract_xlsx_evidence(path, *, sheet=None, cell_range=None, header_row=1, ke
 
             calc_pr = wb_root.find(f".//{X_NS}calcPr")
             full_calc_on_load = bool(calc_pr is not None and calc_pr.attrib.get("fullCalcOnLoad") in ("1", "true", "True"))
-            if full_calc_on_load:
-                warnings.append("工作簿标记了打开时全量重算（fullCalcOnLoad），所有公式缓存值存在过期风险")
+            # A recalc flag is about cached formula results, not a failure to read literal cells.
+            recalc_warning = "工作簿标记了打开时全量重算（fullCalcOnLoad），所有公式缓存值存在过期风险"
 
             # Shared strings
             shared_strings = []
@@ -808,12 +808,14 @@ def extract_xlsx_evidence(path, *, sheet=None, cell_range=None, header_row=1, ke
                         u_r, c_r = infer_unit_from_text_or_fmt("", row_lbl)
                         unit_fmt = unit_fmt or u_r
                         cur_fmt = cur_fmt or c_r
+                    unit_ref = ""
                     # Check adjacent column (e.g. unit column) in same row if header mentions 单位
                     if not unit_fmt:
                         for uc_i, uh in col_headers.items():
                             if "单位" in uh and (r_n, uc_i) in raw_grid:
                                 u_adj, c_adj = infer_unit_from_text_or_fmt("", raw_grid[(r_n, uc_i)]["raw"])
                                 if u_adj:
+                                    unit_ref = raw_grid[(r_n, uc_i)]["coord"]
                                     unit_fmt = u_adj
                                     cur_fmt = cur_fmt or c_adj
                                     break
@@ -866,6 +868,7 @@ def extract_xlsx_evidence(path, *, sheet=None, cell_range=None, header_row=1, ke
                         "unit": parsed["unit"] if parsed else unit_fmt,
                         "currency": parsed["currency"] if parsed else cur_fmt,
                         "value": parsed["value"] if parsed else "",
+                        "unitRef": unit_ref,
                         "mergedRef": merge_ref,
                         "unverifiedCodes": codes,
                         "unverifiedReason": "；".join(reasons),
@@ -956,7 +959,9 @@ def extract_xlsx_evidence(path, *, sheet=None, cell_range=None, header_row=1, ke
         "evidence": evidence,
         "sheets": sheets_meta,
         "sheetNames": [s["name"] for s in sheets_meta],
-        "warnings": list(dict.fromkeys(warnings)),
+        "extractionWarnings": list(dict.fromkeys(warnings)),
+        "warnings": ([recalc_warning] if full_calc_on_load and any(
+            cell["hasFormula"] for cell in cells.values()) else []) + list(dict.fromkeys(warnings)),
         "unverifiedItems": unverified,
         "downgradeGuidance": downgrade,
         "limits": {

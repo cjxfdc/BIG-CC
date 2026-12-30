@@ -7,6 +7,7 @@ import secrets
 import time
 
 from agentchat_comparison import extract
+from agentchat_artifacts import revision_of
 
 
 def _now_ms():
@@ -102,10 +103,16 @@ def create_issue_in_tx(store, rid, body):
     impact = _clean(body.get("impact"), 500)
     requirement = _clean(body.get("requirement"), 1000)
     owner_id = _clean(body.get("ownerId"), 80)
+    if len(str(body.get("requirement") or "").strip()) > 1000:
+        raise ValueError("整改要求超过 1000 字，请拆分后重新提交")
     if not requirement:
         raise ValueError("整改要求不能为空")
+    original = ("", "")
     if version_id:
-        store.artifacts.file(rid, version_id)
+        path = store.artifacts.file(rid, version_id)
+        if loc_key and quote:
+            original = extract(path)[0].get(loc_key, ("", ""))
+    target = _change_target(requirement, quote, original[1], original[0])
     if owner_id and not any(m["id"] == owner_id for m in store.members(rid)):
         raise ValueError("责任人不属于当前空间成员")
 
@@ -119,7 +126,8 @@ def create_issue_in_tx(store, rid, body):
     iid = "iss_" + secrets.token_hex(8)
     hist = [{
         "at": now, "action": "created", "versionId": version_id,
-        "locationKey": loc_key, "quote": quote,
+        "target": _target_record(target),
+        "locationKey": loc_key, "quote": quote, "revisionSeq": revision_of(conn, version_id),
     }]
     conn.execute(
         "INSERT INTO remediation_issues(id,room_id,batch_id,issue_no,version_id,location_key,quote,"
@@ -191,7 +199,8 @@ def migrate_issue_in_tx(store, rid, issue_id, new_version_id, *, relocated_key="
         "at": now, "action": "migrated",
         "fromVersionId": cur["versionId"], "fromLocationKey": cur["locationKey"], "fromQuote": cur["quote"],
         "toVersionId": new_version_id, "toLocationKey": target_key,
-        "needsRelocation": needs_reloc,
+        "needsRelocation": needs_reloc, "revisionSeq": revision_of(conn, new_version_id),
+        "relocated": bool(relocated_key),
     })
     conn.execute(
         "UPDATE remediation_issues SET version_id=?, location_key=?, quote=?, needs_relocation=?, "
@@ -201,166 +210,74 @@ def migrate_issue_in_tx(store, rid, issue_id, new_version_id, *, relocated_key="
     return _read_issue(conn, rid, issue_id)
 
 
-_VALUE_CHANGE_VERBS = (
-    r"(?:改为|改成|改至|修改为|修改成|调整为|调整成|调至|调增为|调减为|上调为|下调为|"
-    r"核增为|核减为|更正为|更正成|修正为|修正成|变更为|变更成|更新为|更新成|换成|换为|替换为|应为|须为)"
-)
-_VALUE_CHANGE_PATTERNS = (
-    re.compile(r"(?:把|将|由|从)\s*(.+?)\s*" + _VALUE_CHANGE_VERBS + r"\s*(.+?)(?:[。，,;；！!]|$)"),
-    re.compile(_VALUE_CHANGE_VERBS + r"\s*(.+?)(?:[。，,;；！!]|$)"),
-)
-
-
 def _norm_ws(s):
     return re.sub(r"\s+", " ", str(s or "").strip())
 
 
-def _extract_value_change_target(requirement):
-    """识别改值类整改要求中的目标金额/数值（如“把 1280 万元改为 1320 万元”）。"""
-    from agentchat_office_evidence import parse_number_and_unit, _MONEY_UNIT_SCALE
-    req = str(requirement or "").strip()
-    if not req:
-        return None
-    target_seg = ""
-    for pat in _VALUE_CHANGE_PATTERNS:
-        m = pat.search(req)
-        if m:
-            target_seg = m.group(m.lastindex).strip()
-            break
-    if not target_seg:
-        return None
-    parsed = parse_number_and_unit(target_seg)
-    if not parsed:
-        return None
-    if parsed["unit"] in _MONEY_UNIT_SCALE:
-        norm_key = (parsed["decimal"] * _MONEY_UNIT_SCALE[parsed["unit"]], "元", parsed["currency"] or "CNY")
-    else:
-        norm_key = (parsed["decimal"], parsed["unit"], parsed["currency"] or "")
-    return {"raw": parsed["rawToken"], "parsed": parsed, "normKey": norm_key}
+def _change_target(requirement, orig_quote, original="", label=""):
+    """Parse an exact change request. A failed numerical parse is not a non-numeric task."""
+    from agentchat_amount_context import amounts, normalize, numeric_key, subject, tokens, _CHANGE, _PHASE
+
+    req = normalize(requirement)
+    # A direction to retire the old value is distinct from a negated proposed change.
+    req = re.sub(r"[,，;；。]\s*不得再?沿用原(?:数值|数|值|金额)\s*[。！!]?$", "", req)
+    values = list(tokens(req))
+    vague = {"reason": "无法唯一确定目标数值、单位或口径，请拆分要求并人工复核"}
+    if not values:
+        if re.search(r"\d|[零〇一二三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+(?:元|圆|%|吨|天|件)", _PHASE.sub("", req)):
+            return vague
+        return {}
+    if (len(values) > 2 or any(t.reason for t in values)
+            or re.search(r"不得|不应|并非|不要|禁止|至少|至多|上限|下限|不低于|不超过|以上|以下|左右|约为|大约|或者|[~～±]|"
+                         r"否决|取消|驳回|撤销|拒绝|不采[用纳]|不建议|尚未|未获|未批|暂缓|拟议|是否|[？?]|不予|不再|无需|毋须|勿|严禁", req)):
+        return vague
+    target = values[-1]
+    former = None
+    # Only assign a previous value when the relation and direction are explicit.
+    if len(values) == 2:
+        former = values[0]
+        gap = req[former.end:target.start]
+        if (re.fullmatch(r"\s*[,，]?\s*而非\s*", gap)
+                and re.search(_CHANGE + r"\s*(?:人民币)?\s*$", req[:former.start])):
+            former, target = target, former
+        elif not (re.search(_CHANGE + r"\s*(?:人民币)?\s*$", gap) or
+                  (re.search(r"原值|原为|原金额|原数|此前|原批复", req[:former.start])
+                   and re.fullmatch(r"\s*[，,;；]?\s*(?:请|应|须)?(?:按|以|采用)\s*(?:人民币)?\s*", gap)
+                   and re.search(r"重列|改列|列示|填报|为准|入账", req[target.end:]))):
+            return vague
+    if len(values) == 1 and not re.search(_CHANGE + r"|须为|应为|应是|采用|以|按|列示|核定|订正|更改|修订|填报|统一为|目标|写为|更新|修正|改用|确认", req):
+        return vague
+    if re.search(r"或|至|改为|调整为|而非|有误|错误|不对|作废|否决|不正确", req[values[-1].end:]):
+        return vague
+    remaining = req
+    for t in reversed(values):
+        remaining = remaining[:t.start] + " " + remaining[t.end:]
+    if re.search(r"\d", _PHASE.sub("", re.sub(r"(?:19|20)\d\d年(?:度|[01]?\d月)?", "", remaining))):
+        return vague
+    old = original or orig_quote
+    pos = old.find(orig_quote)
+    if pos < 0 or not orig_quote or old.find(orig_quote, pos+1) >= 0:
+        return vague
+    wanted = subject(req)
+    old_rows = [r for r in amounts(old, label) if pos <= r.start and r.end <= pos+len(orig_quote) and not r.old]
+    relevant = [r for r in old_rows if not r.reason and (not wanted.name or wanted.name == r.owner.name)
+                and "?" not in wanted.merge(r.owner).parts()]
+    if len(relevant) != 1:
+        return vague
+    original_row = relevant[0]
+    wanted = wanted.merge(original_row.owner)
+    if not wanted.name or "?" in wanted.parts():
+        return vague
+    if former and numeric_key(former.parsed) != numeric_key(original_row.parsed):
+        return {"reason": "整改要求中的原值与问题版本不符，请人工复核"}
+    parsed = target.parsed
+    return {"raw": parsed["rawToken"], "value": parsed["value"], "unit": parsed["unit"],
+            "currency": numeric_key(parsed)[2], "subject": wanted.label(), "scope": wanted.name,
+            "tax": wanted.tax, "phase": wanted.phase, "period": wanted.period, "key": numeric_key(parsed)}
 
 
-def _extract_target_subject(requirement, orig_quote=""):
-    """从整改要求或整改前原句提取目标科目名称（如“总投资”），防止用错误科目/字段的同值金额蒙混关单。"""
-    from agentchat_adjudication import _find_scopes_with_pos, _extract_local_subject
-    for text in (requirement, orig_quote):
-        s = str(text or "").strip()
-        if not s:
-            continue
-        hits = _find_scopes_with_pos(s)
-        if hits:
-            return hits[0][2]
-    # 若原句有“<科目>：1280万元”形式但不在固定词表内，兜底提取原句首个金额左侧的本地科目
-    from agentchat_office_evidence import _AMOUNT_RE
-    s_orig = str(orig_quote or "").strip()
-    if s_orig:
-        m = _AMOUNT_RE.search(s_orig)
-        if m:
-            subj = _extract_local_subject(s_orig[:m.start()])
-            if subj:
-                return subj
-    return ""
-
-
-_TRANSITION_OLD_TO_NEW_RE = re.compile(
-    r"(?:由|从)\s*([^，,。；;\n]{1,32}?)\s*"
-    r"(?:调整为|下调为|上调为|调减为|调增为|核减为|核增为|修改为|变更为|更正为|修正为|改为|减为|增为|降至|升至|调至|变为|改成|换为)"
-    r"\s*([^，,。；;\n]{1,32})"
-)
-_OLD_NEW_PAIR_RE = re.compile(
-    r"原(?:为|系|是|来|本|值|定)?\s*([^，,。；;\n]{1,32}?)\s*[，,；;\s]+\s*"
-    r"(?:现(?:调整为|下调为|上调为|修改为|变更为|更正为|改为|为|是)?|调整为|下调为|上调为|修改为|变更为|更正为|改为|核定为)"
-    r"\s*([^，,。；;\n]{1,32})"
-)
-
-
-def _collect_transition_spans(full_line):
-    """识别整行中的“由/从 旧值 调整/下调为 新值”及“原为 旧值，现为 新值”，返回 (old_spans, new_spans_with_trans_start)。"""
-    old_spans = []
-    new_spans = []
-    s = str(full_line or "")
-    for pat in (_TRANSITION_OLD_TO_NEW_RE, _OLD_NEW_PAIR_RE):
-        for m in pat.finditer(s):
-            old_spans.append((m.start(1), m.end(1)))
-            new_spans.append((m.start(2), m.end(2), m.start()))
-    return old_spans, new_spans
-
-
-def _quote_contains_target(text, target_info, target_subject="", full_line=""):
-    """R03: 基于留存原文整行与上下文核验目标数值；拒绝截短引文错归属、调整前旧值与无法确认归属的证据。"""
-    from agentchat_office_evidence import _AMOUNT_RE, parse_number_and_unit, _MONEY_UNIT_SCALE
-    from agentchat_adjudication import (
-        _CLAUSE_SPLIT_RE, _extract_local_subject, _subject_matches_target, _resolve_parallel_subject,
-    )
-    want_key = target_info["normKey"]
-    want_dec = target_info["parsed"]["decimal"]
-    want_unit = target_info["parsed"]["unit"]
-    q_s = str(text or "")
-    ctx = str(full_line or q_s)
-
-    # 定位引文在留存整行中的所有出现区间（防止只看截短引文丢掉左侧真实科目或变更前后文）
-    q_spans = []
-    if q_s and q_s in ctx:
-        idx = 0
-        while True:
-            pos = ctx.find(q_s, idx)
-            if pos < 0:
-                break
-            q_spans.append((pos, pos + len(q_s)))
-            idx = pos + 1
-    else:
-        q_spans = [(0, len(ctx))]
-
-    old_spans, new_spans = _collect_transition_spans(ctx)
-
-    for m in _AMOUNT_RE.finditer(ctx):
-        # 仅考察落入用户提交引文区间内的金额
-        if not any(qs <= m.start() and m.end() <= qe for qs, qe in q_spans):
-            continue
-        p = parse_number_and_unit(m.group(0))
-        if not p:
-            continue
-        if p["unit"] in _MONEY_UNIT_SCALE:
-            k = (p["decimal"] * _MONEY_UNIT_SCALE[p["unit"]], "元", p["currency"] or "CNY")
-        else:
-            k = (p["decimal"], p["unit"], p["currency"] or "")
-        matched_val = (k == want_key) or (not want_unit and p["decimal"] == want_dec)
-        if not matched_val:
-            continue
-
-        # 1) 若该数值落在“由/从 <旧值> 调整/下调为 <新值>”或“原为 <旧值>”的旧值区间，绝不视为变更后当前值！
-        if any(os_ <= m.start() and m.end() <= oe_ for os_, oe_ in old_spans):
-            continue
-
-        # 2) 解析该金额在留存整行中的真实归属科目（优先并列“分别为”映射，再看变更句前主语，再看当前分句主语）
-        par = _resolve_parallel_subject(ctx, m.start(), m.end())
-        if par is not None:
-            p_kind, p_val = par
-            if p_kind == "ambiguous":
-                continue
-            gov = p_val
-        else:
-            trans_anchor = None
-            for ns_, ne_, t_start in new_spans:
-                if ns_ <= m.start() and m.end() <= ne_:
-                    trans_anchor = t_start
-                    break
-            search_end = trans_anchor if trans_anchor is not None else m.start()
-            clause_start = 0
-            for sep in _CLAUSE_SPLIT_RE.finditer(ctx, 0, search_end):
-                clause_start = sep.end()
-            left_in_clause = ctx[clause_start:search_end]
-            gov = _extract_local_subject(left_in_clause)
-
-        if target_subject:
-            # 必须能从留存原文明确归属到目标科目（无法确认归属的孤立数字或错科目均拒绝）
-            if not gov or not _subject_matches_target(gov, target_subject, target_subject):
-                continue
-            # 防止恶意提交不含主语的纯数字短引文（例如留存行有多个字段或变更句，仅截短传“1320 万元”）
-            q_stripped = q_s.strip()
-            if len(q_stripped) <= len(m.group(0).strip()) + 2 and target_subject not in q_stripped:
-                continue
-        return True
-    return False
+def _target_record(target):
+    return {k: v for k, v in target.items() if k != "key"}
 
 
 def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=True):
@@ -369,6 +286,8 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
         raise PermissionError("仅获授权审校/负责人可执行关闭放行")
     conn = store.conn
     cur = _read_issue(conn, rid, issue_id)
+    if cur["status"] != "open":
+        raise ValueError("问题已处理，请刷新查看已留存的决定")
     if cur["needsRelocation"]:
         raise ValueError("问题位置在新版中尚未人工重定位，禁止关闭")
     ev_vid = _clean(body.get("verifiedVersionId"), 80)
@@ -379,7 +298,7 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
         raise ValueError("整改说明不能代替关闭证据，必须提供经核验的新版文件版本、定位及原文证据")
     # 校验关闭证据真实存在于对应留存快照的对应位置
     v_path = store.artifacts.file(rid, ev_vid)
-    items, _, _ = extract(v_path)
+    items, _, warnings = extract(v_path)
     if ev_loc not in items or ev_quote not in items[ev_loc][1]:
         raise ValueError("所提供的关闭证据与留存版本原文不符，已拒绝关闭")
 
@@ -392,37 +311,68 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
     norm_ev = _norm_ws(ev_quote)
     norm_line = _norm_ws(items[ev_loc][1])
 
-    # 1) 校验关闭证据属于同一逻辑成果文件（以问题当前绑定版本为准，支持显式跨版迁移后的新文件名，防止用未迁移的无关文件冒充关单）
-    bound_vid = str(cur.get("versionId") or orig_vid or "").strip()
-    if bound_vid:
-        bound_art = conn.execute("SELECT artifact_id FROM work_versions WHERE id=?", (bound_vid,)).fetchone()
-        ev_art = conn.execute("SELECT artifact_id FROM work_versions WHERE id=?", (ev_vid,)).fetchone()
-        if bound_art and ev_art and bound_art[0] != ev_art[0]:
-            raise ValueError("关闭证据须来自原问题所属同一成果文件（或已显式迁移的目标文件）的后续留存版本，不得使用其他无关文件关单")
+    # The issue may be filed after later drafts were registered. Bind it to the
+    # problem revision, not the issue creation time or a deduplicated blob's mtime.
+    bound_vid = cur["versionId"]
+    start = created_rec.get("revisionSeq") or revision_of(conn, orig_vid)
+    if not orig_vid or not bound_vid or not start or not orig_loc or not orig_quote:
+        raise ValueError("缺少问题版本的修订顺序或原文定位，无法核实变化，请人工复核")
+    original = store.artifacts.file(rid, orig_vid)
+    before, _, before_warnings = extract(original)
+    if orig_loc not in before or orig_quote not in before[orig_loc][1] or before_warnings or warnings:
+        raise ValueError("问题原文不符或材料未能完整提取，请人工复核后再关闭")
+    if ev_loc != cur["locationKey"]:
+        raise ValueError("证据位置已变化，请先迁移问题并人工重定位")
+    original_art = store.artifacts._version(rid, orig_vid)[0]
+    bound_art = store.artifacts._version(rid, bound_vid)[0]
+    ev_art = store.artifacts._version(rid, ev_vid)[0]
+    migration = next((h for h in reversed(cur["history"]) if h["action"] == "migrated"), {})
+    if ev_art != bound_art or (ev_art != original_art and not migration.get("relocated")):
+        raise ValueError("请使用同一成果的后续修订。跨文件时须显式迁移并人工重定位")
+    current = conn.execute(
+        "SELECT version_id FROM work_current_versions WHERE artifact_id=?", (ev_art,)
+    ).fetchone()
+    seq = revision_of(conn, ev_vid)
+    if conn.execute("SELECT 1 FROM work_artifact_revisions WHERE seq=? AND origin='baseline'", (seq,)).fetchone():
+        raise ValueError("升级前仅保留快照，无法证明修订顺序。请登记实际修改后的稿件或人工复核")
+    if (not current or current[0] != ev_vid or ev_vid == orig_vid or seq <= start
+            or seq < migration.get("revisionSeq", 0)):
+        raise ValueError("证据须为问题版本之后的当前修订，旧稿须恢复并重新登记后再核实")
+    if store.artifacts.working_status(rid, ev_vid)["state"] not in ("same", "delivery"):
+        raise ValueError("工作原件已变化或无法读取，请重新登记并核对最新版本")
+    if norm_ev == norm_orig or norm_line == _norm_ws(before[orig_loc][1]):
+        raise ValueError("原文未变化，问题仍待整改。请核实新版或另行记录人工豁免")
 
-    # 2) 原句完全未变拒绝关单
-    if norm_orig and (norm_ev == norm_orig or (ev_vid == orig_vid and ev_loc == orig_loc and norm_line == norm_orig)):
-        raise ValueError("关闭证据与整改前原句完全一致，未能证明目标已变化，问题仍待整改；若确需豁免请使用人工豁免接口另行记录")
-
-    # 3) 同一不可变旧版本（含引用同一旧版其他行）不可证明文档已修改
-    if orig_vid and ev_vid == orig_vid:
-        raise ValueError("关闭证据须来自修改后的新留存版本，同一旧版本（含其他行）不可直接关单；若确需豁免请使用人工豁免接口另行记录")
-
-    # 4) 改值类问题：基于留存原文整行及上下文核验目标数值（防截短引文、错科目与调整前旧值蒙混关单）
-    target_info = _extract_value_change_target(cur.get("requirement"))
-    if target_info is not None:
-        target_subject = _extract_target_subject(cur.get("requirement"), orig_quote)
-        if not _quote_contains_target(ev_quote, target_info, target_subject=target_subject, full_line=items[ev_loc][1]):
-            subj_tip = f"（目标科目「{target_subject}」）" if target_subject else ""
-            raise ValueError(
-                f"关闭证据未体现目标数值变化{subj_tip}（要求改为「{target_info['raw']}」，短引文、调整前旧值及无法确认归属的证据不得自动关单），问题仍待整改；若确需豁免请另行记录人工豁免"
-            )
+    from agentchat_amount_context import check_context, Subject
+    target = _change_target(cur["requirement"], orig_quote, before[orig_loc][1], before[orig_loc][0])
+    if target.get("reason"):
+        raise ValueError(target["reason"] + "，问题保持待处理")
+    if not target and re.search(r"金额|数额|投资|单价|费用|工程费|合同价|成本|利润|收入|资本金", cur["requirement"]):
+        # Without an exact amount, an authorized person can still attest to a real change.
+        # Never allow a moved comma, a different item or a rewording of the same amount.
+        from agentchat_amount_context import amounts, numeric_key, subject
+        prior_rows = [r for r in amounts(orig_quote) if not r.old and not r.reason]
+        if len(prior_rows) != 1 or not prior_rows[0].owner.name:
+            raise ValueError("未明确目标金额，且问题科目无法唯一定位，请人工复核")
+        expected = prior_rows[0].owner.merge(subject(cur["requirement"]))
+        candidates = [r for r in amounts(ev_quote) if not r.old and expected.accepts(r.owner)]
+        if (len(candidates) != 1 or numeric_key(candidates[0].parsed) == numeric_key(prior_rows[0].parsed)
+                or not explanation):
+            raise ValueError("请补充同科目的真实改值证据和人工核实说明，或列明目标数值")
+        target = dict(scope=expected.name, tax=expected.tax, phase=expected.phase, period=expected.period,
+                      key=numeric_key(candidates[0].parsed), raw=candidates[0].parsed["rawToken"], humanVerified=True)
+    if target:
+        wanted = Subject(target["scope"], target["tax"], target["phase"], target["period"])
+        label, raw = items[ev_loc]
+        ok, reason = check_context(raw, label, wanted, ev_quote, key=target["key"], items=items, location=ev_loc)
+        if not ok:
+            raise ValueError(f"要求{wanted.label()}改为{target['raw']}。{reason}，问题保持待处理")
 
     now = _now_ms()
     close_ev = {
         "verifiedVersionId": ev_vid, "verifiedLocationKey": ev_loc,
-        "verifiedQuote": ev_quote, "explanation": explanation,
-        "reviewer": actor, "closedAt": now,
+        "verifiedQuote": ev_quote, "explanation": explanation, "target": _target_record(target),
+        "reviewer": actor, "closedAt": now, "revisionSeq": seq, "originalRevisionSeq": start,
     }
     hist = list(cur["history"])
     hist.append({"at": now, "action": "closed", "reviewer": actor, "verifiedVersionId": ev_vid, "verifiedLocationKey": ev_loc})

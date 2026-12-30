@@ -369,6 +369,22 @@ def release_file_lease_in_tx(store, rid, file_path, attempt_id=""):
 
 
 # ==================== 90-04 决策卡 & 90-05 通知去重/锁屏/静默 ====================
+def decision_evidence(verification, decision_id):
+    """Only expose the disputed field after independent submissions have been unsealed."""
+    v = verification or {}
+    if v.get("kind") != "check" or v.get("state") in ("sealed", "terminated_incomplete"):
+        return None
+    field = next((d["field"] for d in v.get("disputes", []) if d["id"] == decision_id), None)
+    m = next((r for r in v.get("matrix", []) if r["field"] == field), None)
+    if not m:
+        return None
+    return dict(versionId=v["versionId"], packHash=(v.get("excerptPack") or {}).get("packHash", ""),
+                field=field, reason=m["reason"], status=m["statusLabel"],
+                entries=[{k: e.get(k) for k in ("agentName", "value", "unit", "basis", "location", "quote",
+                                                "original", "originalTruncated", "headerNote")}
+                         for e in m["entries"]])
+
+
 def build_decision_cards(store, rid, *, version_map=None):
     """90-04: 紧凑决策卡——仅含问题、影响、必要证据、可选项、退回入口与版本。"""
     with store.lock:
@@ -382,16 +398,25 @@ def build_decision_cards(store, rid, *, version_map=None):
             "WHERE d.room_id=? ORDER BY (d.answer='') DESC, j.updated_at DESC LIMIT 40",
             (rid,),
         ).fetchall()
-    cards = []
+    from agentchat_resilience import is_feature_enabled
+    cards, by_job = [], {}
+    with store.lock:
+        show_evidence = is_feature_enabled(store, "task_cards")
     for did, jid, q, opts_j, tgt, ans, ans_id, vid, aid, jst, uat in rows:
         opts = json.loads(opts_j or "[]")
+        if show_evidence and jid not in by_job:
+            with store.lock:
+                by_job[jid] = store.collaboration.verification_detail(jid)
+        proof = decision_evidence(by_job.get(jid), did)
+        if proof:
+            vid = proof["versionId"]
         cards.append({
             "decisionId": did,
             "jobId": jid,
             "roomId": rid,
             "question": q,
             "impact": f"影响后继任务：{tgt}" if tgt else "影响本轮核对/流程放行",
-            "necessaryEvidence": {"versionId": vid, "jobId": jid},
+            "necessaryEvidence": {"versionId": vid, "jobId": jid, **(proof or {})},
             "options": opts,
             "returnEntry": {"action": "return_or_supplement", "jobId": jid},
             "versionId": vid,
@@ -400,7 +425,7 @@ def build_decision_cards(store, rid, *, version_map=None):
             "answer": ans,
             "answerMessageId": ans_id,
             "deliveryState": (
-                "execution_resumed" if ans else ("still_blocked" if jst in ("failed", "sent_unknown") else "awaiting_decision")
+                "decision_received" if ans else ("still_blocked" if jst in ("failed", "sent_unknown") else "awaiting_decision")
             ),
         })
     return cards

@@ -1,0 +1,251 @@
+/* Links reference retained positions. Only the server decides which confirmations still apply. */
+function initEvidenceReview(root, room, artifacts) {
+  const route = 'artifacts/review-links';
+  const candidates = artifacts.filter(a => a.dirId !== '@delivery' && /\.(docx|xlsx|txt|md)$/i.test(a.path));
+  const find = selector => root.querySelector(selector);
+  const btn = (op, title, index = '') => `<button type="button" data-review="${op}" data-index="${index}">${title}</button>`;
+  const statuses = {review:'待复核', blocked:'待定位', retained:'原意见沿用', confirmed:'已确认', archived:'已停用'};
+  const point = p => p ? `<div class="ev-point">
+    <b>${esc(p.file)} · ${esc(p.key)}</b>
+    <div class="wb-meta">${esc(p.location)} · ${esc(p.sha256.slice(0,10))}</div>
+    ${p.value ? `<span>核对值　<strong>${esc(p.value)} ${esc(p.unit)}</strong></span>` : ''}
+    <div class="ev-quote">${esc(p.quote)}</div>
+    ${p.formula ? `<code>=${esc(p.formula)}（只读缓存）</code>` : ''}</div>` : '<p>当前无法核实</p>';
+  const pair = data => `<div class="ev-pair"><div><small>依据</small>${point(data.source)}</div><div><small>成果</small>${point(data.target)}</div></div>`;
+  let data, rows = [], filter = 'pending', serial = 0;
+  const live = () => root.isConnected && wbState.artifactRoom === room;
+  root.innerHTML = `<div class="ev-top"><strong>材料回查</strong><span role="status" class="wb-meta">正在核对已关联的依据…</span>
+    ${btn('new','新增依据')}${btn('swap','补充材料')}${btn('reload','刷新')}</div><div class="ev-editor"></div><div class="ev-list"></div>`;
+  const status = find('[role=status]');
+  const editor = find('.ev-editor');
+  const list = find('.ev-list');
+  const error = err => {status.textContent = err.message;};
+  function draw() {
+    const pending = data.pending;
+    status.textContent = data.items.length ? `${pending} 处待复核，${data.items.length-pending} 处可沿用` : '关联原文和成果位置，换版后只查变化。';
+    rows = filter === 'history' ? data.archived.map(previous => ({previous,status:'archived'})) :
+      data.items.filter(r => filter === 'all' || ['review','blocked'].includes(r.status));
+    list.innerHTML = (!data.items.length && !data.archived.length) ? '' : `<div class="wb-actions ev-tabs">
+      ${[['pending','待复核 '+pending],['all','全部 '+data.items.length],['history','已停用 '+data.archived.length]]
+        .map(([k,title])=>`<button type="button" data-review="filter" data-mode="${k}" aria-pressed="${k === filter}">${title}</button>`).join('')}
+      <span class="wb-meta">仅检查已关联位置。原确认记录始终保留。</span></div>
+      ${rows.map((r,i) => {
+        const p = r.previous, archived = r.status === 'archived';
+        return `<article class="ev-card" data-status="${r.status}">
+          <div class="wb-actions"><b>${esc(p.field)}</b><span class="ev-status">${statuses[r.status]}</span>
+          <span class="wb-meta">${esc(p.basis)}</span></div>
+          ${r.reasons?.length ? `<p class="ev-reason">${esc(r.reasons.join('，'))}</p>` : ''}
+          ${pair(archived?p:r.current)}
+          <div class="wb-actions">
+            ${archived?'':btn('edit','复核这处',i)}${btn('history','查看原意见',i)}
+            ${archived?'':btn('retire','停用关联',i)}
+            <span class="wb-meta">${esc(wbWhen(p.at))} · 记录 #${p.seq}</span>
+          </div><div class="ev-history"></div></article>`;
+      }).join('') || `<p class="wb-meta">${filter==='pending'?'当前没有待复核的关联。':'没有这类记录。'}</p>`}`;
+  }
+  async function refresh() {
+    const ticket = ++serial;
+    const next = await wbGet(route, {room});
+    if (!live() || ticket !== serial) return;
+    data = next;
+    draw();
+  }
+  function swap() {
+    const linked = new Map();
+    for (const {previous:p} of data?.items || []) {
+      const doc = p.replacement || p.source;
+      const old = linked.get(doc.artifactId);
+      linked.set(doc.artifactId,{...doc,count:(old?.count || 0)+1});
+    }
+    if (!linked.size) return error(Error('请先关联依据和成果，再切换到另存的新文件。'));
+    editor.innerHTML = `<form class="wb-form ev-swap">
+      <div class="ev-top"><strong>补充材料另存为新文件</strong>${btn('cancel','取消')}</div>
+      <div class="wb-meta">同一文件重新登记会自动回查。另存为新文件时，在这里切换该依据的全部在用关联。</div>
+      <div class="ev-pair">
+        <label>原依据<select name="sourceArtifactId">${[...linked].map(([id,x])=>
+          `<option value="${esc(id)}">${esc(x.file)} · ${x.count} 处 · ${esc(id.slice(-8))}</option>`).join('')}</select></label>
+        <label>替代文件<select name="replacementVersionId" required></select></label></div>
+      <div class="wb-actions"><button type="submit">预览补件影响</button></div>
+      </form><div class="ev-error" role="alert"></div><div class="ev-preview"></div>`;
+    const form=editor.querySelector('form'), source=form.elements.sourceArtifactId;
+    const pick=form.elements.replacementVersionId;
+    const warning=editor.querySelector('[role=alert]'), preview=editor.querySelector('.ev-preview');
+    let generation=0;
+    form.oninput=()=>{generation++; preview.replaceChildren(); warning.textContent='';};
+    source.onchange=()=>{
+      pick.replaceChildren(new Option('请选择已登记的补件',''),...candidates.filter(a=>a.id!==source.value)
+        .map(a=>new Option(a.path+' · '+a.currentVersionId.slice(-8),a.currentVersionId)));
+    };
+    source.onchange();
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      const valid=++generation;
+      preview.replaceChildren();
+      warning.textContent='';
+      const body={roomId:room,sourceArtifactId:source.value,replacementVersionId:pick.value};
+      try {
+        const res=await wbPost(route,{...body,action:'previewSwap'});
+        if (!form.isConnected || generation!==valid) return;
+        preview.innerHTML=`<strong>直接关联 ${res.items.length} 处，${res.pending} 处待复核，${res.items.length-res.pending} 处可沿用</strong>
+          ${res.items.map(r=>`<article class="ev-card" data-status="${r.status}">
+            <strong>${esc(r.previous.field)} · ${esc(r.previous.target.file)} · ${esc(r.previous.target.key)}</strong>
+            <span class="ev-status">${statuses[r.status]}</span>
+            <div class="ev-pair"><div><small>上次确认</small>${point(r.previous.source)}</div>
+              <div><small>本次补件</small>${point(r.current.source)}</div></div>
+            ${r.reasons.length?`<p class="ev-reason">${esc(r.reasons.join('，'))}</p>`:''}</article>`).join('')}
+          <form class="wb-form"><label>补件说明<input name="note" required maxlength="500" placeholder="说明补件与原依据的关系"></label>
+            <label><span><input type="checkbox" name="reviewed" required> 我已核实替代关系及可沿用项。待复核项核完前不得用于交付。</span></label>
+            <div class="wb-actions"><button type="submit">采用补件并回查</button>${btn('cancel','取消')}</div>
+          </form>`;
+        preview.scrollIntoView({block:'start'});
+        const confirm=preview.querySelector('form'), requestId=crypto.randomUUID();
+        confirm.onsubmit=async event=>{
+          event.preventDefault();
+          const button=confirm.querySelector('button[type=submit]');
+          button.disabled=true;
+          try {
+            await wbPost(route,{...body,action:'supplement',stamp:res.stamp,requestId,reviewed:true,note:confirm.elements.note.value});
+            if (!confirm.isConnected) return;
+            editor.replaceChildren();
+            filter=res.pending?'pending':'all';
+            await refresh();
+            root.scrollIntoView({block:'start'});
+            toast('已采用补件，原意见仍可查');
+          } catch (err) {warning.textContent=err.message;warning.scrollIntoView({block:'nearest'});button.disabled=false;}
+        };
+      } catch (err) {if (valid===generation) warning.textContent=err.message;}
+    };
+    editor.scrollIntoView({block:'nearest'});
+  }
+  function edit(prev) {
+    if (candidates.length < 2) return error(Error('请先登记依据和成果两份文件。支持 Word、Excel、Markdown 和文本。'));
+    const options = candidates.map(a=>`<option value="${esc(a.currentVersionId)}">${esc(a.path)} · ${esc(a.currentVersionId.slice(-8))}</option>`).join('');
+    editor.innerHTML = `<form class="wb-form ev-form">
+      <div class="ev-top"><strong>${prev?'重新核对':'关联依据与成果'}</strong>${btn('cancel','取消')}</div>
+      ${prev?`<details><summary>查看原依据、成果和意见</summary>${pair(prev)}<p>${esc(prev.note)}</p></details>`:''}
+      <div class="ev-pair">
+      ${[['source','依据'],['target','成果']].map(([side,title])=>`<div>
+        <label>${title}文件<select name="${side}VersionId">${options}</select></label>
+        <label>查找位置<input name="${side}Filter" type="search" placeholder="输入段落、单元格或原文"></label>
+        <label>${title}位置<select name="${side}Key" required></select></label>
+        <div class="wb-meta" id="ev-${side}-hint"></div></div>`).join('')}</div>
+      <div class="ev-pair"><label>核对字段<input name="field" required maxlength="80" placeholder="例如 总投资"></label>
+        <label>采用口径<input name="basis" required maxlength="300" placeholder="例如 二期，含税，万元"></label></div>
+      <div class="wb-actions"><button type="submit">预览两处原文</button></div>
+      </form><div class="ev-error" role="alert"></div><div class="ev-preview"></div>`;
+    const form = editor.querySelector('form');
+    const get = name => form.elements.namedItem(name);
+    const preview = editor.querySelector('.ev-preview'), warning = editor.querySelector('[role=alert]');
+    let generation = 0;
+    form.oninput = () => {generation++; preview.replaceChildren(); warning.textContent = '';};
+    get('field').value = prev?.field || '';
+    get('basis').value = prev?.basis || '';
+    for (const side of ['source','target']) {
+      const pick = get(side+'VersionId'), key = get(side+'Key'), query = get(side+'Filter');
+      const hint = editor.querySelector('#ev-'+side+'-hint');
+      const bound = side==='source' && prev?.replacement ? prev.replacement : prev?.[side];
+      const preferred = prev ? candidates.find(a=>a.id === bound.artifactId) :
+        candidates.find(a=>side==='source'?/\.xlsx$/i.test(a.path):!/\.xlsx$/i.test(a.path));
+      pick.value = (preferred || candidates[side==='source'?0:1]).currentVersionId;
+      pick.disabled = !!prev;
+      let items = [], revision = 0;
+      function populate() {
+        const term = query.value.trim().toLowerCase();
+        const found = items.filter(([k,[label,text]]) => !term || (k+' '+label+' '+text).toLowerCase().includes(term));
+        const chosen = found.find(([k])=>k === (key.value || prev?.[side].key));
+        const show = found.slice(0,200);
+        if (chosen && !show.includes(chosen)) show.unshift(chosen);
+        key.replaceChildren(new Option('请选择位置',''),...show.map(([k,[label,text]])=>new Option(k+' · '+label+' · '+text.slice(0,60),k)));
+        key.value = chosen?.[0] || '';
+        hint.textContent = found.length > 200 ? '仅列前 200 处，请输入关键词缩小范围。' : `${found.length} 处可选`;
+      }
+      query.oninput = populate;
+      pick.onchange = async () => {
+        const ticket = ++revision;
+        query.value = ''; items = []; key.replaceChildren(); hint.textContent = '读取中…';
+        try {
+          const doc = await wbGet('artifacts/content', {room,versionId:pick.value});
+          if (!form.isConnected || ticket !== revision) return;
+          items = Object.entries(doc.items).filter(([,v])=>v[1].trim());
+          populate();
+        } catch (err) {if (ticket===revision) hint.textContent=err.message;}
+      };
+      pick.onchange();
+    }
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const valid = ++generation;
+      warning.textContent = '';
+      preview.replaceChildren();
+      const body = {roomId:room, id:prev?.id, previousSeq:prev?.seq};
+      for (const k of ['field','basis','sourceVersionId','sourceKey','targetVersionId','targetKey']) body[k] = get(k).value;
+      try {
+        const res = await wbPost(route, {...body, action:'preview'});
+        if (!form.isConnected || generation !== valid) return;
+        preview.innerHTML = pair(res.data) + `<p class="ev-reason">${esc([...res.conflicts,...res.cautions].join('，'))}</p>` +
+          (res.conflicts.length ? '' : `<form class="wb-form">
+          <label>复核意见<input name="note" required maxlength="500" placeholder="写明复核结论或沿用理由"></label>
+          <label><span><input type="checkbox" name="reviewed" required> 我已核对两处原文、数值和口径，并复算涉及的公式。</span></label>
+          <div class="wb-actions"><button type="submit">确认并留存意见</button><span class="wb-meta">正式交付仍须另行批准成果。</span></div></form>`);
+        preview.scrollIntoView({block:'nearest'});
+        const decision = preview.querySelector('form');
+        if (!decision) return;
+        const requestId = crypto.randomUUID();
+        decision.onsubmit = async e => {
+          e.preventDefault();
+          const submit = decision.querySelector('button');
+          submit.disabled = true;
+          try {
+            await wbPost(route, {...body, action:'confirm', note:decision.elements.note.value, reviewed:true, stamp:res.stamp,requestId});
+            if (!decision.isConnected) return;
+            editor.replaceChildren();
+            filter = prev?'pending':'all';
+            await refresh();
+            toast('复核意见已留存');
+          } catch (err) {warning.textContent = err.message; submit.disabled = false;}
+        };
+      } catch (err) {if (valid===generation) warning.textContent=err.message;}
+    };
+    editor.scrollIntoView({block:'nearest'});
+  }
+  root.onclick = async event => {
+    const button = event.target.closest('button[data-review]');
+    if (!button || !live()) return;
+    const op = button.dataset.review, p = rows[Number(button.dataset.index)]?.previous;
+    try {
+      if (op === 'filter') {filter = button.dataset.mode; draw();}
+      if (op === 'reload') await openArtifacts(room);
+      if (op === 'new') edit();
+      if (op === 'swap') swap();
+      if (op === 'cancel') editor.replaceChildren();
+      if (op === 'edit') edit(p);
+      if (op === 'retire') {
+        editor.innerHTML = `<form class="wb-form"><strong>停用「${esc(p.field)}」关联</strong>
+          <p>这处依据将不再参与交付前检查。原意见和停用原因仍可追溯。</p>
+          <label>停用原因<input name="note" required maxlength="500"></label>
+          <div class="wb-actions"><button type="submit">确认停用</button>${btn('cancel','取消')}</div></form>`;
+        const id = crypto.randomUUID();
+        editor.querySelector('form').onsubmit = async e => {
+          e.preventDefault();
+          const form = e.target;
+          try {
+            await wbPost(route,{roomId:room,id:p.id,action:'retire',previousSeq:p.seq,requestId:id,note:form.elements.note.value});
+            if (form.isConnected) {editor.replaceChildren(); await refresh();}
+          } catch (err) {error(err);}
+        };
+        editor.scrollIntoView({block:'nearest'});
+      }
+      if (op === 'history') {
+        const box = button.closest('article').querySelector('.ev-history');
+        if (box.childElementCount) return box.replaceChildren();
+        const {events} = await wbGet(route,{room,id:p.id});
+        box.innerHTML = events.map(r => `<details><summary>${r.action==='retire'?'已停用':r.action==='supplement'?'切换补件':'确认记录'} #${r.seq} · ${esc(wbWhen(r.at))}</summary>
+          <p>${esc(r.field)} · ${esc(r.basis)}</p>
+          ${r.replacement?`<p>已切换到 ${esc(r.replacement.file)} · ${esc(r.replacement.versionId)}。下列为原确认时引用的位置。</p>`:''}
+          ${pair(r)}<p>${esc(r.note)}</p></details>`).join('');
+        box.querySelector('details').open = true;
+      }
+    } catch (err) {error(err);}
+  };
+  refresh().catch(error);
+}

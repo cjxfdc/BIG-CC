@@ -5,7 +5,7 @@ import os
 import re
 
 version_file = os.environ.get("AGENTCHAT_BUILD_VERSION_FILE", "version_info.txt")
-app_ver = "3.0.0.1"
+app_ver = "3.0.0.2"
 if os.path.isfile(version_file):
     try:
         m = re.search(r"StringStruct\('ProductVersion',\s*'([^']+)'\)", open(version_file, encoding="utf-8").read())
