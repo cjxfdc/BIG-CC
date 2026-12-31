@@ -5,12 +5,12 @@ on:
 permissions:
   contents: read
 jobs:
-  apple-silicon:
-    runs-on: macos-26
+  intel-mac:
+    runs-on: macos-15-intel
     timeout-minutes: 15
     strategy:
       matrix:
-        arch: [arm64]
+        arch: [x86_64]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -82,7 +82,7 @@ jobs:
           trap 'hdiutil detach "$RUNNER_TEMP/ac-mount"' EXIT
           app="$RUNNER_TEMP/ac-mount/AgentChat.app"
           codesign --verify --deep --strict "$app"
-          test "$(uname -m)" = "arm64"
+          test "$(uname -m)" = "x86_64"
           python projects/agentchat/macos-src/macos_smoke_test.py "$app/Contents/MacOS/AgentChat"
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
@@ -92,7 +92,7 @@ jobs:
           retention-days: 90
 
   ios:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
