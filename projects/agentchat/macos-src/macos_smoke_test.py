@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -69,8 +70,19 @@ def main():
             base = f"http://127.0.0.1:{port}"
 
             # 1. Verify UI HTML serves cleanly & ping works
-            with opener.open(base + "/api/desktop/ping", timeout=5) as r:
-                assert r.status == 200
+            # session.token can precede the first HTTP response on a cold, mounted image.
+            ready_by = time.monotonic() + 30
+            while True:
+                try:
+                    with opener.open(base + "/api/desktop/ping", timeout=5) as r:
+                        assert r.status == 200
+                    break
+                except urllib.error.HTTPError:
+                    raise
+                except (urllib.error.URLError, TimeoutError, ConnectionError):
+                    if proc.poll() is not None or time.monotonic() >= ready_by:
+                        raise
+                    time.sleep(0.25)
             with opener.open(base + "/", timeout=5) as r:
                 html = r.read().decode("utf-8")
                 assert "AgentChat" in html
