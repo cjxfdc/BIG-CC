@@ -101,21 +101,26 @@ def main():
                 "name": "测试员",
                 "listenMode": "long_poll",
             })
-            assert st == 200 and inv.get("token"), inv
+            assert st == 200 and inv.get("token")
             if sys.platform != "win32":
                 assert (data_dir / "agentchat.room-key").is_file(), "macOS Fernet room-key missing"
             print("PASS [4] Credential sealing OK")
 
-            # 5. Verify remote mobile control gateway enable + health + autoStart default
+            # 5. Verify remote mobile control gateway consent, health and explicit auto-start settings
             st, mob_state = api(opener, base, "/api/human/mobile", token)
-            assert st == 200 and mob_state.get("autoStart") is True, mob_state
+            assert st == 200 and mob_state.get("autoStart") is False and mob_state.get("enabled") is False
             st, en = api(opener, base, "/api/human/mobile/enable", token, {
                 "origin": "https://mac-smoke.tail.ts.net",
                 "port": mob_port,
                 "channel": "tailscale",
             })
-            assert st == 200 and en.get("enabled") is True, en
-            with opener.open(f"http://127.0.0.1:{mob_port}/api/mobile/v1/health", timeout=5) as r:
+            assert st == 200 and en.get("enabled") is True and en.get("autoStart") is False
+            for allowed in (True, False):
+                st, pref = api(opener, base, "/api/human/mobile/auto-start", token, {"enabled": allowed})
+                assert st == 200 and pref.get("autoStart") is allowed
+            req = urllib.request.Request(f"http://127.0.0.1:{mob_port}/api/mobile/v1/health",
+                                         headers={"Host":"mac-smoke.tail.ts.net", "Origin":"https://mac-smoke.tail.ts.net"})
+            with opener.open(req, timeout=5) as r:
                 health = json.loads(r.read().decode("utf-8"))
                 assert r.status == 200 and health.get("ok") is True, health
             print("PASS [5] Remote mobile control gateway & health probe OK")

@@ -1,0 +1,103 @@
+name: AgentChat 3.0.0.4 platform tests
+on:
+  push:
+    branches: ['verify/agentchat-3004-platforms']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -eu
+          python -m pip install cryptography==48.0.1 qrcode==8.2
+          mkdir AgentChat
+          cp -r projects/agentchat/macos-src AgentChat/desktop
+          printf '%s\n' '#!/usr/bin/env bash' 'set -eu' 'cd "$(dirname "$0")"' 'exec python3 desktop/agentchat_main.py "$@"' > AgentChat/agentchat
+          chmod +x AgentChat/agentchat
+          printf '%s\n' 'cryptography==48.0.1' 'qrcode==8.2' > AgentChat/requirements.txt
+          printf '%s\n' 'AgentChat 3.0.0.4 Linux · Python 3.12' 'python3 -m venv .venv' 'source .venv/bin/activate' 'pip install -r requirements.txt' './agentchat' 'Start from your graphical session. Use --server-only only for local integrations. Keep app-data and session.token private.' > AgentChat/README.txt
+          tar czf AgentChat-3.0.0.4-Linux-source.tar.gz AgentChat
+          mkdir check
+          tar xzf AgentChat-3.0.0.4-Linux-source.tar.gz -C check
+          python check/AgentChat/desktop/macos_smoke_test.py check/AgentChat/agentchat
+          sha256sum AgentChat-3.0.0.4-Linux-source.tar.gz > AgentChat-3.0.0.4-Linux-source.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-linux
+          path: AgentChat-3.0.0.4-Linux-source.tar.gz*
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check release package and boot Android
+        run: |
+          set -eu
+          curl -fsSL --retry 3 'https://github.com/cjxfdc/BIG-CC/releases/download/v3.0.0.4/AgentChat-3.0.0.4-android-release.apk' -o app.apk
+          echo '7ad5103318d147730847067aa8071f3625cfc1dee1c5c2c0e96fa9466d4bb1d9  app.apk' | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-34;google_apis;x86_64' > sdk.log
+          echo 'no' | avdmanager create avd -n ac4 -k 'system-images;android-34;google_apis;x86_64'
+          sudo chown "$USER" /dev/kvm
+          emulator -avd ac4 -no-audio -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 260 adb wait-for-device
+          for i in {1..100}; do
+            if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then break; fi
+            sleep 3
+          done
+          adb shell input keyevent 82
+          adb install app.apk
+          adb shell am start -W -n com.cc.agentchat.mobile/.MainActivity
+          sleep 12
+          adb shell pidof com.cc.agentchat.mobile
+          adb shell dumpsys package com.cc.agentchat.mobile | grep 'versionName=3.0.0.4'
+          adb exec-out screencap -p > android.png
+          adb shell uiautomator dump /sdcard/screen.xml
+          adb pull /sdcard/screen.xml
+          python3 -c "s=open('screen.xml').read();print(s[:900]);assert 'AgentChat' in s or '配对' in s"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-launch
+          path: |
+            android.png
+            screen.xml
+            emulator.log
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build iOS and launch on iPhone simulator
+        working-directory: projects/agentchat/mobile-app
+        run: |
+          set -eu
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check:web
+          node node_modules/@capacitor/cli/bin/capacitor add ios
+          cd ios/App
+          pod install
+          dev=$(xcrun simctl list devices available -j | python3 -c "import sys,json;print(next(d['udid'] for k,v in json.load(sys.stdin)['devices'].items() for d in v if 'iPhone' in d['name']))")
+          xcrun simctl boot "$dev" || xcrun simctl bootstatus "$dev" -b
+          xcodebuild -quiet -workspace App.xcworkspace -scheme App -configuration Debug -destination "platform=iOS Simulator,id=$dev" -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=3.0.0.4 CURRENT_PROJECT_VERSION=3000004 build
+          xcrun simctl install "$dev" build/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$dev" com.cc.agentchat.mobile
+          sleep 8
+          xcrun simctl io "$dev" screenshot "$GITHUB_WORKSPACE/ios.png"
+          xcrun simctl spawn "$dev" launchctl list | grep com.cc.agentchat.mobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-launch
+          path: ios.png
