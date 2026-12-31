@@ -82,7 +82,9 @@ function openMatrix() {
       const pool = q.roomBudgetPool || {};
       const poolStr = pool.maxDispatches ? `空间池 ${pool.usedDispatches}/${pool.maxDispatches}` : '空间池不限';
       const costStr = q.usage?.costDisplay || '未知';
-      qEl.textContent = `分项额度 · 流程派单 ${q.workflowDispatches}（尝试 ${q.attemptCount}，重试不虚增派单） · 整改轮次 ${q.remediationRounds} · 人工追问 ${q.humanFollowups} · ${poolStr} · 真实费用：${costStr}`;
+      const tokens = q.usage?.reportedUsage;
+      const receipt = tokens ? ` · 客户端回报 ${tokens.total} Token（覆盖 ${tokens.calls}/${q.usage.reportedCalls} 次）` : '';
+      qEl.textContent = `分项额度 · 流程派单 ${q.workflowDispatches}（尝试 ${q.attemptCount}，重试不虚增派单） · 整改轮次 ${q.remediationRounds} · 人工追问 ${q.humanFollowups} · ${poolStr}${receipt} · 真实费用：${costStr}`;
       qEl.hidden = false;
     } catch { qEl.hidden = true; }
   }

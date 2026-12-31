@@ -500,6 +500,7 @@ function render() {
   if (bDanger) dismissDoneBar();
 
   renderLiveProgress();
+  renderProviderBar();
   renderUnknownJobsBar();
   renderTasks();
   renderPinBar();
@@ -793,6 +794,7 @@ function renderTaskCard(m) {
         `<strong class="tc-owner">${esc(t.agentName || t.agentId)}</strong>` +
         `<span class="tc-badge ${stageCls}">${esc(stageLbl)}</span>` +
         `${notDeliverable}${revPills.join('')}` +
+        (t.diagnosis ? `<span class="tc-chip tc-err" title="${esc(t.diagnosis.advice)}">${esc(t.diagnosis.title)}</span>` : '') +
         `${stepText}` +
       `</div>` +
       `${blockerHtml}` +

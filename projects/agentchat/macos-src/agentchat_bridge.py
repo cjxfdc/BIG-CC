@@ -27,6 +27,7 @@ from agentchat_config import (
     workspace_output_rule,
 )
 import argparse
+import hashlib
 import json
 import os
 import queue
@@ -39,6 +40,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import agentchat_provider as provider
+from agentchat_meter import final_usage
 from agentchat_winjob import (
     JobAttachError,
     WinJobObject,
@@ -62,7 +65,7 @@ SECRET_RE = re.compile(
 
 
 def _redact_secrets(txt):
-    return SECRET_RE.sub("[REDACTED]", str(txt or ""))
+    return provider.redact(SECRET_RE.sub("[REDACTED]", str(txt or "")))
 __author__ = "AgentChat"
 __copyright__ = "Copyright (c) 2026 AgentChat. All Rights Reserved."
 __owner_sig__ = ""
@@ -124,16 +127,69 @@ def api(port, path, params=None, payload=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _memory_for_attempt(response, rid, job_id, attempt_id, sealed):
+    """Only a checked start response can authorize this attempt's optional memory."""
+    asm = response.get("assembledContext") if isinstance(response, dict) else None
+    if (not isinstance(asm, dict) or not job_id or not attempt_id or
+            (asm.get("roomId"), asm.get("jobId"), asm.get("attemptId")) != (rid, job_id, attempt_id)):
+        raise ValueError("context_memory_unverified")
+    if asm.get("blocked") is True:
+        raise ValueError("context_memory_conflict")
+    text = response.get("memoryContext")
+    refs, omissions = asm.get("included"), asm.get("omitted")
+    if (asm.get("blocked") is not False or not isinstance(text, str) or
+            not isinstance(refs, list) or not isinstance(omissions, list) or
+            any(not isinstance(r, dict) for r in refs + omissions)):
+        raise ValueError("context_memory_unverified")
+    if asm.get("enabled") is False and not text and not refs:
+        return "", "", 0, 0
+    count = sum(r.get("kind") == "memory" for r in refs)
+    skipped = sum(r.get("kind") == "memory" and r.get("reason") in ("budget_trimmed", "unsafe_instruction")
+                  for r in omissions)
+    if (asm.get("enabled") is not True or not asm.get("logId") or
+            asm.get("sealedCheck") is not bool(sealed) or (sealed and (text or count)) or
+            bool(text.strip()) != bool(count) or asm.get("inputChars") != len(text)):
+        raise ValueError("context_memory_unverified")
+    return text, asm["logId"], count, skipped
+
+
+def _start_for_input(port, request):
+    """A lost response never authorizes reusing a claim's potentially stale memory."""
+    try:
+        return api(port, "/api/dispatch/start", payload=request)
+    except urllib.error.HTTPError as exc:
+        if exc.code < 500:
+            raise
+    except Exception:
+        _diagnostics.failure()
+    try:
+        check = api(port, "/api/dispatch/attempt", {
+            "token": request["token"], "room": request["room"], "attemptId": request["attemptId"]})
+        if (check.get("attempt") or {}).get("status") == "started":
+            # Idempotent for the same live consumer. Refresh grants, sources and revisions.
+            return api(port, "/api/dispatch/start", payload=request)
+    except urllib.error.HTTPError as exc:
+        if exc.code < 500:
+            raise
+        _diagnostics.failure()
+    except Exception:
+        _diagnostics.failure()
+    return None
+
+
 def _history_lines(msgs, trig_id, anchors, stats):
     """Reference identical bodies only within this prompt. Never reuse model answers."""
     seen = {}
     lines = []
     last = None
+    raw_size = 0
     for m in msgs:
         who, seq = m.get("authorName", "?"), m.get("seq", "")
         text = str(m.get("text", ""))
         label = "#%s %s：" % (seq, who)
+        raw_size += len(label) + len(text) + 1
         if trig_id and m.get("id") == trig_id:
+            raw_size += len("【需回应】")
             lines.append("【需回应】" + label + text)
             last = None
             continue
@@ -162,7 +218,20 @@ def _history_lines(msgs, trig_id, anchors, stats):
             body = text
             last = None
         lines.append(label + body)
+    if stats is not None:
+        # Same selected messages and same numbering. Include all labels, references
+        # and line breaks so this is the actual character difference, never tokens.
+        stats["savedChars"] = max(0, raw_size-sum(len(line)+1 for line in lines))
     return lines
+
+
+def _budget_failure(size, budget, reserve, subject="必带材料", action="缩小材料范围"):
+    available = budget - reserve
+    reason = (f"{subject} {size} 字，输入预算可用 {available} 字，超出 {size-available} 字"
+              if size > available else "无法在输入预算内完整保留指定消息")
+    return dict(errorCode="context_required_over_budget", inputStatus="blocked", inputChars=size,
+                inputBudget=f"{budget} 字（预留输出 {reserve} 字）",
+                failure=f"本次未调用模型。{reason}。请提高预算或{action}")
 
 
 def _sequence_list(numbers):
@@ -176,10 +245,25 @@ def _sequence_list(numbers):
     return ",".join("#%d" % a if a == b else "#%d–#%d" % (a, b) for a, b in runs)
 
 
-def _select_history(trigger, selected, hist, capacity):
-    """Account for one newline per turn and the digit count in the history heading."""
+def _select_history(trigger, selected, hist, capacity, *, anchors=None):
+    """Do not reject required originals that fit when rendered with their exact references."""
     chosen = [trigger]
     ids = {trigger["id"]}
+    if selected and anchors is not None:
+        # Leave the normal optional window unchanged when raw required text fits.
+        # Only rescue a request that would be rejected before exact duplicate folding.
+        required = {m["id"]:m for m in selected}
+        required[trigger["id"]] = trigger
+        turns = sorted(required.values(), key=lambda x:x["seq"])
+        extra = len(str(len(turns))) - 1 + len(turns) - 1
+        plain = sum(len(s) for s in _history_lines(turns,trigger["id"],{},None))
+        base = len(_history_lines([trigger],trigger["id"],{},None)[0])
+        if plain + extra - base > capacity:
+            folded = _history_lines(turns,trigger["id"],anchors,{"copies":0})
+            cost = sum(map(len,folded)) + len(folded)-1 + len(str(len(turns)))-1 - base
+            if cost <= capacity:
+                chosen, ids = turns, set(required)
+                capacity -= cost
     dropped = []
     recent = sorted(hist, key=lambda x: (x.get("authorType") == "human",
                     x["seq"] < trigger["seq"], x["seq"]), reverse=True)
@@ -197,8 +281,41 @@ def _select_history(trigger, selected, hist, capacity):
     return sorted(chosen, key=lambda x: x["seq"]), dropped
 
 
-_CITATION = re.compile(r"[#＃]\s*([0-9]{1,15})(?![0-9])(?:\s*[-–—~～至到]\s*[#＃]?\s*([0-9]{1,15})(?![0-9]))?")
+_CITATION = re.compile(
+    r"(?<![A-Za-z0-9_/#＃])(?:#|＃)\s*([0-9０-９]{1,16})(?![0-9０-９a-zA-Z_]|\.[0-9０-９])"
+    r"(?:\s*[-－–—~～至到]\s*[#＃]?\s*([0-9０-９]{1,16})(?![0-9０-９a-zA-Z_]|\.[0-9０-９]))?"
+)
 _CORRECTION = re.compile(r"更正|纠正|作废|撤回|修正|以此为准|已调整|口径变更|不再采用|最终结论|@我|撤销|supersed|correction|retract", re.I)
+
+
+def _focus_picks(trigger, history, selected, floor):
+    """Resolve direct human citations only. Never broaden the scope from agent text."""
+    if (trigger.get("authorType")!="human" or trigger.get("simulated")
+            or trigger.get("humanOrigin")=="relay" or trigger.get("_collaborationKind")
+            or trigger.get("_pipelineStepId")):
+        return []
+    known = {m["seq"] for m in history}
+    requested = set(selected)
+    missing = set()
+    for match in _CITATION.finditer(trigger.get("text") or ""):
+        start, end = match.groups()
+        lo,hi = sorted((int(start),int(end or start)))
+        if lo<max(1,floor) or hi>=trigger["seq"] or hi-lo>=50:
+            continue
+        missing.update(n for n in range(lo,hi+1) if n not in known and n not in requested)
+        if len(missing)+len(requested)>50:
+            raise ValueError("本次引用和指定消息超过 50 条，请缩小引用范围或调整历史窗口")
+    return sorted(missing)
+
+
+def _input_refs(trigger, messages):
+    """Send no message text in the start request. Bind the exact sampled identities."""
+    refs = {}
+    for msg in messages:
+        if msg["id"] != trigger["id"]:
+            refs[msg["id"]] = dict(seq=msg["seq"],id=msg["id"],
+                                   sha256=hashlib.sha256(msg["text"].encode("utf8")).hexdigest())
+    return list(refs.values())
 
 
 def _focus_history(trigger, history, selected, requested):
@@ -364,6 +481,44 @@ def _summarize_tool_input(inp):
         return ""
 
 
+class _StreamOutcome:
+    """A recoverable event is not a final failure after explicit success.
+
+    Require actual answer text following the error, a completion event and a
+    successful process exit. An explicit terminal failure cannot be overridden.
+    """
+    def __init__(self):
+        self.seen = False
+        self.terminal = []
+        self.pending = []
+        self.answered = False
+        self.completed = False
+        self.usage = None
+
+    def observe(self,kind,text):
+        self.seen = True
+        if kind == "usage":
+            self.usage = text
+        elif kind in ("terminal_error", "error"):
+            if self.completed:
+                self.pending.clear()  # recovered events from a prior turn cannot diagnose a new failure
+            if kind == "terminal_error":
+                self.terminal[:] = [text or "stream_failed"]
+            else:
+                self.pending.append(text or "stream_error")
+                del self.pending[:-3]
+            self.answered = self.completed = False
+        elif kind in ("result","assistant_text") and text.strip():
+            self.answered = True
+        elif kind == "completed":
+            self.completed = self.answered
+
+    def errors(self,rc):
+        if self.terminal:
+            return self.terminal[-1:] + self.pending[-1:-3:-1]
+        return [] if self.completed and rc == 0 else self.pending[::-1]
+
+
 def _parse_stream_json_line(line, mode):
     """解析 Claude / Codex 的流式 JSON 事件，返回 [(kind, text), ...]。"""
     s = (line or "").strip()
@@ -376,12 +531,29 @@ def _parse_stream_json_line(line, mode):
     if not isinstance(obj, dict):
         return []
     out = []
+    usage = final_usage(mode, obj)
+    if usage:
+        out.append(("usage",usage))
     if mode == "claude_stream_json":
         tp = obj.get("type", "")
         if tp == "system" and obj.get("subtype") == "init" and obj.get("model"):
             out.append(("model", obj["model"]))
         elif tp == "assistant":
             msg = obj.get("message") or {}
+            if obj.get("error"):
+                # A provider error can be wrapped as assistant content. Keep its
+                # machine code and never show the error body as a user answer.
+                error = provider.event_error(obj)
+                blocks = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(blocks, list):
+                    for block in blocks[:8]:
+                        if isinstance(block, dict) and block.get("type") == "text":
+                            diagnostic = block.get("text")
+                            if isinstance(diagnostic, str) and provider.diagnose(diagnostic, successful_output=True):
+                                error = diagnostic[:2048] + " " + error
+                                break
+                out.append(("error", error))
+                return out
             if isinstance(msg, dict) and msg.get("model"):
                 out.append(("model", msg["model"]))
             content = msg.get("content") if isinstance(msg, dict) else None
@@ -407,28 +579,24 @@ def _parse_stream_json_line(line, mode):
                 out.append(("text_delta", str(delta["text"])))
         elif tp == "result":
             is_err = bool(obj.get("is_error") or str(obj.get("subtype") or "").lower().startswith("error") or obj.get("error"))
-            res_txt = obj.get("result") if isinstance(obj.get("result"), str) else ""
-            err_raw = obj.get("error")
-            if isinstance(err_raw, dict):
-                err_raw = err_raw.get("message") or json.dumps(err_raw, ensure_ascii=False)
             if is_err:
-                out.append(("error", str(res_txt or err_raw or obj.get("subtype") or "stream_result_error")))
+                out.append(("terminal_error", provider.event_error(obj)))
             elif isinstance(obj.get("result"), str):
                 out.append(("result", obj["result"]))
+                out.append(("completed",""))
         elif tp == "error":
-            err_raw = obj.get("error") or obj.get("message") or ""
-            if isinstance(err_raw, dict):
-                err_raw = err_raw.get("message") or json.dumps(err_raw, ensure_ascii=False)
-            out.append(("error", str(err_raw or "stream_error")))
+            out.append(("error", provider.event_error(obj) or "stream_error"))
     elif mode == "codex_json":
         tp = str(obj.get("type") or "")
         item = obj.get("item") if isinstance(obj.get("item"), dict) else obj
         itp = str(item.get("type") or "")
-        if tp in ("error", "turn.failed") or itp == "error" or str(item.get("status") or "") == "failed":
-            err_raw = obj.get("error") or item.get("error") or obj.get("message") or item.get("message") or tp or "codex_error"
-            if isinstance(err_raw, dict):
-                err_raw = err_raw.get("message") or json.dumps(err_raw, ensure_ascii=False)
-            out.append(("error", str(err_raw)))
+        if tp=="turn.completed":
+            out.append(("completed",""))
+        elif tp in ("error", "turn.failed") or itp == "error" or str(item.get("status") or "") == "failed":
+            error = provider.event_error(obj)
+            if item is not obj:
+                error = provider.event_error(item) + " " + error
+            out.append(("terminal_error" if tp=="turn.failed" else "error", error))
         elif itp in ("reasoning", "thinking"):
             txt = item.get("text") or item.get("summary") or ""
             if txt:
@@ -475,6 +643,12 @@ def _classify_cli_failure(reply, err_txt, returncode, stream_errors, requested_m
     # 1) 结构化流式失败优先于任何正文文本
     if stream_errors:
         joined = "\n".join(str(x) for x in stream_errors if x).strip()
+        # Prefer the final structured event to transient warnings. Some
+        # adapters only write the actual cause to stderr.
+        for detail in [*stream_errors, clean_err[-8192:]]:
+            signal = provider.diagnose(detail)
+            if signal:
+                return provider.failure(*signal, "stream_event", detail)
         is_model_err = bool(
             _MODEL_NOT_FOUND_RE.search(joined)
             or ("service info not found" in joined.lower() and "model" in joined.lower())
@@ -505,7 +679,24 @@ def _classify_cli_failure(reply, err_txt, returncode, stream_errors, requested_m
                 "hintModels": _extract_hint_models(comb),
                 "releaseBudget": False,
             }
+        # The CLI might have executed tools already. Diagnosis must never imply
+        # that replay is safe, even with a clear billing or login message.
+        from_stderr = provider.diagnose(clean_err[-8192:])
+        signal = from_stderr or provider.diagnose(clean_reply, successful_output=True)
+        if signal:
+            info = provider.failure(*signal, "stderr_nonzero" if from_stderr else "stdout_nonzero",
+                                    clean_err[-8192:] if from_stderr else clean_reply)
+            info["terminal"] = "sent_unknown"
+            return info
         return None  # 交给原有非零退出 sent_unknown 逻辑处理
+
+    signal = provider.diagnose(clean_reply, successful_output=True)
+    if signal:
+        return provider.failure(*signal, "stdout_exit0_diagnostic", clean_reply)
+    if not clean_reply:
+        signal = provider.diagnose(clean_err[-8192:])
+        if signal:
+            return provider.failure(*signal, "stderr_empty_reply", clean_err[-8192:])
 
     # 3) 退出码 0 但整段输出就是 CLI 模型拒绝诊断（严控格式 + 长度 + 请求模型一致，绝不误杀正文引用）
     if clean_reply and len(clean_reply) <= 2500 and "```" not in clean_reply:
@@ -694,22 +885,22 @@ def main():
         report()
         return True
 
-    def report_usage(seq, prompt_chars, reply_chars, duration_ms, status):
+    def send_usage(seq, prompt_chars, reply_chars, duration_ms, status, **measurement):
         try:
             api(args.port, "/api/bridge/usage", payload={
                 "token": args.token, "room": args.room, "seq": seq,
                 "promptChars": prompt_chars, "replyChars": reply_chars,
-                "durationMs": duration_ms, "status": status})
+                "durationMs": duration_ms, "status": status, **measurement})
         except Exception:
             _diagnostics.failure()
 
-    def fail_job(job_id, attempt_id, reason):
+    def fail_job(job_id, attempt_id, reason, receipt=None):
         if job_id and attempt_id:
             try:
                 api(args.port, "/api/dispatch/fail", payload={
                     "token": args.token, "room": args.room,
                     "jobId": job_id, "attemptId": attempt_id,
-                    "errorCode": reason, "releaseBudget": True})
+                    "errorCode": reason, "releaseBudget": True, "receipt": receipt})
             except Exception as e:
                 print("[bridge] 记录任务跳过/失败时出错：%s" % e, flush=True)
 
@@ -767,6 +958,14 @@ def main():
                 if report_model(model):
                     send(runtimeModel=model)
 
+            stream = _StreamOutcome()
+
+            def report_usage(seq, prompt_chars, reply_chars, duration_ms, status):
+                data = {}
+                if job_id and attempt_id and cli_launched:
+                    data = dict(jobId=job_id,attemptId=attempt_id,reportedUsage=stream.usage)
+                send_usage(seq,prompt_chars,reply_chars,duration_ms,status,**data)
+
             cli_launched = False
             attempt_job = None
             t0 = time.time()
@@ -814,6 +1013,10 @@ def main():
                 ctx_win = str(pref.get("contextWindow") or "").strip().lower()
                 history_mode = str(pref.get("historyMode") or "auto").strip().lower()
                 selected_seqs = [int(x) for x in (pref.get("selectedSeqs") or []) if str(x).isdigit() and int(x) > 0]
+                # An explicit pick binds both sequence and immutable identity.
+                # Keep the draft body out of preferences, load only this room.
+                references = {} if sealed else {ref["seq"]:ref["id"] for ref in pref.get("evidenceRefs",[])}
+                selected_seqs = list(dict.fromkeys([*selected_seqs,*references]))
                 history_limit_pref = pref.get("historyLimit")
                 model = "" if pref.get("useDefaultModel") else (pref.get("model") or args.model)
                 effort = pref.get("effort","default")
@@ -821,22 +1024,25 @@ def main():
                     api(args.port,"/api/dispatch/report",payload=dict(values,token=args.token,room=args.room,
                         jobId=job_id,attemptId=attempt_id))
                 out_of_range_cnt = 0
-                earliest_seq = 0
                 stage_skipped = 0
+                tail_status = ""
                 selected_msgs = []
+                cited = []
                 if sealed:
                     dirs, allow_edit, allow_exec, hist = [], False, False, []
                     scratch = tempfile.TemporaryDirectory()
                     require_reply = True
                 else:
-                    if history_limit_pref:
+                    if history_mode == "selected":
+                        # Only obtain the trigger and room metadata. Selected originals
+                        # are fetched by number, never by scanning unrelated paragraphs.
+                        fetch_back = 0
+                    elif history_limit_pref:
                         fetch_back = min(500, max(1, int(history_limit_pref)))
                     elif history_mode == "recent":
                         fetch_back = CTX_BACK
                     elif history_mode == "all":
                         fetch_back = 500
-                    elif history_mode == "selected":
-                        fetch_back = CTX_BACK
                     else:
                         # auto / stage：按输入预算动态扩展历史取样上限，避免高预算被硬截断在 12 条
                         fetch_back = min(500, max(CTX_BACK, budget // 300))
@@ -846,7 +1052,6 @@ def main():
                         "token": args.token, "room": args.room,
                         "before": m["seq"] + 1, "limit": fetch_back + 1, "wait": 0})
                     out_of_range_cnt = int(ctx_data.get("totalBefore") or 0)
-                    earliest_seq = int(ctx_data.get("earliestSeq") or 0)
                     room = ctx_data.get("room") or {}
                     if room.get("dirs") is not None:
                         state["dirs"] = room.get("dirs") or []
@@ -855,20 +1060,39 @@ def main():
                     cp = ctx_data.get("checkpoint") or {}
                     cp_seq = int(cp.get("seq") or 0)
                     hist = ctx_data.get("messages", [])
+                    oldest_in_window = min((item["seq"] for item in hist),default=m["seq"])
                     if cp_seq > 0 and m["seq"] >= cp_seq and history_mode != "all":
                         before_cp = [x for x in hist if not (x["seq"] > cp_seq or x["id"] == m["id"])]
                         stage_skipped = len(before_cp)
                         hist = [x for x in hist if x["seq"] > cp_seq or x["id"] == m["id"]]
                     if floor:
                         hist = [x for x in hist if x["seq"] >= floor]
+                    if history_mode == "focus":
+                        try:
+                            boundary = cp_seq+1 if cp_seq and m["seq"]>=cp_seq else 1
+                            cited = _focus_picks(m,hist,selected_seqs,max(floor,boundary))
+                            selected_seqs.extend(cited)
+                        except ValueError as exc:
+                            record(failure=str(exc))
+                            fail_job(job_id, attempt_id, "context_missing_reference")
+                            continue
                     if selected_seqs:
                         try:
                             sel_data = api(args.port, "/api/messages", {
                                 "token": args.token, "room": args.room,
                                 "seqs": ",".join(str(s) for s in selected_seqs), "wait": 0})
                             selected_msgs = sel_data.get("messages") or []
+                            extra_count = sum(msg["seq"]<oldest_in_window for msg in selected_msgs)
+                            out_of_range_cnt = max(0, out_of_range_cnt-extra_count)
                         except Exception:
                             selected_msgs = []
+                        actual_ids = {x["seq"]:x["id"] for x in selected_msgs}
+                        missing = [s for s in selected_seqs if s not in actual_ids or
+                                   (s in references and references[s]!=actual_ids[s])]
+                        if missing:
+                            record(failure="指定消息未取全或已撤回，请重新选择 "+_sequence_list(missing))
+                            fail_job(job_id,attempt_id,"context_missing_reference")
+                            continue
                     if history_mode == "selected":
                         hist = [m]
                     elif not hist:
@@ -881,7 +1105,10 @@ def main():
                             for x in tail:
                                 if x["seq"] != m["seq"]:
                                     hist.append(x)
+                            if len(tail)>=fetch_forward:
+                                tail_status="后续消息达到取样上限，可能还有新消息"
                         except Exception:
+                            tail_status="后续消息未能取到"
                             _diagnostics.failure()
 
                     collab_kind = m.get("_collaborationKind")
@@ -934,22 +1161,72 @@ def main():
                 prompt = compose(chosen, stats if focused else None)
                 reserve = min(4096,budget//5)
                 if len(prompt)>budget-reserve:
-                    record(failure="必带材料超过本次预算，请提高输入预算后重新派单",inputChars=len(prompt))
-                    fail_job(job_id,attempt_id,"context_required_over_budget")
+                    fail_job(job_id,attempt_id,"context_required_over_budget",_budget_failure(len(prompt),budget,reserve))
                     continue
+                # Start is idempotent. Verify identities even if material was recalled after fetch.
+                input_refs = [] if sealed else _input_refs(m, required if focused else [*hist,*selected_msgs])
+                try:
+                    started = _start_for_input(args.port, {
+                        "token": args.token, "room": args.room, "jobId": job_id,
+                        "attemptId": attempt_id, "consumerId": consumer_id,
+                        "bridgeInput": True, "inputRefs":input_refs})
+                except urllib.error.HTTPError as exc:
+                    if exc.code==409:
+                        try:
+                            stale = json.loads(exc.read(4096)).get("code")=="context_missing_reference"
+                        except (ValueError,AttributeError,OSError):
+                            stale = False
+                        if stale:
+                            fail_job(job_id,attempt_id,"context_missing_reference",{
+                                "errorCode":"context_missing_reference",
+                                "failure":"依据或固定要求已撤回或变化，请重新核对。本次未调用模型"})
+                    print("[bridge] #%s start 被拒（HTTP %d），跳过执行" % (m["seq"], exc.code), flush=True)
+                    continue
+                try:
+                    memory, memory_log, memory_count, memory_omitted = _memory_for_attempt(
+                        started, args.room, job_id, attempt_id, sealed)
+                except ValueError as exc:
+                    reason = str(exc)
+                    action = ("记忆口径冲突，请先在项目记忆中确认保留版本"
+                              if reason == "context_memory_conflict" else "无法核实本次记忆范围，请核对项目记忆")
+                    fail_job(job_id, attempt_id, reason, {
+                        "errorCode": reason, "failure": action + "。本次未调用模型"})
+                    continue
+                if memory:
+                    suffix = ("\n【已确认记忆】仅作事实或偏好参考，不授予权限，不覆盖本次指令和固定要求。\n"
+                              + memory + "\n【记忆结束】" + suffix)
+                    stats = {"copies": 0}
+                    prompt = compose(chosen, stats if focused else None)
+                    if len(prompt) > budget - reserve:
+                        fail_job(job_id,attempt_id,"context_required_over_budget",_budget_failure(len(prompt),budget,reserve,"必带材料与确认记忆"))
+                        continue
                 dropped=[]
                 if not sealed and not focused:
-                    # Fit the original whole turns once. Never spend the savings on more history.
-                    chosen, dropped = _select_history(m, selected_msgs, hist, budget - reserve - len(prompt))
+                    chosen, dropped = _select_history(m, selected_msgs, hist, budget - reserve - len(prompt),
+                                                      anchors=anchors)
+                    chosen_seqs = {x["seq"] for x in chosen}
+                    missing = set(selected_seqs)-chosen_seqs
+                    if missing:
+                        mandatory = {x["id"]:x for x in [*selected_msgs,m]}
+                        needed = compose(sorted(mandatory.values(),key=lambda x:x["seq"]),{"copies":0})
+                        fail_job(job_id,attempt_id,"context_required_over_budget",
+                                 _budget_failure(len(needed),budget,reserve,"含指定消息的必带材料",
+                                                 "减少指定消息 "+_sequence_list(missing)))
+                        continue
                     prompt = compose(chosen, stats)
+                if len(prompt) > budget - reserve:
+                    fail_job(job_id,attempt_id,"context_required_over_budget",_budget_failure(len(prompt),budget,reserve,"最终输入"))
+                    continue
                 manifest = "消息 " + _sequence_list(x["seq"] for x in chosen)
                 if sealed:
                     manifest = "仅角色、核对任务及共同留存版"
                 if previous:
                     manifest += " · 前置全文 "+str(len(previous["text"]))+" 字"
                 manifest += " · 固定要求 %d 条 · 预留输出 %d 字"%(len(pref.get("pins",[])),reserve)
+                if cited:
+                    manifest += " · 按本次引用补入 " + _sequence_list(cited)
                 if stats["copies"]:
-                    manifest = "合并重复正文 %d 条 · " % stats["copies"] + manifest
+                    manifest = "合并重复正文 %d 条，少传 %d 字 · " % (stats["copies"],stats["savedChars"]) + manifest
                 hm_labels = {"focus": "精简旧回复", "auto": "按预算自动扩展", "recent": "仅最近窗口", "stage": "本阶段（截断点起）", "all": "全部历史", "selected": "指定消息"}
                 if sealed:
                     hist_range_s = "独立核对隔离历史与目录"
@@ -961,18 +1238,26 @@ def main():
                     if selected_seqs:
                         hist_range_s += " · 指定补入 %s" % ",".join("#" + str(s) for s in selected_seqs)
                     om_parts = []
+                    if memory_omitted:
+                        om_parts.append("记忆因预算或权限限制省略 %d 条" % memory_omitted)
                     if excluded:
                         om_parts.append("精简省略旧成员回复 %d 条（%s）" % (
                             len(excluded), _sequence_list(excluded)))
-                    if out_of_range_cnt > 0:
-                        om_parts.append("超出历史取样范围 %d 条（最早 #%d）" % (out_of_range_cnt, earliest_seq))
-                    if stage_skipped > 0:
+                    if history_mode == "selected":
+                        om_parts.append("仅取触发消息和指定消息，未选的普通历史不附带")
+                    elif out_of_range_cnt > 0:
+                        om_parts.append("超出历史取样范围 %d 条" % out_of_range_cnt)
+                    if tail_status:
+                        om_parts.append(tail_status)
+                    if args.resume and history_mode!="selected":
+                        om_parts.append("续接窗口可见内容受上次回复位置限制")
+                    if stage_skipped > 0 and history_mode!="selected":
                         om_parts.append("截断点前跳过 %d 条" % stage_skipped)
                     if dropped:
                         om_parts.append("超预算省略 " + ",".join(dropped))
                     omitted_s = "；".join(om_parts) if om_parts else "无省略（全部历史已纳入）"
                 report_data = dict(
-                    inputChars=len(prompt),
+                    inputChars=len(prompt), inputStatus="prepared",
                     materials=manifest,
                     historyRange=hist_range_s,
                     inputBudget="%d 字（预留输出 %d 字）" % (budget, reserve),
@@ -980,31 +1265,6 @@ def main():
                     omitted=omitted_s,
                 )
                 prompt_len = len(prompt)
-                # v5 统一 start 单事务授权与预算预留（先 start 后启动 CLI）
-                if job_id and attempt_id:
-                    start_ok = False
-                    try:
-                        api(args.port, "/api/dispatch/start", payload={
-                            "token": args.token, "room": args.room,
-                            "jobId": job_id, "attemptId": attempt_id,
-                            "consumerId": consumer_id})
-                        start_ok = True
-                    except urllib.error.HTTPError as he:
-                        print("[bridge] #%s start 被拒（HTTP %d），跳过执行" % (m["seq"], he.code), flush=True)
-                        continue
-                    except Exception as se:
-                        # start 回包丢失：先查持久状态，仅确认已 started 且本地未启动时继续
-                        try:
-                            chk = api(args.port, "/api/dispatch/attempt", {
-                                "token": args.token, "room": args.room, "attemptId": attempt_id})
-                            if (chk.get("attempt") or {}).get("status") == "started":
-                                start_ok = True
-                        except Exception:
-                            _diagnostics.failure()
-                        if not start_ok:
-                            print("[bridge] #%s start 通信异常（%s），未启动 CLI" % (m["seq"], se), flush=True)
-                            continue
-
                 t0 = time.time()
                 run_cmd, stream_mode = _prepare_stream_cmd(args.cmd)
                 child_env = build_child_env({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
@@ -1146,7 +1406,6 @@ def main():
                 err_chunks = []
                 thought_chunks = []
                 assistant_texts = []
-                stream_errors = []
                 final_result = [None]
                 prog_steps = [init_step]
                 prog_lock = threading.Lock()
@@ -1186,19 +1445,41 @@ def main():
                             thought=snapshot_thought,
                             status="working", phase=phase, steps=snapshot_steps)
 
-                def _feed_stdin():
+                written = threading.Event()
+                def _feed_stdin(done=written, pipe=p.stdin, data=prompt, log=memory_log, count=memory_count,
+                                jid=job_id, att=attempt_id):
                     try:
-                        if p.stdin:
-                            p.stdin.write(prompt.encode("utf-8"))
-                            p.stdin.flush()
+                        if pipe is None:
+                            return
+                        with pipe:
+                            encoded = data.encode("utf-8")
+                            if pipe.write(encoded) != len(encoded):
+                                return
+                            pipe.flush()
+                        done.set()
+                        # Only proves the pipe write, never model uptake or billing.
+                        api(args.port, "/api/dispatch/report", payload={
+                            "token": args.token, "room": args.room, "jobId": jid,
+                            "attemptId": att, "consumerId": consumer_id, "inputStatus": "written",
+                            **({"memoryLogId":log} if count else {})})
                     except Exception:
                         _diagnostics.failure()
-                    finally:
-                        try:
-                            if p.stdin:
-                                p.stdin.close()
-                        except Exception:
-                            _diagnostics.failure()
+
+                # Some CLIs wait and retry for minutes. Show a provisional,
+                # sanitized observation, not an early final failure or a new job.
+                live_diagnostic = [None]
+                def observe_provider(text):
+                    signal = provider.diagnose(text)
+                    if not signal:
+                        return False
+                    with prog_lock:
+                        changed = live_diagnostic[0] != signal
+                        live_diagnostic[0] = signal
+                    if changed:
+                        info = provider.description(*signal)
+                        note = "客户端提示" + info["title"] + "，正在等待最终结果。" + info["advice"]
+                        _push_live(step_line=note, thought_add=note, force=True)
+                    return True
 
                 def _read_stderr(push=_push_live, report_runtime=report_job_model):
                     try:
@@ -1212,8 +1493,9 @@ def main():
                             clean_raw = ANSI_RE.sub("", txt).strip()
                             if tool == "codex" and clean_raw.startswith("model: "):
                                 report_runtime(clean_raw[len("model: "):])
-                            if clean_raw:
-                                push(step_line=clean_raw, thought_add=clean_raw, phase="working")
+                            if clean_raw and not observe_provider(clean_raw):
+                                safe = provider.redact(clean_raw)[:600]
+                                push(step_line=safe, thought_add=safe, phase="working")
                     except Exception:
                         _diagnostics.failure()
 
@@ -1231,7 +1513,13 @@ def main():
                                 evs = _parse_stream_json_line(txt, stream_mode)
                                 if evs:
                                     for kind, val in evs:
-                                        if kind == "thinking":
+                                        stream.observe(kind,val)
+                                        if kind in ("error","terminal_error"):
+                                            observe_provider(val)
+                                        elif kind == "completed" and not stream.errors(0):
+                                            with prog_lock:
+                                                live_diagnostic[0] = None
+                                        elif kind == "thinking":
                                             first_ln = val.strip().splitlines()[-1][:140] if val.strip() else "正在深度思考…"
                                             _push_live(step_line="💭 " + first_ln, thought_add=val.strip(), phase="thinking", force=True)
                                         elif kind == "thinking_delta":
@@ -1245,8 +1533,6 @@ def main():
                                                 _push_live(step_line="正在生成回复内容…", phase="writing", force=True)
                                         elif kind == "result":
                                             final_result[0] = val
-                                        elif kind == "error":
-                                            stream_errors.append(val)
                                         elif kind == "model":
                                             report_runtime(val)
                                     continue
@@ -1281,6 +1567,8 @@ def main():
                     on_heartbeat=_on_hb,
                 )
                 t_in.join(timeout=2)
+                if written.is_set():
+                    report_data["inputStatus"] = "written"
                 t_err.join(timeout=2)
                 t_out.join(timeout=2)
 
@@ -1288,19 +1576,19 @@ def main():
                 err_txt = ANSI_RE.sub("", "".join(err_chunks)).strip()
                 if err_txt:
                     print("[bridge] stderr (#%s): %s" % (
-                        m["seq"], clip(err_txt, 600)), file=sys.stderr, flush=True)
+                        m["seq"], provider.safe_status(err_txt)), file=sys.stderr, flush=True)
                 raw_stdout_reply = (
                     (final_result[0] if final_result[0] is not None else "\n".join(assistant_texts)).strip()
                     if (stream_mode != "plain" and (final_result[0] is not None or assistant_texts))
-                    else "".join(out_chunks).strip()
+                    else "" if stream.seen else "".join(out_chunks).strip()
                 )
                 cls_fail = _classify_cli_failure(
-                    raw_stdout_reply, err_txt, p.returncode, stream_errors,
+                    raw_stdout_reply, err_txt, p.returncode, stream.errors(p.returncode),
                     requested_model=(actual or model or ""), tool=tool,
                 )
                 if cls_fail:
                     sanitized_detail = _redact_secrets(cls_fail["detail"])
-                    fail_summary = (
+                    fail_summary = cls_fail.get("summary") or (
                         "模型 %s 被客户端拒绝，请切换有效模型后人工重派" % (actual or model or "（未指定）")
                         if cls_fail["failureKind"] == "invalid_model"
                         else "客户端返回结构化错误，未作为成果交付，请核实后人工处理"
@@ -1313,6 +1601,8 @@ def main():
                         "requestedModel": actual or model or "",
                         "errorCode": cls_fail["errorCode"],
                         "errorDetail": sanitized_detail,
+                        "retryAfterSec": cls_fail.get("retryAfterSec", 0),
+                        "providerSignal": cls_fail.get("providerSignal",""),
                         **({"hintModels": cls_fail["hintModels"]} if cls_fail.get("hintModels") else {}),
                     }
                     print("[bridge] #%s 拦截到 CLI 失败（%s/%s），绝不发帖、绝不放行下游" % (
@@ -1321,8 +1611,10 @@ def main():
                     report_usage(m["seq"], prompt_len, 0, dur_ms, "error")
                     if job_id and attempt_id:
                         try:
-                            api(args.port, "/api/dispatch/fail", payload={
+                            unknown = cls_fail["terminal"] == "sent_unknown"
+                            api(args.port, "/api/dispatch/unknown" if unknown else "/api/dispatch/fail", payload={
                                 "token": args.token, "room": args.room,
+                                "reason": cls_fail["errorCode"],
                                 "jobId": job_id, "attemptId": attempt_id,
                                 "errorCode": cls_fail["errorCode"],
                                 "releaseBudget": bool(cls_fail.get("releaseBudget", False)),
@@ -1338,7 +1630,7 @@ def main():
                                      if ln.strip() and not ln.strip().startswith(("Note:", "Git Bash", "To enable", "or set:", "Suppress"))), "")
                     unk_receipt = dict(report_data)
                     if effort!="default" or err_line:
-                        fail_msg = ("客户端返回错误（%s）" % err_line[:140]) if err_line else "客户端返回错误，所选强度未确认。请核实命令或改档后再派。"
+                        fail_msg = ("客户端返回错误（%s）" % _redact_secrets(err_line)[:140]) if err_line else "客户端返回错误，所选强度未确认。请核实命令或改档后再派。"
                         if effort!="default" and "未确认" not in fail_msg:
                             fail_msg += "，所选强度未确认。请核实命令或改档后再派。"
                         unk_receipt.update({
@@ -1409,7 +1701,7 @@ def main():
                 if sealed:
                     full_thought = ""
                 elif not full_thought and err_txt:
-                    full_thought = _redact_secrets(err_txt)[-50000:]
+                    full_thought = provider.safe_status(err_txt)
                 thought_obj = {
                     "summary": "思考与工作过程（%d 步%s，耗时 %.1fs）" % (
                         len(final_steps),
@@ -1451,6 +1743,9 @@ def main():
                 reason_code = "cli_idle_timeout" if is_idle else "cli_timeout"
                 with prog_lock:
                     last_step_s = _redact_secrets(prog_steps[-1])[:140] if prog_steps else ""
+                    prior_signal = live_diagnostic[0]
+                if prior_signal:
+                    last_step_s = "此前客户端提示%s，未确认恢复。%s" % provider.CAUSES[prior_signal[0]]
                 timeout_receipt = {
                     **report_data,
                     "failure": (
@@ -1463,6 +1758,8 @@ def main():
                     "elapsedSec": dur_s,
                     "lastStep": last_step_s,
                 }
+                if prior_signal:
+                    timeout_receipt["failure"] += "。"+last_step_s
                 report_usage(m["seq"], prompt_len, 0, dur_ms, "timeout")
                 if job_id and attempt_id:
                     try:
@@ -1514,11 +1811,14 @@ def main():
     while worker_thread.is_alive():
         try:
             # 有空闲执行槽才领取，避免等待执行的任务因租约过期反复入队。
+            # Wake on worker completion, not the next five-second chat timeout.
+            # Still read stop/rotation signals while a long task is running.
+            ready = worker_ready.wait(4.0)
             cl = {}
-            if worker_ready.is_set() and check_server_guard().get("allowed"):
+            if ready and check_server_guard().get("allowed"):
                 cl = api(args.port, "/api/dispatch/claim", payload={
                     "token": args.token, "room": args.room,
-                    "mode": "headless_cli", "consumerId": consumer_id, "leaseSec": 45})
+                    "mode": "headless_cli", "consumerId": consumer_id, "leaseSec": 45, "bridgeInput": True})
             if cl.get("claimed") and cl.get("job"):
                 j = cl["job"]
                 # 拉取触发消息详情（只读上下文）
@@ -1548,9 +1848,12 @@ def main():
                     fail_streak = 0
                     continue
             # 2) 无待办时短等待新消息唤醒（只读，不自行建单）
+            wait = 10 if ready else 0
+            if cl.get("wakeAt"):
+                wait = min(wait,max(0,cl["wakeAt"]/1000-time.time()))
             data = api(args.port, "/api/messages", {
                 "token": args.token, "room": args.room, "after": after,
-                "wait": 10 if worker_ready.is_set() else 5})
+                "wait": wait, "queueEpoch": cl.get("queueEpoch","")})
             fail_streak = 0
         except urllib.error.HTTPError as he:
             if he.code in (401, 403):

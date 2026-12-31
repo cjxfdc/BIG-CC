@@ -149,6 +149,8 @@ def preview(store, rid, payload, *, mobile=False):
         choices = {m["id"]: m for m in members}
         direct = {m["agentId"]: m for m in parsed["matched"]}
         targets = set(effects["targets"])
+        from agentchat_provider import holds
+        held={h["agentId"]:h for h in holds(store.conn,rid,int(time.time()*1000))}
         rows, missed, warnings = [], [], []
         turn = store.dispatch.room_round_info(rid)["roundId"]
         stage = store.collaboration.discussing(rid)
@@ -179,8 +181,12 @@ def preview(store, rid, payload, *, mobile=False):
             mode = m.get("drainingToMode") or m["listenMode"]
             if aid in targets:
                 guard = store.check_guard(rid, aid)
+                hold=held.get(aid)
+                waits=[] if guard["allowed"] else [guard["reason"]]
+                if hold:
+                    waits.append(hold["title"]+"。"+("冷却结束后继续排队" if hold["until"] else "处理后请在电脑端恢复队列"))
                 rows.append(dict(id=aid, name=m["name"], mode=mode, reason=reason,
-                                 waits=guard["reason"] if not guard["allowed"] else ""))
+                                 onHold=bool(hold),waits="。".join(waits)))
             elif (match or (aid == lead and aid in recipients)) and mode == "unconfirmed":
                 missed.append(dict(name=m["name"], reason="尚未确认接入，请在电脑上配置监听"))
         issues = []
@@ -211,7 +217,28 @@ def preview(store, rid, payload, *, mobile=False):
              bool(choices[t["id"]].get("cliAllowEdit")), bool(choices[t["id"]].get("cliAllowExec")))
             for t in rows
         ]
-        stamp = _fingerprint([rid, turn, stage, text, routing, missed, parsed["unmatched"], dir_sig])
+        solo = []
+        broadcast = re.match(r"^[@＠](?:all|全体|所有人)(?=[\s，,。:：、!?！？]|$)", text, re.I)
+        # Only suggest changing a single leading broadcast. Never rewrite an embedded
+        # quote, a mixed instruction, a discussion, or another automatic listener.
+        if (broadcast and len(rows) > 1 and not (stage or warnings or issues or missed)
+                and not re.search(r"[@＠]", text[broadcast.end():])
+                and all(m["matchType"] == "all" for m in direct.values())):
+            listeners = set(store.dispatch.preview_message_effects_in_tx(
+                rid, "human", HUMAN_ID, [])["targets"])
+            owner = store.dispatch.default_lead_in_tx(rid)
+            for target in rows:
+                if target["waits"] or listeners - {target["id"]}:
+                    continue
+                name = target["name"]
+                if not name or re.search(r"[@＠\r\n]",name):
+                    continue
+                if len(text) - broadcast.end() + len(name) + 1 > 20000:
+                    continue
+                solo.append(dict(id=target["id"],name=name,lead=target["id"]==owner))
+            solo.sort(key=lambda t: not t["lead"])
+        held_targets=[(t["id"],held[t["id"]]["attemptId"]) for t in rows if t["onHold"]]
+        stamp = _fingerprint([rid, turn, stage, text, routing, missed, parsed["unmatched"], dir_sig, held_targets])
 
         # 37-05: First-order confirmation summary (least privilege by default, explicit manual steps & file destination).
         from agentchat_config import WORKSPACE_OUTPUT_DIRS
@@ -268,9 +295,35 @@ def preview(store, rid, payload, *, mobile=False):
             "directories": safe_dirs,
             "routeStamp": stamp,
         }
-        return dict(roomId=rid, round=turn, discussion=stage, targets=rows, missed=missed,
+        return dict(roomId=rid, round=turn, discussion=stage, targets=rows, missed=missed, singleOptions=solo,
                     issues=issues, issueCount=len(parsed["unmatched"]), warnings=warnings,
                     routeStamp=stamp, firstOrderConfirm=first_order_confirm)
+
+
+def check_evidence(store, rid, refs, parsed, members):
+    """Run under the send lock, after duplicate detection and before side effects.
+
+    Only managed CLI workers can guarantee inclusion. A second check in the
+    worker catches withdrawals between submission and execution.
+    """
+    if not refs:
+        return
+    placeholders = ",".join("?" for _ in refs)
+    records = store.conn.execute(
+        f"SELECT seq,msg_id FROM messages WHERE room_id=? AND seq IN ({placeholders}) "
+        "AND author_type IN ('human','agent')", [rid, *(ref["seq"] for ref in refs)])
+    seen = dict(records)
+    missing = [ref for ref in refs if seen.get(ref["seq"]) != ref["id"]]
+    if missing:
+        numbers = "、".join("#%s" % x["seq"] for x in missing[:5])
+        raise ComposeError("本次依据 %s 已失效，请移除或重新选择。" % numbers, 409, "stale_evidence")
+    recipients = store.dispatch.authored_targets_in_tx(rid, parsed)
+    targets = store.dispatch.preview_message_effects_in_tx(
+        rid, "human", "human", recipients)["targets"]
+    modes = {m["id"]: m.get("drainingToMode") or m["listenMode"] for m in members}
+    if not targets or any(modes.get(aid) != "headless_cli" for aid in targets):
+        raise ComposeError("本次依据仅供托管命令行成员使用。请检查接收人及暂停状态，或移除依据后发送。",
+                           409, "unsupported_evidence")
 
 
 def check_submission(store, rid, payload, parsed, members):
@@ -283,6 +336,11 @@ def check_submission(store, rid, payload, parsed, members):
             return
         raise ComposeError("派单对象或配置已变化，请重新确认。", 409, "review_mentions")
     targets = store.dispatch.authored_targets_in_tx(rid, parsed)
+    from agentchat_provider import holds
+    with store.lock:
+        held = holds(store.conn,rid,int(time.time()*1000))
+    if held and any(t["onHold"] for t in preview(store,rid,payload)["targets"]):
+        raise ComposeError("接入暂缓，发送后将排队。请先确认派单对象。",409,"review_mentions")
     if parsed["unmatched"] or any(m["id"] in targets and m["listenMode"] == "unconfirmed"
                                   for m in members):
         raise ComposeError("有点名未识别或成员未接入，请先确认派单对象。", 409, "review_mentions")

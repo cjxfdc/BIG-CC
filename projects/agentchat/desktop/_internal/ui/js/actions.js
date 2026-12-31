@@ -255,6 +255,8 @@
     openLocalDemoModal() { openLocalDemoModal('start'); },
     runLocalDemoStep() { openLocalDemoModal(arg(this, 'click', 0)); },
     fixInvalidModelJobs() { fixInvalidModelJobs(); },
+    providerAction() { providerAction(this); },
+    retryProviderJob() { retryProviderJob(this); },
     createRoom() { createRoom(); },
     addDir() { addDir(); },
     removeDir() { removeDir(arg(this, 'click', 0)); },

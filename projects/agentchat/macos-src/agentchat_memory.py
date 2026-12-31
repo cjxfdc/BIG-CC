@@ -79,6 +79,13 @@ def ensure_memory_schema(conn):
         conn.execute("ALTER TABLE context_assembly_logs ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''")
     if "sent_content" not in cols:
         conn.execute("ALTER TABLE context_assembly_logs ADD COLUMN sent_content TEXT NOT NULL DEFAULT ''")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS job_memory_choices(
+            room_id TEXT NOT NULL, job_id TEXT NOT NULL, source_attempt TEXT NOT NULL,
+            conflict_stamp TEXT NOT NULL, picks_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+            PRIMARY KEY(room_id,job_id)
+        )
+    """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cal_room ON context_assembly_logs(room_id, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cal_job_att ON context_assembly_logs(room_id, job_id, attempt_id)")
 
@@ -116,6 +123,8 @@ def _source_valid(store, rid, source_type, source_id, version_id):
             store.artifacts.file(rid, version_id)
         except Exception:
             return False, "source_version_missing_or_corrupt"
+    if source_type in ("message", "decision", "device") and not source_id:
+        return False, "source_id_missing"
     if source_type == "message" and source_id:
         # 盲态核对答案消息禁止作为普通记忆来源！
         from agentchat_adjudication import sealed_message_ids
@@ -160,7 +169,7 @@ def create_memory_in_tx(store, rid, body):
     version_id = _clean(body.get("versionId"), 120)
     room_sensitive = bool(body.get("projectSensitive"))
 
-    flags = _detect_sensitive_flags(content, scope, room_sensitive=room_sensitive)
+    flags = _detect_sensitive_flags(subject + "\n" + content, scope, room_sensitive=room_sensitive)
     # 80-03: 默认严禁把凭据、临时指令、未公开核对答案、项目专属敏感信息写入个人层！
     if "credential_or_secret" in flags:
         raise ValueError("检测到疑似凭据或密钥，默认禁止保存为记忆条目")
@@ -221,15 +230,15 @@ def update_memory_in_tx(store, rid, mem_id, body):
     if not row:
         raise LookupError("记忆条目不存在")
     cur = _row_to_entry(row)
-    if cur["roomId"] and rid and cur["roomId"] != rid:
+    if cur["roomId"] and cur["roomId"] != rid:
         raise LookupError("记忆条目不属于当前空间")
 
     action = _clean(body.get("action"), 32).lower()
     now = _now_ms()
 
+    if action != "delete" and cur["status"] in ("deleted", "superseded"):
+        raise ValueError("该记忆已删除或已有更新版本，请刷新后核对")
     if action == "confirm":
-        if cur["status"] in ("deleted", "superseded"):
-            raise ValueError("已删除或已被替代的记忆不可再启用")
         c.execute("UPDATE memory_entries SET status='active', confirmed=1, updated_at=? WHERE id=?", (now, mem_id))
         return {"ok": True, "entry": _row_to_entry(c.execute("SELECT * FROM memory_entries WHERE id=?", (mem_id,)).fetchone())}
 
@@ -243,7 +252,11 @@ def update_memory_in_tx(store, rid, mem_id, body):
         new_content = _clean(body.get("content"), 4000)
         if not new_content:
             raise ValueError("更正后的内容不能为空")
-        flags = _detect_sensitive_flags(new_content, cur["scope"])
+        subject = _clean(body.get("subject"), 160) or cur["subject"]
+        flags = _detect_sensitive_flags(subject + "\n" + new_content, cur["scope"],
+                                        room_sensitive=bool(body.get("projectSensitive")))
+        if cur["scope"] == "personal" and ({"temporary_instruction", "project_sensitive_blocked_personal"} & set(flags)):
+            raise ValueError("请勿将临时要求或项目专属敏感信息保存为个人记忆")
         if "credential_or_secret" in flags:
             raise ValueError("更正内容包含凭据或密钥，已拒绝保存")
         new_id = "mem_" + secrets.token_hex(8)
@@ -255,7 +268,7 @@ def update_memory_in_tx(store, rid, mem_id, body):
             "version_id,revision,expires_at,status,confirmed,supersedes,sensitive_flags,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (new_id, cur["scope"], cur["scopeKey"], cur["roomId"],
-             _clean(body.get("subject"), 160) or cur["subject"], new_content,
+             subject, new_content,
              cur["sourceType"], cur["sourceId"], _clean(body.get("versionId"), 120) or cur["versionId"],
              new_rev, new_exp, "active", 1, mem_id, _jdump(flags), now, now),
         )
@@ -268,11 +281,28 @@ def update_memory_in_tx(store, rid, mem_id, body):
     if action == "delete":
         # 80-06: 删除清除正文与派生引用；未发送任务标需重装；明确区分外部副本与留档，绝不承诺全网抹除！
         c.execute("DELETE FROM memory_entries WHERE id=?", (mem_id,))
-        # 统计历史发送明细中引用过该条目的留档记录（保留审计轨迹，但清正文缓存）
-        ref_logs = c.execute(
-            "SELECT id, job_id, delivery_kind FROM context_assembly_logs WHERE room_id=? AND included_json LIKE ?",
-            (cur["roomId"], f"%{mem_id}%"),
-        ).fetchall()
+        # One entry may appear in many rooms if it was personal. Match structured IDs,
+        # never a substring of someone else's note. Only a deliberate delete scrubs copies.
+        ref_logs = []
+        candidates = c.execute("""
+            SELECT id,job_id,delivery_kind,included_json FROM context_assembly_logs
+            WHERE (?='' OR room_id=?) AND instr(included_json,?)>0
+        """, (cur["roomId"], cur["roomId"], mem_id)).fetchall()
+        for lid, jid, kind, raw in candidates:
+            refs = json.loads(raw)
+            hit = False
+            for item in refs:
+                if item.get("kind") == "memory" and item.get("id") == mem_id:
+                    item.pop("content", None)
+                    item.pop("text", None)
+                    item.pop("subject", None)
+                    item["redacted"] = True
+                    hit = True
+            if hit:
+                # Retain the audit identity. Never reconstruct a historical multi-line sent payload.
+                c.execute("UPDATE context_assembly_logs SET included_json=?,sent_content='' WHERE id=?",
+                          (_jdump(refs), lid))
+                ref_logs.append((lid, jid, kind))
         return {
             "ok": True,
             "deletedId": mem_id,
@@ -285,6 +315,14 @@ def update_memory_in_tx(store, rid, mem_id, body):
         }
 
     raise ValueError("不支持的记忆操作（仅支持 confirm / disable / reject / correct / delete）")
+
+
+def _safe_to_include(entry):
+    flags = set(_detect_sensitive_flags(entry["subject"] + "\n" + entry["content"], entry["scope"]))
+    flags.update(entry["sensitiveFlags"])
+    if entry["scope"] == "personal" and "temporary_instruction" in flags:
+        return False
+    return not {"credential_or_secret", "file_exec_grant_stripped", "project_sensitive_blocked_personal"} & flags
 
 
 def list_memories(store, rid, *, scope="", include_inactive=False, query=""):
@@ -309,7 +347,8 @@ def list_memories(store, rid, *, scope="", include_inactive=False, query=""):
                 continue
             expired = bool(e["expiresAt"] and e["expiresAt"] <= now)
             src_ok, src_reason = _source_valid(store, e["roomId"] or rid, e["sourceType"], e["sourceId"], e["versionId"])
-            effective_active = (e["status"] == "active") and (not expired) and src_ok
+            effective_active = (e["status"] == "active" and e["confirmed"] and not expired
+                                and src_ok and _safe_to_include(e))
             e["expired"] = expired
             e["sourceValid"] = src_ok
             e["sourceInvalidReason"] = src_reason
@@ -351,7 +390,74 @@ def _extract_subject_basis_sig(text):
     return (m.group(1).replace(",", "") if m else "", m.group(2) if m else "", tax)
 
 
-def assemble_context_preview(store, rid, body):
+def _conflicts(eligible_mems):
+    conflicts = []
+    by_subj = {}
+    # Trimming either of two contradictory sources must not silently select a winner.
+    for it in eligible_mems:
+        if it.get("subject"):
+            by_subj.setdefault(it["subject"], []).append(it)
+    for subj, items_s in by_subj.items():
+        if len(items_s) < 2:
+            continue
+        sigs = {_extract_subject_basis_sig(x["content"]) for x in items_s}
+        texts = {x["content"] for x in items_s}
+        if len(sigs) > 1 or len(texts) > 1:
+            conflicts.append({
+                "subject": subj,
+                "sources": [
+                    {"id": x["id"], "revision": x["revision"], "scope": x["scope"], "content": x["content"]}
+                    for x in items_s
+                ],
+                "reason": f"主题「{subj}」存在 {len(items_s)} 条冲突口径记忆，已暂停自动装配，请人工确认采信版本",
+            })
+
+    return conflicts
+
+
+def _conflict_stamp(groups):
+    refs = sorted(sorted((r["id"], r["revision"]) for r in g["sources"]) for g in groups)
+    return hashlib.sha256(_jdump(refs).encode("utf8")).hexdigest()[:24]
+
+
+def _valid_picks(groups, selected):
+    if not isinstance(selected, list) or len(selected) != len(groups):
+        return False
+    if not all(isinstance(s, str) for s in selected):
+        return False
+    picks = set(selected)
+    return all(len(picks.intersection(x["id"] for x in g["sources"])) == 1 for g in groups)
+
+
+def resolve_for_job_in_tx(store, rid, aid, job_id, attempt_id, selection, now):
+    """A one-job selection references revisions. It never edits or disables a shared memory."""
+    import agentchat_resilience as resilience
+    if not resilience.is_feature_enabled(store, "memory"):
+        return "项目记忆已停用，请核实后再处理。"
+    c = store.conn
+    if not c.execute("""SELECT 1 FROM context_assembly_logs WHERE room_id=? AND job_id=?
+            AND attempt_id=? AND surface='dispatch_start' AND delivery_kind='blocked_not_sent'""",
+            (rid, job_id, attempt_id)).fetchone():
+        return "没有找到本单启动前的拦截记录，请核对实际执行情况。"
+    fields = {"agentId": aid, "jobId": job_id}
+    preview = assemble_context_preview(store, rid, fields)
+    groups = preview["conflicts"]
+    picks = selection.get("selectedIds")
+    if preview["sealedCheck"] or selection.get("expectedStamp") != preview["assemblyStamp"]:
+        return "口径或任务范围已变化，请刷新后重新核对。"
+    if not _valid_picks(groups, picks):
+        return "请为每个冲突主题选择一条有效记忆。"
+    choice = (_conflict_stamp(groups), _jdump(sorted(picks)))
+    final = assemble_context_preview(store, rid, fields, choice=choice)
+    if final["blocked"]:
+        return "所选口径超出记忆预算或已变化，请先整理项目记忆。"
+    c.execute("""INSERT OR REPLACE INTO job_memory_choices
+        (room_id,job_id,source_attempt,conflict_stamp,picks_json,created_at) VALUES(?,?,?,?,?,?)""",
+        (rid, job_id, attempt_id, *choice, now))
+    return ""
+
+
+def assemble_context_preview(store, rid, body, *, choice=None):
     """80-04 / 80-05: 权限与盲态隔离过滤 -> 优先级排序 -> 口径冲突阻断 -> 超预算裁历史保硬约束 -> 生成装配摘要。"""
     agent_id = _clean(body.get("agentId"), 80)
     batch_id = _clean(body.get("batchId"), 80)
@@ -366,6 +472,17 @@ def assemble_context_preview(store, rid, body):
         if not store.room(rid):
             raise LookupError("空间不存在")
         c = store.conn
+        # Bind task memory to this job's actual batch. A missing task is not a wildcard.
+        if job_id:
+            target = c.execute("""
+                SELECT j.agent_id, COALESCE(a.batch_id,'')
+                FROM dispatch_jobs j LEFT JOIN collaboration_assignments a ON a.job_id=j.job_id
+                WHERE j.room_id=? AND j.job_id=?
+            """, (rid, job_id)).fetchone()
+            if not target or (agent_id and target[0] != agent_id):
+                raise LookupError("任务不属于当前空间或指定成员")
+            agent_id, batch_id = target
+        task_keys = {f"{rid}:{key}" for key in (batch_id, job_id) if key}
         # 检查是否处于独立核对盲态首轮
         is_sealed_check = False
         if job_id and store.collaboration.sealed(job_id):
@@ -421,6 +538,10 @@ def assemble_context_preview(store, rid, body):
             included.append({"id": f"hard_{idx}", "kind": "hard_constraint", "priority": 1, "content": hc, "chars": len(hc)})
 
     # 2) 独立核对首轮盲态隔离（80-T1: 不带个人答案、旧摘要、置顶、同伴意见与非共同版本记忆）
+    eligible_mems = []
+    conflicts = []
+    selection_stale = False
+    picked_ids = set()
     if is_sealed_check:
         if checkpoint and checkpoint.get("summary"):
             omitted.append({"id": "checkpoint", "kind": "summary", "reason": "sealed_check_isolated"})
@@ -444,17 +565,16 @@ def assemble_context_preview(store, rid, body):
 
         # 过滤并按作用域排序记忆条目：project -> role -> task -> personal（优先级 3）
         scope_rank = {"project": 30, "role": 31, "task": 32, "personal": 33}
-        eligible_mems = []
         with store.lock:
             for r in rows:
                 e = _row_to_entry(r)
-                if e["scope"] == "role" and agent_id and e["scopeKey"] != f"{rid}:{agent_id}":
+                if e["scope"] == "role" and (not agent_id or e["scopeKey"] != f"{rid}:{agent_id}"):
                     omitted.append({"id": e["id"], "kind": "memory", "revision": e["revision"], "reason": "role_scope_mismatch"})
                     continue
-                if e["scope"] == "task" and batch_id and e["scopeKey"] not in (f"{rid}:{batch_id}", f"{rid}:{job_id}"):
+                if e["scope"] == "task" and e["scopeKey"] not in task_keys:
                     omitted.append({"id": e["id"], "kind": "memory", "revision": e["revision"], "reason": "task_scope_mismatch"})
                     continue
-                if e["status"] != "active":
+                if e["status"] != "active" or not e["confirmed"]:
                     omitted.append({"id": e["id"], "kind": "memory", "revision": e["revision"], "reason": f"status_{e['status']}"})
                     continue
                 if e["expiresAt"] and e["expiresAt"] <= now:
@@ -464,9 +584,27 @@ def assemble_context_preview(store, rid, body):
                 if not src_ok:
                     omitted.append({"id": e["id"], "kind": "memory", "revision": e["revision"], "reason": src_reason})
                     continue
+                if not _safe_to_include(e):
+                    omitted.append({"id": e["id"], "kind": "memory", "revision": e["revision"], "reason": "unsafe_instruction"})
+                    continue
                 eligible_mems.append(e)
 
-        eligible_mems.sort(key=lambda x: (scope_rank.get(x["scope"], 99), -x["revision"], -x["updatedAt"]))
+        conflicts = _conflicts(eligible_mems)
+        if choice is not None:
+            picks = json.loads(choice[1])
+            if choice[0] != _conflict_stamp(conflicts) or not _valid_picks(conflicts, picks):
+                selection_stale = True
+            else:
+                picked_ids = set(picks)
+                excluded = {x["id"] for group in conflicts for x in group["sources"]} - picked_ids
+                for e in eligible_mems:
+                    if e["id"] in excluded:
+                        omitted.append({"id": e["id"], "kind": "memory", "revision": e["revision"],
+                                        "reason": "other_revision_selected_for_job"})
+                eligible_mems = [e for e in eligible_mems if e["id"] not in excluded]
+                conflicts = []
+        eligible_mems.sort(key=lambda x: (x["id"] not in picked_ids, scope_rank.get(x["scope"], 99),
+                                          -x["revision"], -x["updatedAt"], x["id"]))
         for e in eligible_mems:
             if used_chars + len(e["content"]) <= max_chars:
                 used_chars += len(e["content"])
@@ -494,39 +632,23 @@ def assemble_context_preview(store, rid, body):
             else:
                 omitted.append({"id": f"hist_{idx}", "kind": "history", "reason": "budget_trimmed_history_first"})
 
-    # 3) 口径冲突检测（同主题 active 记忆出现不同数值或含税/不含税口径 -> 标明出处并停在待确认！）
-    conflicts = []
-    by_subj = {}
-    for it in included:
-        if it.get("kind") == "memory" and it.get("subject"):
-            by_subj.setdefault(it["subject"], []).append(it)
-    for subj, items_s in by_subj.items():
-        if len(items_s) < 2:
-            continue
-        sigs = {_extract_subject_basis_sig(x["content"]) for x in items_s}
-        texts = {x["content"] for x in items_s}
-        if len(sigs) > 1 or len(texts) > 1:
-            conflicts.append({
-                "subject": subj,
-                "sources": [
-                    {"id": x["id"], "revision": x["revision"], "scope": x["scope"], "content": x["content"][:200]}
-                    for x in items_s
-                ],
-                "reason": f"主题「{subj}」存在 {len(items_s)} 条冲突口径记忆，已暂停自动装配，请人工确认采信版本",
-            })
-
-    blocked = bool(hard_blocked or conflicts)
+    if picked_ids - {x["id"] for x in included if x.get("kind") == "memory"}:
+        selection_stale = True
+    blocked = bool(hard_blocked or conflicts or selection_stale)
     block_reason = ""
     if hard_blocked:
         block_reason = f"关键硬约束超出上下文预算上限（{max_chars} 字），已阻断发送，请缩小输入材料或提高上下文预算"
+    elif selection_stale:
+        block_reason = "本单选择的记忆已变化或超出预算，请重新核对。"
     elif conflicts:
         block_reason = conflicts[0]["reason"]
 
     stamp_payload = {
         "rid": rid, "agentId": agent_id, "sealed": is_sealed_check, "maxChars": max_chars,
-        "hard": hard_constraints,
+        "hard": hard_constraints, "job": job_id, "selectionStale": selection_stale,
         "included": [(x["id"], x.get("revision", 0), x.get("versionId", ""), x["chars"]) for x in included],
-        "conflicts": len(conflicts),
+        "conflicts": [[(src["id"], src["revision"]) for src in conflict["sources"]]
+                      for conflict in conflicts],
     }
     stamp = hashlib.sha256(_jdump(stamp_payload).encode("utf-8")).hexdigest()[:24]
 
@@ -564,7 +686,7 @@ def _format_sent_memory_content(preview):
     return "\n".join(lines)
 
 
-def assemble_for_dispatch_in_tx(store, rid, agent_id, job_id, attempt_id, *, surface="dispatch"):
+def assemble_for_dispatch_in_tx(store, rid, agent_id, job_id, attempt_id, *, surface="dispatch", bridge=False):
     """R08: 实际外发（领取/开始）前重新核查开关、权限、来源与最新修订；日志绑定 jobId、attemptId 与实际已发内容。"""
     import agentchat_resilience as _res_sw
     if not _res_sw.is_feature_enabled(store, "memory"):
@@ -580,7 +702,9 @@ def assemble_for_dispatch_in_tx(store, rid, agent_id, job_id, attempt_id, *, sur
             "systemSent": False,
             "logId": "",
         }
-    preview = assemble_context_preview(store, rid, {"agentId": agent_id, "jobId": job_id})
+    choice = store.conn.execute("""SELECT conflict_stamp,picks_json FROM job_memory_choices
+        WHERE room_id=? AND job_id=?""", (rid, job_id)).fetchone()
+    preview = assemble_context_preview(store, rid, {"agentId": agent_id, "jobId": job_id}, choice=choice)
     sent_text = _format_sent_memory_content(preview)
     inc_refs = [
         {"id": x["id"], "kind": x["kind"], "revision": x.get("revision", 0),
@@ -590,10 +714,16 @@ def assemble_for_dispatch_in_tx(store, rid, agent_id, job_id, attempt_id, *, sur
         for x in preview["included"]
     ]
     stamp = preview["assemblyStamp"]
-    delivery_kind = "blocked_not_sent" if preview["blocked"] else "system_sent"
+    delivery_kind = "bridge_prepared" if bridge else "system_sent"
+    if preview["blocked"]:
+        delivery_kind = "blocked_not_sent"
+    if bridge or preview["blocked"]:
+        # The CLI bridge needs the text once in the response, never as an audit copy.
+        inc_refs = [{k: v for k, v in x.items() if k not in ("content", "subject")} for x in inc_refs]
     existing = store.conn.execute(
-        "SELECT id FROM context_assembly_logs WHERE room_id=? AND job_id=? AND attempt_id=? AND assembly_stamp=? ORDER BY created_at DESC LIMIT 1",
-        (rid, str(job_id or ""), str(attempt_id or ""), stamp),
+        "SELECT id FROM context_assembly_logs WHERE room_id=? AND job_id=? AND attempt_id=? AND assembly_stamp=? "
+        "AND delivery_kind=? ORDER BY created_at DESC LIMIT 1",
+        (rid, str(job_id or ""), str(attempt_id or ""), stamp, delivery_kind),
     ).fetchone()
     if existing:
         lid = existing[0]
@@ -603,7 +733,7 @@ def assemble_for_dispatch_in_tx(store, rid, agent_id, job_id, attempt_id, *, sur
             "INSERT INTO context_assembly_logs(id,room_id,job_id,attempt_id,message_id,surface,assembly_stamp,"
             "included_json,omitted_json,sent_content,delivery_kind,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (lid, rid, str(job_id or ""), str(attempt_id or ""), "", surface, stamp,
-             _jdump(inc_refs), _jdump(preview["omitted"]), sent_text, delivery_kind, _now_ms()),
+             _jdump(inc_refs), _jdump(preview["omitted"]), "" if bridge else sent_text, delivery_kind, _now_ms()),
         )
     return {
         "enabled": True,
@@ -614,11 +744,11 @@ def assemble_for_dispatch_in_tx(store, rid, agent_id, job_id, attempt_id, *, sur
         "assemblyStamp": stamp,
         "sealedCheck": preview["sealedCheck"],
         "blocked": preview["blocked"],
-        "blockReason": preview["blockReason"],
+        "blockReason": "记忆口径存在冲突，请先确认采信版本" if preview["blocked"] else "",
         "memoryContext": sent_text,
         "included": inc_refs,
         "omitted": preview["omitted"],
-        "systemSent": (not preview["blocked"]),
+        "systemSent": delivery_kind == "system_sent",
         "clientActuallyUsedVerified": False,
     }
 
@@ -636,65 +766,45 @@ def commit_assembly_in_tx(store, rid, body):
     attempt_id = _clean(body.get("attemptId"), 80)
     message_id = _clean(body.get("messageId"), 80)
 
-    # R08: 核实是否绑定了真实的已派单尝试（且不得早于本次纳入的最新记忆创建时间）；仅预览、组装或传入无派单的旧消息绝不得显示为已发送！
-    mem_ids = [x["id"] for x in (preview.get("included") or []) if x.get("kind") == "memory" and x.get("id")]
-    latest_mem_at = 0
-    if mem_ids:
-        placeholders = ",".join("?" for _ in mem_ids)
-        row_m = store.conn.execute(
-            f"SELECT MAX(created_at) FROM memory_entries WHERE id IN ({placeholders})",
-            tuple(mem_ids),
-        ).fetchone()
-        latest_mem_at = int(row_m[0] or 0) if row_m else 0
-
-    has_real_dispatch = False
-    if job_id and attempt_id:
-        arow = store.conn.execute(
-            "SELECT created_at, COALESCE(started_at, 0) FROM dispatch_attempts WHERE room_id=? AND job_id=? AND attempt_id=?",
-            (rid, job_id, attempt_id),
-        ).fetchone()
-        if arow:
-            att_ts = max(int(arow[0] or 0), int(arow[1] or 0))
-            if not latest_mem_at or att_ts >= latest_mem_at:
-                has_real_dispatch = True
-    elif message_id:
-        # 仅当该消息实际关联到真实派单尝试，且派单尝试时间不早于本次纳入的最新记忆时，才可认定已通过系统外发
-        arow = store.conn.execute(
-            "SELECT a.created_at, COALESCE(a.started_at, 0) FROM dispatch_attempts a "
-            "JOIN dispatch_jobs j ON j.job_id=a.job_id "
-            "WHERE a.room_id=? AND (j.trigger_msg_id=? OR a.result_msg_id=?) "
-            "ORDER BY a.created_at DESC LIMIT 1",
-            (rid, message_id, message_id),
-        ).fetchone()
-        if arow:
-            att_ts = max(int(arow[0] or 0), int(arow[1] or 0))
-            if not latest_mem_at or att_ts >= latest_mem_at:
-                has_real_dispatch = True
-
-    surface = _clean(body.get("surface") or "desktop", 32)
+    # An old attempt is not proof of sending a newly-confirmed candidate. Require the
+    # exact start/claim snapshot or a successful pipe receipt, never client-supplied labels.
+    surface = "human_review"
     is_ext_relay = bool(body.get("externalRelay"))
-    if has_real_dispatch:
-        delivery_kind = _clean(body.get("deliveryKind") or ("external_relay_unverified" if is_ext_relay else "system_sent"), 40)
-        system_sent = True
-        notice = ("外部代传内容待人工确认客户端实际使用范围" if "external" in delivery_kind else "系统已按上述条目装配送出；模型客户端实际吸收比例未另行核实")
-    else:
-        delivery_kind = "external_relay_prepared" if is_ext_relay else "assembled_only"
-        system_sent = False
-        notice = ("已完成外部代传组装，待人工确认发送及客户端实际使用范围（当前未绑定派单尝试，系统未自动发送）" if is_ext_relay else "仅完成上下文预览与组装，尚未绑定实际任务尝试发送")
-
-    sent_content = _format_sent_memory_content(preview) if system_sent else ""
+    proof = None
+    if job_id and attempt_id and not is_ext_relay and not preview["sealedCheck"]:
+        proof = store.conn.execute("""
+            SELECT l.id,l.delivery_kind FROM context_assembly_logs l
+            JOIN dispatch_attempts a ON a.attempt_id=l.attempt_id AND a.job_id=l.job_id
+            JOIN dispatch_jobs j ON j.job_id=a.job_id AND j.room_id=l.room_id
+            WHERE l.room_id=? AND l.job_id=? AND l.attempt_id=? AND l.assembly_stamp=?
+            AND (?='' OR j.trigger_msg_id=? OR a.result_msg_id=?)
+            AND l.surface IN ('dispatch_start','dispatch_claim','wait_mention')
+            AND l.delivery_kind IN ('system_sent','bridge_stdin')
+            ORDER BY l.created_at DESC LIMIT 1""",
+            (rid, job_id, attempt_id, preview["assemblyStamp"], message_id, message_id, message_id)).fetchone()
+    system_sent = proof is not None
+    delivery_kind = "external_relay_prepared" if is_ext_relay else "assembled_only"
+    notice = ("已完成外部代传组装，待人工确认发送及客户端实际使用范围。" if is_ext_relay
+              else "仅完成上下文组装，未找到与本次内容一致的实际发送记录。")
+    if proof:
+        delivery_kind = proof[1]
+        notice = "已核实同一任务尝试的发送记录，模型是否采用未核实。"
+    sent_content = _format_sent_memory_content(preview) if proof else ""
     lid = "asm_" + secrets.token_hex(8)
     now = _now_ms()
     inc_refs = [
         {"id": x["id"], "kind": x["kind"], "revision": x.get("revision", 0), "versionId": x.get("versionId", ""), "scope": x.get("scope", "")}
         for x in preview["included"]
     ]
-    store.conn.execute(
-        "INSERT INTO context_assembly_logs(id,room_id,job_id,attempt_id,message_id,surface,assembly_stamp,"
-        "included_json,omitted_json,sent_content,delivery_kind,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        (lid, rid, job_id, attempt_id, message_id,
-         surface, preview["assemblyStamp"], _jdump(inc_refs), _jdump(preview["omitted"]), sent_content, delivery_kind, now),
-    )
+    if proof:
+        lid = proof[0]
+    else:
+        store.conn.execute(
+            "INSERT INTO context_assembly_logs(id,room_id,job_id,attempt_id,message_id,surface,assembly_stamp,"
+            "included_json,omitted_json,sent_content,delivery_kind,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (lid, rid, job_id, attempt_id, message_id, surface, preview["assemblyStamp"],
+             _jdump(inc_refs), _jdump(preview["omitted"]), "", delivery_kind, now),
+        )
     return {
         "ok": True,
         "logId": lid,

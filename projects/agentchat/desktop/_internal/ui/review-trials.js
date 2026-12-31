@@ -34,7 +34,8 @@ function initReviewTrials(root, room, artifacts) {
       <div class="ev-quote">${esc(packet.material)}</div>
       ${packet.answers.map(a=>`<h4>答复 ${a.label}</h4><div class="ev-quote">${esc(a.text)}</div>`).join('')}</details>`;
     if (data.state==='revealed') {
-      display(heading + analysis(data.analysis) + packetView);
+      display(heading + `<div class="wb-actions">${button('series','同条件对照',id)}
+        ${button('reuse','沿用要求新建',id)}</div>` + analysis(data.analysis) + packetView);
     } else {
       display(heading + `<p>请先预览并核实脱敏。只把离线评审表交给未参与分组的评审人。表内包含共同材料和三份答复的正文，不含映射路径、费用或分组表。</p>
         ${packetView}
@@ -47,7 +48,7 @@ function initReviewTrials(root, room, artifacts) {
       panel.querySelector('#trial-import').onchange = receive;
     }
   }
-  function create() {
+  function create(protocol=null) {
     ++ticket;
     const options = docs => '<option value="">请选择留存文件</option>'+docs.map(a=>
       `<option value="${esc(a.currentVersionId)}">${esc(a.path)} · ${esc(a.currentVersionId.slice(-8))}</option>`).join('');
@@ -60,6 +61,7 @@ function initReviewTrials(root, room, artifacts) {
         <label>预设关键问题编号（可选，每行一项）<textarea name="critical" rows="3" maxlength="16200" placeholder="按共同编号规则填写，例如 工程费、预备费分两行填写"></textarea></label>
         <small>创建后锁定，评分前不展示清单。请事先约定编号规则，揭示后按编号精确核对共同漏项。清单外的有效发现仍单列计入。</small>
         <label>统一计费口径<input name="billing" maxlength="240" required placeholder="例如 仅本轮实际推理费用，含重试，不含人工"></label>
+        <small>只填已知金额。若还有费用未计入，请同时注明原因。费用不全的组别不计算费用差和每项增量成本。</small>
         ${groups.map(([k,n])=>`<div class="trial-group"><strong>${n}</strong>
           <label>答复文件<select name="${k}File" required>${options(files.filter(f=>!/\.xlsx$/i.test(f.path)))}</select></label>
           <div class="ev-pair"><label>费用（元，未知留空）<input inputmode="decimal" name="${k}Cost" maxlength="16" placeholder="0.00"></label>
@@ -67,6 +69,16 @@ function initReviewTrials(root, room, artifacts) {
         <label><span><input type="checkbox" required> 已完成脱敏，并核实三组使用相同材料、任务要求、时间上限与计费口径。</span></label>
         <div class="wb-actions"><button type="submit">打乱顺序并生成盲评</button></div></form>`);
     const form = panel.querySelector('form');
+    if (protocol) {
+      // Copy the instructions only. Each round needs independent evidence and confirmation.
+      form.elements.prompt.value=protocol.packet.prompt;
+      form.elements.limitMinutes.value=protocol.packet.limitMinutes;
+      form.elements.billing.value=protocol.analysis.billing;
+      const notice=document.createElement('p');
+      notice.className='wb-meta';
+      notice.textContent='已带入要求、时限和计费口径。请重新选材料、填本轮费用并核实关键项。';
+      form.prepend(notice);
+    }
     const requestId = crypto.randomUUID();
     form.onsubmit = async e => {
       e.preventDefault();
@@ -84,6 +96,46 @@ function initReviewTrials(root, room, artifacts) {
       } catch (err) {fail(err); save.disabled=false;}
     };
   }
+  async function series(id) {
+    if (!current?.analysis || current.packet.id!==id) return;
+    const snapshot=current, generation=++ticket;
+    const report=await wbGet(route,{room,id,comparison:1});
+    if (!live() || ticket!==generation || current!==snapshot) return;
+    const money=x=>x==null?'未知':'¥'+esc(x);
+    const signed=x=>(Number(x)>0?'+':'')+esc(x);
+    const seconds=x=>Number(x)===Number(Number(x).toFixed(2)) ? signed(x) : '约 '+signed(Number(x).toFixed(2));
+    const missed=report.rounds.find(r=>r.allMissed);
+    const round=n=>n+' 份';
+    const protocol=snapshot.packet;
+    const details=report.groups.map((g,i)=>`<section class="trial-result">
+      <h4>${esc(g.name)}</h4>
+      <div><strong>${g.valid} 项有效</strong> · ${g.repeats} 条重复 · ${g.invalid} 条无效</div>
+      ${i ? `<p>新增 ${g.additional} 项 · 遗漏 ${g.missed} 项<br>净增 ${signed(g.net)} 项</p>
+        <p class="wb-meta">${round(g.addedRounds)}有新增 · ${round(g.lostRounds)}有遗漏</p>`:'<p>单助手为比较基准</p>'}
+      ${report.critical ? `<p>关键漏项 ${g.criticalMissed} 项${i ? `<br>多发现 ${g.criticalAdditional} 项 · 少发现 ${g.criticalLost} 项`:''}</p>`:''}
+      <p>人工复核 ${g.seconds} 秒${i?` · 相差 ${signed(g.deltaSeconds)} 秒`:''}</p>
+      ${i && g.additional ? `<p>每新增一项 · 相差 ${seconds(g.secondsPerAdditional)} 秒</p>`:''}
+      <div class="trial-pricing"><b>${round(report.priced)}费用完整</b>
+        <p>合计 ${money(g.totalCost)}${i ? ` · 差额 ${money(g.deltaCost)}`:''}</p>
+        ${i&&report.priced ? (g.pricedGains?`<p>其中新增 ${g.pricedGains} 项<br>每新增一项相差 ${money(g.costPerAdditional)}</p>`:'<p>其中无新增，未计算单位增量</p>'):''}
+      </div>
+    </section>`).join('');
+    display(`<section class="trial-series">
+      <div class="ev-top"><strong>同条件对照</strong>${button('open','返回本轮',id)}${button('reuse','沿用要求新建',id)}</div>
+      <p>${esc(protocol.prompt)} · ${protocol.limitMinutes} 分钟 · ${esc(snapshot.analysis.billing)}</p>
+      <p><b>纳入 ${round(report.included)}材料</b> · ${report.matched} 轮已评分 · 合并 ${report.repeated} 轮重复 · ${round(report.priced)}费用完整</p>
+      ${missed?`<div class="wb-actions"><strong>三组共同漏掉 ${report.allMissed} 项预设关键问题</strong>
+        ${button("open","查看漏项所在轮次",missed.id)}</div>`:`<p class="trial-conclusion">${esc(report.guidance)}</p>`}
+      <div class="trial-grid">${details}</div>
+      <div class="wb-meta">问题按每份材料分别去重。人工时间按全部纳入样本计算。费用只比较三组都完整的同一批材料，差额除以其中的新增项数。遗漏单列。不会自动调整派单。</div>
+      <details class="trial-text"><summary>查看样本和计算范围</summary>
+        <p>只选本空间要求、时限、计费口径相同，并且同样设有或未设关键清单的已评分试验。${report.truncated?'只统计最近 100 轮。':''}
+        同一文件的不同修订或同一份提取正文合并处理，取其中最后评分的一轮。条件由组织人填写，结果仅供本批材料复盘。</p>
+        ${report.rounds.map(r=>`<div class="ev-top"><span>${esc(wbWhen(r.gradedAt))} · #${esc(r.id.slice(-8))}</span>
+          <span>三组有效项 ${r.valid.map(Number).join(' / ')} · ${r.priced?'费用完整':'费用不全'}${r.allMissed?' · 共同漏项 '+r.allMissed:''}</span>${button('open','查看该轮',r.id)}</div>`).join('')}
+      </details>
+    </section>`);
+  }
   function analysis(result) {
     const amount = value => value==null?'未知':'¥'+esc(value);
     const signed = value => (Number(value)>0?'+':'')+esc(value);
@@ -91,13 +143,14 @@ function initReviewTrials(root, room, artifacts) {
     return `<p class="trial-conclusion">合计发现 ${result.totalDistinct} 个不同的有效问题。${esc(result.recommendation)}</p>
       ${result.criticalCount?`<p class="ev-reason">预设 ${result.criticalCount} 项关键问题 · 三组共同未命中 ${listing(result.allMissed)}</p>`:''}
       <p class="wb-meta">${esc(result.billing)} · 以单助手为基准，按问题编号去重。每项增量按费用或复核时间之差除以新增项数计算，遗漏另列。</p>
+      ${result.unknownCosts.length?`<p class="ev-reason">费用不全 · ${listing(result.unknownCosts)}。${result.groups[0].costComplete?'涉及这几组的费用差暂不计算。':'基准费用不全，三组只比较问题和复核时间。'}</p>`:''}
       <div class="trial-grid">${result.groups.map((r,i)=>`<section class="trial-result">
         <h4>${esc(r.name)} · ${r.label}</h4>
         <strong>${r.valid} 项有效</strong><p>${r.repeats} 条重复 · ${r.invalid} 条无效</p>
         ${result.criticalCount?`<p>关键项命中 ${r.criticalFound}/${result.criticalCount}<br>关键漏项 ${listing(r.criticalMissed)}</p>
           ${i?`<p>比基准多查出 ${listing(r.criticalAdditional)}<br>比基准少查出 ${listing(r.criticalLost)}</p>
           ${r.criticalAdditional.length?`<p>每新增一项关键问题<br>${amount(r.costPerCritical)} · ${signed(r.secondsPerCritical)} 秒</p>`:''}`:''}`:''}
-        <p>费用 ${amount(r.cost)}<br>人工复核 ${r.seconds} 秒</p>
+        <p>${r.cost!=null && !r.costComplete?'已计部分':'费用'} ${amount(r.cost)}<br>人工复核 ${r.seconds} 秒</p>
         ${i?`<p>新增 ${listing(r.additional)}<br>遗漏 ${listing(r.missed)}<br>净增 ${signed(r.net)} 项</p>
           <p>费用差 ${amount(r.deltaCost)}<br>耗时差 ${signed(r.deltaSeconds)} 秒</p>
           <p>${r.additional.length?`每新增一项<br>${amount(r.costPerAdditional)} · ${signed(r.secondsPerAdditional)} 秒`:'无新增，未计算单位增量'}</p>`
@@ -163,6 +216,10 @@ function initReviewTrials(root, room, artifacts) {
     try {
       switch (b.dataset.trial) {
         case 'create': create(); break;
+        case 'series': await series(b.dataset.id); break;
+        case 'reuse':
+          if (current?.analysis && current.packet.id===b.dataset.id) create(current);
+          break;
         case 'list': await load(); break;
         case 'open': await load(b.dataset.id); break;
         case 'pick': await pickDirTo('trial-dest'); break;

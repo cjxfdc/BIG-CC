@@ -520,6 +520,11 @@ def mobile_handler(gateway, origin):
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts", sub)
             if m:
                 return self._json(gateway.list_artifacts(token, m[1]))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/review-links", sub)
+            if m:
+                return self._json(gateway.review_links(
+                    token, m[1], offset=number(qs.get("offset"), 0),
+                    link=qs.get("link", ""), expected=qs.get("stamp", "")))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/outputs", sub)
             if m:
                 return self._json(gateway.list_outputs(token, m[1]))
@@ -669,6 +674,9 @@ def mobile_handler(gateway, origin):
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/decisions/([-A-Za-z0-9_]{4,100})", sub)
             if m:
                 return self._json(gateway.submit(token, m[1], "decision", body, target_id=m[2]))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/review-links/(link_[a-f0-9]{20})/feedback", sub)
+            if m:
+                return self._json(gateway.submit(token, m[1], "review_feedback", body, target_id=m[2]))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/artifacts/decide", sub)
             if m:
                 return self._json(gateway.submit(token, m[1], "artifact_decide", body))
@@ -678,6 +686,9 @@ def mobile_handler(gateway, origin):
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/final-delivery/restore", sub)
             if m:
                 return self._json(gateway.submit(token, m[1], "final_restore", body))
+            m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/jobs/(job_[a-f0-9]+)/resume-provider", sub)
+            if m:
+                return self._json(gateway.submit(token, m[1], "provider_resume", body, target_id=m[2]))
             m = re.fullmatch(r"/spaces/(room_[a-f0-9]+)/jobs/(job_[a-f0-9]+)/resolve", sub)
             if m:
                 return self._json(gateway.submit(token, m[1], "job_resolve", body, target_id=m[2]))

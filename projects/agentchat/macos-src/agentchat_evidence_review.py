@@ -23,6 +23,15 @@ def schema(conn):
           UNIQUE(room_id,request_id));
         CREATE INDEX IF NOT EXISTS idx_evidence_review_latest
           ON evidence_review_events(room_id,link_id,seq);
+        CREATE TABLE IF NOT EXISTS evidence_review_feedback(
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+          link_id TEXT NOT NULL, review_seq INTEGER NOT NULL, snapshot TEXT NOT NULL,
+          note TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS idx_evidence_feedback_pending
+          ON evidence_review_feedback(room_id,seq) WHERE read_at=0;
+        CREATE INDEX IF NOT EXISTS idx_evidence_feedback_latest
+          ON evidence_review_feedback(room_id,link_id,seq);
     """)
 
 
@@ -304,7 +313,53 @@ def _evaluate(documents, previous):
     return dict(previous=previous, current=current, reasons=reasons, status=status)
 
 
-def review_list(store, rid, *, destinations=None, preview_records=None):
+def _review_order(rows):
+    """Index by exact (artifact, position). Never join by amount or label.
+
+    Each affected position fans out at most once. Keep direct reasons even
+    when another pending check must be finished first. Use only scoped rows.
+    """
+    from collections import defaultdict, deque
+    inputs, outputs = defaultdict(list), defaultdict(list)
+    positions = []
+    for row in rows:
+        source, target = _edge(row["previous"])
+        positions.append((source,target))
+        outputs[target].append(row)
+        inputs[source].append(row)
+
+    stamps = {pos:sorted([r["previous"]["id"], r["previous"].get("confirmationSeq",r["previous"]["seq"])]
+                         for r in linked) for pos,linked in outputs.items()}
+    frontier = deque()
+    for row,(source,target) in zip(rows,positions):
+        if row["status"] in ("confirmed","retained") and stamps.get(source,[]) != row["previous"]["upstream"]:
+            row.update(status="review",reasons=["上游复核意见已变化"])
+        if row["status"] in ("review","blocked"):
+            frontier.append(target)
+    visited = set()
+    while frontier:
+        position = frontier.popleft()
+        if position in visited:
+            continue
+        visited.add(position)
+        for row in inputs.get(position,()):
+            if row["status"] in ("confirmed","retained"):
+                row.update(status="review",reasons=["上游依据发生变化，先复核其来源"])
+                frontier.append(_edge(row["previous"])[1])
+
+    def pending_ids(linked):
+        return [r["previous"]["id"] for r in linked if r["status"] in ("review","blocked")]
+
+    for row,(source,target) in zip(rows,positions):
+        if row["status"] in ("review","blocked"):
+            row["waitingOn"] = pending_ids(outputs.get(source,()))
+            row["affects"] = pending_ids(inputs.get(target,()))
+    # Put checks with no unresolved dependency first. Preserve registration
+    # order for peers and the original order for confirmed records.
+    rows.sort(key=lambda r: (r["status"] not in ("review","blocked"),bool(r.get("waitingOn"))))
+
+
+def review_list(store, rid, *, destinations=None, preview_records=None, for_mobile=False):
     """An approval or an earlier opinion is immutable. Only applicability to current files changes."""
     with store.lock:
         saved = _latest(store, rid) if preview_records is None else preview_records
@@ -330,23 +385,12 @@ def review_list(store, rid, *, destinations=None, preview_records=None):
             _enabled(store)
         documents = Documents(store, rid)
         rows = [_evaluate(documents, prev) for prev in active]
-        for row in rows:
-            prev = row["previous"]
-            if (row["status"] in ("confirmed", "retained") and
-                    _upstream(active, _source(prev)) != prev["upstream"]):
-                row.update(status="review", reasons=["上游复核意见已变化"])
-        while True:
-            changed = False
-            affected = {(r["previous"]["target"]["artifactId"], r["previous"]["target"]["key"])
-                        for r in rows if r["status"] in ("review", "blocked")}
-            for row in rows:
-                p = _source(row["previous"])
-                if (p["artifactId"], p["key"]) in affected and row["status"] in ("retained", "confirmed"):
-                    row.update(status="review", reasons=["上游依据发生变化，先复核其来源"])
-                    changed = True
-            if not changed:
-                break
-        rows.sort(key=lambda r: r["status"] not in ("review", "blocked"))
+        _review_order(rows)
+        # Feedback is advisory. Never propagate phone text into delivery files,
+        # approval decisions, tasks, prompts or hypothetical swap previews.
+        if active and destinations is None and preview_records is None:
+            from agentchat_mobile_review import attach_feedback
+            attach_feedback(store.conn, rid, rows, for_mobile=for_mobile)
         return dict(items=rows, pending=sum(r["status"] in ("review", "blocked") for r in rows),
                     archived=[r for r in saved if r["action"] == "retire"] if destinations is None else [])
 
@@ -436,6 +480,9 @@ def apply(store, rid, body):
             if action == "previewSwap":
                 return _replacement(store, rid, body)[0]
             return _proposal(store, rid, body)
+    if action == "readFeedback":
+        from agentchat_mobile_review import mark_read
+        return mark_read(store, rid, body, int(time()*1000))
     if action not in ("confirm", "retire", "supplement"):
         raise ArtifactError("不支持该回查操作")
     request_id = _text(body, "requestId", 100)
@@ -510,18 +557,53 @@ def evidence_html(details):
                 f"{selected}<blockquote>{esc(p['quote'])}</blockquote>{formula}"
                 f"<p>单位　{esc(p['unit'] or '见原文')}　{esc(p['currency'])}　{esc(p['scope'])}</p>"
                 f"<small>版本 {esc(p['versionId'])}<br>SHA-256 {esc(p['sha256'])}</small></section>")
+    # Only local fragment links, with IDs derived from list offsets. Reference
+    # the scoped export, not all records in the room or all rows of a workbook.
+    def position(p):
+        return p["versionId"],p["key"]
+
+    upstream, downstream = {}, {}
+    for i, item in enumerate(details,1):
+        upstream.setdefault(position(item["target"]),[]).append(i)
+        downstream.setdefault(position(item["source"]),[]).append(i)
+
+    def link(i):
+        item = details[i-1]
+        dest = item["target"]
+        return (f'<a href="#check-{i}"><b>{i:02}</b> {esc(item["field"])}'
+                f'　{esc(dest["file"])} · {esc(dest["key"])}</a>')
+
+    def related(title, indices):
+        if not indices:
+            return ""
+        return f'<nav aria-label="{title}"><strong>{title}</strong>' + "".join(link(i) for i in indices) + '</nav>'
+
     rows = []
-    for i, r in enumerate(details, 1):
-        rows.append(f"<article><h2>{i:02}　{esc(r['field'])}</h2><p>采用口径　{esc(r['basis'])}</p>"
+    for i,r in enumerate(details,1):
+        before = related("继续追溯",upstream.get(position(r["source"])))
+        after = related("用于哪些结论",downstream.get(position(r["target"])))
+        rows.append(f'<article id="check-{i}" tabindex="-1"><a class="back" href="#contents">返回目录</a>'
+                    f'<h2>{i:02}　{esc(r["field"])}</h2><p>采用口径　{esc(r["basis"])}</p>'
                     f"<div>{point('成果',r['target'])}{point('依据',r['source'])}</div>"
-                    f"<p>{esc('。'.join(r['cautions']))}</p><small>确认记录 #{r['confirmedEvent']}　"
+                    f"{before}{after}<p>{esc('。'.join(r['cautions']))}</p><small>确认记录 #{r['confirmedEvent']}　"
                     f"原依据 {esc(r['confirmedSource'])}　原成果 {esc(r['confirmedTarget'])}</small></article>")
+    contents = related("按成果查证",range(1,len(details)+1)) if details else '<p>本次所选文件没有已关联的核查位置。</p>'
     return """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>交付依据索引</title><style>
-body{max-width:1000px;margin:2rem auto;padding:0 5%;color:#192c3d;font:16px/1.65 system-ui;overflow-wrap:anywhere}
-article{border-top:2px solid #147265;margin:1.6em 0;break-inside:avoid}
-h1,h2{color:#115e56}h3{font-size:1em}small{color:#445769}blockquote{padding:.8em 1em;background:#eef5f3;margin:0;white-space:pre-wrap}
+*{box-sizing:border-box}
+body{max-width:1020px;margin:1.6rem auto;padding:0 4%;color:#192c3d;font:16px/1.6 system-ui;overflow-wrap:anywhere}
+article{border-top:2px solid #147265;margin:1.6em 0;break-inside:avoid;scroll-margin-top:1em}
+article:target{outline:2px solid #9bcfc3;outline-offset:8px;border-radius:4px}
+a{color:#075c54;text-decoration-thickness:1px;text-underline-offset:3px}
+nav{background:#eef5f3;padding:.8em 1em;border-radius:8px;display:grid;gap:6px;font-size:15px;margin:.8em 0}
+nav a{display:block;padding:.25em 0}nav b{font-variant-numeric:tabular-nums;margin-right:.4em}
+.back{float:right;margin-top:1.6em;font-size:.85em}
+h1,h2{color:#115e56;line-height:1.3}h1{font-size:1.65em}h2{font-size:1.25em}h3{font-size:1em}
+small{color:#445769}blockquote{padding:.8em 1em;background:#eef5f3;margin:.5em 0;white-space:pre-wrap}
 div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:1.5em}
-</style><h1>交付依据索引</h1><p>仅列已关联并人工核实的内容。版本与摘要对应本次交付核查时的留存文件。原文摘录不能替代完整原件。</p>""" + "".join(rows) + "</html>"
+section{min-width:0}code{white-space:pre-wrap;overflow-wrap:anywhere}
+@media print{.back{display:none}body{font-size:11pt}a{color:inherit;text-decoration:none}article:target{outline:none}}
+</style><h1 id="contents" tabindex="-1">交付依据索引</h1>
+<p>仅列已关联并人工核实的内容。版本与摘要对应本次交付核查时的留存文件。原文摘录不能替代完整原件。</p>""" + contents + "".join(rows) + "</html>"

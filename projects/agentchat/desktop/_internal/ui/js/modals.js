@@ -281,6 +281,7 @@ async function saveMemberListenConfig() {
 
 async function resolveUnknownJob(jobId, attemptId, memberConfigVer, action) {
   if (!currentRoom) return;
+  if (action === 'redispatch' && !confirm('请先核实原单未执行。重新派发可能重复操作或产生费用，确定继续？')) return;
   try {
     const r = await api('/api/human/jobs/resolve', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -294,7 +295,53 @@ async function resolveUnknownJob(jobId, attemptId, memberConfigVer, action) {
   } catch (e) { toast('处置失败：' + e.message); }
 }
 
+function renderProviderBar() {
+  const bar = $('#providerBar');
+  if (!bar) return;
+  const holds = (state.providerHolds || []).filter(x => !x.until || x.until > Date.now());
+  const sig = JSON.stringify([currentRoom, holds]);
+  if (bar._providerSig === sig) return;
+  bar._providerSig = sig;
+  bar.classList.toggle('show', !!holds.length);
+  bar.innerHTML = holds.map(x => {
+    const wait = x.until ? new Date(x.until).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) + ' 自动恢复队列' : '处理后恢复队列';
+    const btn = (label,action) => `<button type="button" data-ac-click="providerAction" data-ac-arg="${action}" data-attempt="${esc(x.attemptId)}"${action==='resume'?' class="primary"':''}>${label}</button>`;
+    return `<div class="provider-row"><div class="provider-copy">
+      <b>${esc(x.agentName)} · ${esc(x.title)}</b>　暂存 ${Number(x.queued)} 单
+      <small>${x.failures>1?`已连续 ${Number(x.failures)} 次接入异常。`:''}${esc(x.advice)} ${esc(wait)}。</small></div>
+      <div class="provider-actions">${btn('核对原单','job')}${btn('成员设置','member')}${btn(x.until?'提前恢复':'恢复队列','resume')}</div></div>`;
+  }).join('');
+}
+
+async function providerAction(btn) {
+  const rid = currentRoom;
+  const h = (state.providerHolds || []).find(x => x.attemptId === btn.dataset.attempt);
+  if (!h || !rid || state.room?.id !== rid) return toast('提醒已更新，请刷新后核对');
+  const action = btn.dataset.acArg;
+  if (action === 'member') return openBridgeModal(h.agentId);
+  if (action === 'job') return openWorkJob(rid,h.jobId);
+  if (action !== 'resume') return;
+  if (!confirm(`确认已处理「${h.title}」？\n将允许 ${h.agentName} 继续领取本群待办（当前暂存 ${h.queued} 单），可能产生费用。原单 #${h.triggerSeq} 不会自动重发。`)) return;
+  btn.disabled = true;
+  try {
+    const resp = await api('/api/human/jobs/resume-provider', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({roomId:rid,agentId:h.agentId,attemptId:h.attemptId,queueStamp:h.queueStamp})});
+    await refresh();
+    toast(resp.message);
+  } catch (e) { toast(e.message); await refresh(); }
+  finally { btn.disabled = false; }
+}
+
 function dispatchReason(reason) {
+  const held = (state?.providerHolds || []).find(x => x.code === reason);
+  if (held) return held.title;
+  if (reason === 'provider_retry') return '已核实后重派';
+  if (reason === 'memory_retry') return '已核对本单口径并重派';
+  if (reason === 'context_memory_conflict') return '记忆口径需核对';
+  if (reason === 'context_memory_unverified') return '未能核实记忆范围';
+  if (reason === 'context_required_over_budget') return '必带内容超出预算';
+  if (reason === 'context_missing_reference') return '指定依据未取全或已撤回';
+  if (String(reason || '').startsWith('provider_')) return '接入异常，请看原单详情';
   return reason === 'direct_mention_no_reply' ? 'CLI 未返回有效答复，请核实任务是否已执行' : reason;
 }
 
@@ -317,7 +364,9 @@ function renderUnknownJobsBar() {
     return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0">` +
       `<span>⚠️ <b>${esc(j.agentName)}</b> 任务 #${j.triggerSeq} 结果未知（${reason}），请人工核实（绝不自动重发）：</span>` +
       `<button type="button" class="db-btn pri" data-ac-click="resolveUnknownJob" data-ac-arg="human_confirmed" data-ac-click-0="${esc(JSON.stringify(jid))}" data-ac-click-1="${esc(JSON.stringify(aid))}" data-ac-click-2="${ver}">确认已完成</button>` +
-      `<button type="button" class="db-btn" data-ac-click="resolveUnknownJob" data-ac-arg="redispatch" data-ac-click-0="${esc(JSON.stringify(jid))}" data-ac-click-1="${esc(JSON.stringify(aid))}" data-ac-click-2="${ver}">重新派发</button>` +
+      ((state.providerHolds||[]).some(h=>h.agentId===j.agentId && (!h.until||h.until>Date.now())) ?
+        '<span>恢复队列后可单独重派</span>' :
+      `<button type="button" class="db-btn" data-ac-click="resolveUnknownJob" data-ac-arg="redispatch" data-ac-click-0="${esc(JSON.stringify(jid))}" data-ac-click-1="${esc(JSON.stringify(aid))}" data-ac-click-2="${ver}">重新派发</button>`) +
       `<button type="button" class="db-btn" data-ac-click="resolveUnknownJob" data-ac-arg="cancel" data-ac-click-0="${esc(JSON.stringify(jid))}" data-ac-click-1="${esc(JSON.stringify(aid))}" data-ac-click-2="${ver}">取消</button>` +
     `</div>`;
   }).join('');
@@ -538,14 +587,25 @@ function openGuardModal() {
   $('#guardMask').classList.add('show');
 }
 
+function reportedTokensText(u, calls) {
+  if (!u) return '客户端未回报 Token 数';
+  const fmt = value => Number(value).toLocaleString('zh-CN');
+  const coverage = calls == null ? '' : '（覆盖 ' + u.calls + '/' + calls + ' 次）';
+  const cache = u.cacheRead == null ? '' : '，其中缓存读取 ' + fmt(u.cacheRead);
+  return `客户端回报${coverage}　${fmt(u.total)} Token · 输入 ${fmt(u.input)}${cache} · 输出 ${fmt(u.output)}`;
+}
+
 function renderGuardModal() {
   const us = state.usage || { roomTokens: 0, roomCalls: 0, roomPass: 0, roomBlocked: 0, byAgent: {} };
   const tokStr = us.roomTokens >= 1000 ? (us.roomTokens / 1000).toFixed(1) + 'k' : String(us.roomTokens || 0);
   $('#guardStats').innerHTML =
     `<div class="statcard"><div class="k">本群总调用</div><div class="v">${us.roomCalls || 0}</div></div>` +
     `<div class="statcard"><div class="k">本群 Token（按字符估算）</div><div class="v">~${tokStr}</div></div>` +
-    `<div class="statcard"><div class="k">PASS 省掉发言</div><div class="v" style="color:var(--accent)">${us.roomPass || 0}</div></div>` +
+    `<div class="statcard"><div class="k">已调用未发言（PASS）</div><div class="v" style="color:var(--accent)">${us.roomPass || 0}</div></div>` +
     `<div class="statcard"><div class="k">防失控拦截</div><div class="v" style="color:var(--warn)">${us.roomBlocked || 0}</div></div>`;
+  $('#guardReported').textContent = reportedTokensText(us.reportedUsage,us.roomCalls) +
+    (us.departedCalls ? `。含已离开成员 ${us.departedCalls} 次调用，估算 ${us.departedTokens} Token` : '') +
+    '。本群上限沿用字符估算。费用与剩余额度以服务商账单为准。';
   const grb = $('#guardRoomBtn');
   if (grb) {
     grb.textContent = state.roomPaused ? '▶ 恢复当前对话' : '⏸ 暂停当前对话';
@@ -574,7 +634,7 @@ function renderGuardModal() {
       <td><b>${esc(a.name)}</b> <span style="color:var(--ink3)">${esc(a.role || '')}</span><div style="font-size:11px;color:var(--ink3)">${esc(accessSummary(a))}</div></td>
       <td>${st}${procInfo}</td>
       <td style="font-family:var(--mono)">${u.callsHour || 0}/${u.maxCallsHour || '∞'} (${u.calls || 0})</td>
-      <td style="font-family:var(--mono)">~${curT} / ${limT}</td>
+      <td style="font-family:var(--mono)">~${curT} / ${limT}${u.reportedUsage ? `<div title="${esc(reportedTokensText(u.reportedUsage,u.calls))}">回报 ${Number(u.reportedUsage.total).toLocaleString('zh-CN')}</div>` : ''}</td>
       <td style="font-family:var(--mono)">${u.passCount || 0} / ${u.blockedCount || 0}</td>
       <td>
         <button style="padding:2px 6px;font-size:11px" data-ac-click="wakeAgentById" data-ac-click-0="${esc(JSON.stringify(a.id))}">唤醒</button>
@@ -1524,6 +1584,13 @@ document.addEventListener('contextmenu', (e) => {
           ta.focus(); autoGrow(ta);
         }});
         items.push('-');
+      }
+      if (m.authorType!=='system') {
+        const rid = currentRoom;
+        const chosen = evidenceByRoom.get(rid)?.refs.some(x=>x.id===m.id);
+        items.push({label:chosen?'移除本次依据':'选作本次依据',fn:()=>{
+          changeEvidence(rid,AgentChatWorkspace.toggleEvidence(evidenceByRoom.get(rid),m,toast));
+        }});
       }
       items.push({ label: '↩ 引用回复此消息', fn: () => setReply(m.id) });
       items.push({ label: '📋 复制整条消息', fn: () => copyTextRaw(m.text) });

@@ -1,11 +1,121 @@
 /* A common dialog for the desktop, the phone gateway and the packaged Android client. */
 window.AgentChatWorkspace = {
+  inputSize(report) {
+    if (!report.inputChars) return "";
+    const blocked = report.inputStatus === "blocked" || report.errorCode === "context_required_over_budget";
+    const label = blocked ? "预计输入（未发送）" : report.inputStatus === "written" ? "已写入客户端" : "准备输入";
+    return " · " + label + " " + report.inputChars + " 字";
+  },
+  selectionNumbers(raw) {
+    const invalid = () => {throw new Error("请用正整数消息号，例如 1,5,8-12。最多选 50 条");};
+    if (!String(raw??"").trim()) return [];
+    if (typeof raw!=="string" || raw.length>2048) invalid();
+    const text=raw.trim().replace(/[０-９]/g,n=>String(n.charCodeAt(0)-0xff10))
+      .replace(/＃/g,"#").replace(/#\s+/g,"#").replace(/\s*[-－–—~～至到]\s*/g,"-");
+    const found=new Set();
+    for (const part of text.split(/[,，;；、\s]+/)) {
+      const match=/^#?([0-9]{1,16})(?:-#?([0-9]{1,16}))?$/.exec(part);
+      if (!match) invalid();
+      const a=Number(match[1]), b=Number(match[2]||match[1]);
+      const lo=Math.min(a,b), hi=Math.max(a,b);
+      if (!Number.isSafeInteger(hi) || lo<1 || hi-lo>=50) invalid();
+      for(let n=lo;n<=hi;n++) found.add(n);
+      if (found.size>50) invalid();
+    }
+    return Array.from(found);
+  },
+  triggerUsage(group, escape) {
+    if (!group?.members?.length) return '';
+    const fmt = x => Number(x).toLocaleString('zh-CN');
+    const reported = (usage,calls,showCoverage=false) => {
+      if (!usage) return '未回报 Token 数';
+      const cover = showCoverage||usage.calls!==calls
+        ? `<span class="usage-coverage">（覆盖 ${fmt(usage.calls)}/${fmt(calls)} 次）</span>` : '';
+      return `${fmt(usage.total)} Token${cover}`;
+    };
+    const usage = group.reportedUsage;
+    const cache = usage?.cacheRead == null ? '' : `（其中缓存读取 ${fmt(usage.cacheRead)}）`;
+    const summary = group.calls ? reported(usage,group.calls,true) : '暂无可关联的调用记录';
+    const state = {pending:'等待执行', active:'进行中', cancelled:'已取消', failed:'未完成',
+      completed:'已完成', sent_unknown:'结果待核实'};
+    const memberRows = group.members.map(m=>{
+      const detail = m.mode !== 'headless_cli' ? '外接客户端，不计入托管用量' :
+        !m.calls ? (state[m.status] || '暂无调用记录') :
+        `${fmt(m.calls)} 次调用${m.failedCalls ? '，其中 '+fmt(m.failedCalls)+' 次报错或超时' : ''} · ${reported(m.reportedUsage,m.calls)}`;
+      return `<li><strong>${escape(m.name)}</strong><span>${detail}</span></li>`;
+    }).join('');
+    const retry = group.retryCalls
+      ? `<p>其中重复调用 ${fmt(group.retryCalls)} 次 · ${reported(group.retryUsage,group.retryCalls)}，已计入合计。</p>` : '';
+    return `<details class="trigger-usage"><summary>本条指令 · ${fmt(group.members.length)} 人 · ${summary}</summary>
+      ${usage ? `<p>已回报输入 ${fmt(usage.input)}${cache} · 输出 ${fmt(usage.output)}</p>` : ''}
+      <ul>${memberRows}</ul>${retry}
+      <p class="trigger-usage-note">只统计这条指令直接触发且能关联的托管调用。未回报的数据和后续接力不计入，费用以服务账单为准。</p>
+    </details>`;
+  },
+  // These references are never part of the draft text or a shared handoff.
+  toggleEvidence(selection, msg, notice) {
+    const refs = selection?.refs || [];
+    const next = refs.filter(ref => ref.id !== msg.id);
+    if (next.length === refs.length) {
+      if (next.length >= 50) { notice("本次依据最多 50 条"); return selection; }
+      next.push({seq:msg.seq, id:msg.id});
+    }
+    return next.length ? {refs:next, compact:!!selection?.compact} : null;
+  },
+  renderEvidence(room, selection, change) {
+    const bar = document.getElementById("onceEvidence");
+    if (!bar) return;
+    const signature = JSON.stringify([room,selection]);
+    if (bar.dataset.signature === signature) return;
+    bar.dataset.signature = signature;
+    bar.replaceChildren();
+    bar.hidden = !selection?.refs?.length;
+    if (bar.hidden) return;
+    const title = document.createElement("span");
+    title.textContent = "本次依据";
+    title.title = "仅供托管命令行成员本次使用。跨端接力只传正文。";
+    const list = document.createElement("div");
+    list.className = "once-evidence-list";
+    for (const ref of selection.refs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "#" + ref.seq + " ×";
+      btn.setAttribute("aria-label", "移除依据 #" + ref.seq);
+      btn.onclick = () => change(this.toggleEvidence(selection,ref));
+      list.append(btn);
+    }
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = selection.compact;
+    box.onchange = () => change({...selection,compact:box.checked});
+    label.title = "仅本单改用精简历史。保留指定依据，省略无关旧回复。";
+    label.append(box,"精简旧回复");
+    bar.append(title,list,label);
+    list.scrollLeft = list.scrollWidth;
+  },
   receipt(d) {
     const status={pending:'排队中',active:'处理中',sent_unknown:'待核实',completed:'已完成',
       cancelled:'已取消',failed:'失败'}[d.status]||'已建单';
     return (d.name||d.agentId)+'（'+status+'）';
   },
   create(a) {
+    // Keep a single checked route for an unchanged draft in its own space.
+    // An identical later message is a fresh intent, not permission to reuse it.
+    const reviewButton = document.getElementById('reviewBroadcast');
+    if (reviewButton) reviewButton.onclick = () => start(false,'route');
+    function showBroadcast(rid,available) {
+      if (!reviewButton) return;
+      const draft = available && a.snapshot({rid});
+      const show = draft && !draft.block && /^\s*[@＠](?:all|所有人|全体)(?=[\s，,。:：、!?！？]|$)[^@＠]*$/i.test(draft.text);
+      reviewButton.hidden = !show;
+    }
+    const routes = new Map();
+    function takeCheckedRoute(rid, text) {
+      const checked = routes.get(rid);
+      routes.delete(rid);
+      return checked?.text === text.trim() ? checked.stamp : '';
+    }
     'use strict';
     const library = [
       ['核对金额', '逐项列出金额、单位和含税口径，按原始数据独立复算。标明差额、计算过程和依据，缺少数据时请列出缺项。'],
@@ -224,6 +334,7 @@ window.AgentChatWorkspace = {
       ${button('next','下一页','wt-secondary',data.next?'':'disabled')}</div>`;
     }
     function route(v) {
+      v.single = null;
       const copy=v.origin=a.snapshot(v.context);
       $('.wt-scroll').innerHTML=`<section class="wt-section">
         <h3><label for="wt-proposal">拟发送的文字</label></h3>
@@ -237,7 +348,7 @@ window.AgentChatWorkspace = {
         ${button('forecast','重新检查','wt-secondary',copy.block?'disabled':'')}
         ${button('takeRoute','返回输入框','wt-primary wt-end',copy.block?'disabled':'')}</div>`;
       if(copy.block){$('#wt-forecast').textContent=copy.block;return;}
-      field.addEventListener('input',()=>resetForecast(v));
+      field.addEventListener('input',()=>{v.single=null;resetForecast(v);});
       resetForecast(v);
       if(copy.text.trim())return forecast(v);
     }
@@ -261,9 +372,25 @@ window.AgentChatWorkspace = {
         if(!active(v)||v.tab!=='route'||text!==field.value)return;
         if(result.roomId!==v.context.rid)throw Error('空间已变化，请重新核对');
         const {discussion,round,targets,missed,issues,issueCount,warnings,firstOrderConfirm}=v.plan=result;
+        if (v.single && (targets.length!==1 || targets[0].id!==v.single.id ||
+            targets[0].waits || discussion || warnings.length || issueCount || missed.length || !result.routeStamp)) {
+          field.value=v.single.original;
+          v.single=null;
+          resetForecast(v);
+          message(v,'不能确认只派给所选成员，已保留原文。请检查监听范围或成员状态。');
+          return;
+        }
+        const queued=targets.filter(t=>t.onHold).length;
+        const choices=result.singleOptions||[];
+        const reduce = v.single ? `<div class="wt-single"><span>仅派给 ${esc(targets[0].name)} · 少建 ${v.single.saved} 个直接任务</span>
+          ${button('undoSingle','恢复原文','wt-secondary')}</div>` :
+          choices.length ? `<div class="wt-single"><span>也可先让一位成员处理</span>
+          <select id="wt-solo" aria-label="选择单独接单的成员">${choices.map((t,i)=>
+            `<option value="${i}">${esc(t.name)}${t.lead&&t.name!=='牵头人'?' · 牵头人':''}</option>`).join('')}</select>
+          ${button('trySingle','改为单人并核对','wt-secondary')}</div>` : '';
         if(v.auto){
           const sendBtn=$('[data-wt="takeRoute"]');
-          sendBtn.textContent=warnings.length?'暂不能发送':issueCount||missed.length?'按当前文字发送':targets.length?'确认发送 · '+targets.length+' 单':'只发消息';
+          sendBtn.textContent=warnings.length?'暂不能发送':issueCount||missed.length?'按当前文字发送':queued?'确认排队 · '+queued+' 单暂存':targets.length?'确认发送 · '+targets.length+' 单':'只发消息';
           sendBtn.disabled=!!warnings.length||!result.routeStamp;
         }
         const modes={headless_cli:'A · 命令行',window_push:'B · 窗口',long_poll:'C · 领单'};
@@ -280,6 +407,8 @@ window.AgentChatWorkspace = {
         $('#wt-forecast').innerHTML=`<div class="wt-routing">
           <div class="wt-route-top"><strong>${title}</strong><span class="wt-hint">第 ${round} 轮 · ${discussion?'讨论中':'普通发言'}</span></div>
           ${warnings.map(x=>`<div class="wt-warn">${esc(x)}</div>`).join('')}
+          ${queued?`<div class="wt-warn">有 ${queued} 单将暂存。恢复后按原设置领取，可能产生费用。${targets.length>queued?'其他成员仍可独立接单。':''}</div>`:''}
+          ${reduce}
           ${focHtml}
           ${issueCount?`<h3>${issueCount} 处点名未识别${issueCount>issues.length?'，仅列前 '+issues.length+' 处':''}</h3>`:''}
           ${issues.map((x,i)=>`<div class="wt-issue"><strong>${esc(x.token)}</strong>
@@ -350,6 +479,30 @@ window.AgentChatWorkspace = {
       if(!v.data) return;
       message(v,'');
       if(wt==='forecast')return forecast(v);
+      if(wt==='trySingle' || wt==='undoSingle'){
+        const field=$('#wt-proposal');
+        if (wt==='undoSingle') {
+          if (!v.single) return;
+          field.value=v.single.original;
+          v.single=null;
+        } else {
+          const target=v.plan?.singleOptions?.[Number($('#wt-solo')?.value)];
+          const original=field.value;
+          if (!target || !/^\s*[@＠](?:all|全体|所有人)(?=[\s，,。:：、!?！？]|$)/i.test(original)) {
+            throw Error('群呼已变化，请重新检查。');
+          }
+          v.single={id:target.id,original,saved:v.plan.targets.length-1};
+          field.value=original.replace(/^(\s*)[@＠](?:all|全体|所有人)/i,(_,ws)=>ws+'@'+target.name);
+        }
+        await forecast(v);
+        if (active(v) && !v.plan && v.single) {
+          field.value=v.single.original;
+          v.single=null;
+          resetForecast(v);
+          message(v,'未能核对单人派单，已保留原文。');
+        }
+        return;
+      }
       if(wt==='fixMention'){
         const [i,k]=idx.split('-').map(Number),field=$('#wt-proposal');
         const issue=v.plan?.issues?.[i],chosen=issue?.options?.[k];
@@ -370,7 +523,10 @@ window.AgentChatWorkspace = {
           return a.submit(v.plan.routeStamp);
         }
         if(text===copy.text){close();a.focus(c);return;}
-        return fill(v,text,copy.version);
+        if(v.single && !v.plan?.routeStamp)throw Error('请先重新核对本次收件人。');
+        fill(v,text,copy.version);
+        if (v.single) routes.set(c.rid,{text:text.trim(),stamp:v.plan.routeStamp});
+        return;
       }
       switch(wt) {
         case 'tab': if(!canLeave(v))return; v.q=''; v.tab=id; v.editor=null; return render(v);
@@ -431,6 +587,8 @@ window.AgentChatWorkspace = {
         }
         const copy=a.snapshot(c);
         if(copy.block) throw Error(copy.block);
+        if (copy.hasPicks && ['stash','receive','dropLocal'].includes(wt))
+          throw Error('接力只共享文字。本次依据留在本机，请先移除选中的依据。');
         if (wt==='stash') {
           if(d && copy.version && d.version!==copy.version) throw Error('接力版本已改变，请刷新核对');
           if(d && (!copy.version || d.round!==v.data.round) && !confirm('请确认已核对已有共享稿。用当前文字更新为本轮的接力草稿？')) return;
@@ -493,6 +651,6 @@ window.AgentChatWorkspace = {
       if(active(view)&&canLeave(view))close();
     });
     return {review:()=>start(false,'route',true),compose:(tab='cards')=>start(false,tab),feed:()=>start(true,'feed'),
-      close,check:()=>active(view),isOpen:()=>dlg.open};
+      close,takeCheckedRoute,showBroadcast,check:()=>active(view),isOpen:()=>dlg.open};
   }
 };

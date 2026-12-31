@@ -25,6 +25,7 @@ BLOCKER_LABELS = {
     "timeout": "超时",
     "paused": "已暂停",
     "quota_exceeded": "额度不足",
+    "provider_hold": "接入暂缓",
     "sent_unknown": "结果待核实",
 }
 
@@ -251,6 +252,8 @@ def _derive_blockers(row, as_of, live_info, guard_info):
 
     if status in ("completed", "failed", "cancelled"):
         return blockers
+    if status == "pending" and row.get("providerHold"):
+        add("provider_hold",row["providerHold"]["title"]+"。"+row["providerHold"]["advice"])
 
     if row.get("blocked"):
         add("paused", row["blocked"])
@@ -491,6 +494,8 @@ def enrich_task_views(server, items, as_of, *, caps=None, surface="desktop", det
     msg_texts = {}
     opts_map = {}
     downstream_by_job = {}
+    from agentchat_provider import holds, CAUSES, description
+    provider_map = {}
     guard_map = {}
     room_ids = sorted({r["roomId"] for r in items if r.get("roomId")})
     rjson = json.dumps(room_ids) if room_ids else "[]"
@@ -683,6 +688,13 @@ def enrich_task_views(server, items, as_of, *, caps=None, surface="desktop", det
             guard_map[(rid_p, aid_p)] = store.check_guard(rid_p, aid_p)
             if rid_p not in bridge_cfgs_by_room:
                 bridge_cfgs_by_room[rid_p] = store.get_bridge_cfgs(rid_p) or {}
+        # Failed originals need their active hold even when a detail view
+        # contains no pending tasks. Avoid probing offline members for this.
+        provider_rooms = {r["roomId"] for r in items if r.get("status") in
+                          ("pending","sent_unknown") or r.get("reason") in CAUSES}
+        for rid_p in provider_rooms:
+            for held in holds(store.conn,rid_p,as_of):
+                provider_map[(rid_p,held["agentId"])] = held
 
     # Live status probes strictly outside store.lock (lock ordering invariant), deduplicated per (roomId, agentId).
     # Use O(1) in-memory bridge/poll/last_seen checks to avoid OS process enumeration on hot board reads.
@@ -745,6 +757,11 @@ def enrich_task_views(server, items, as_of, *, caps=None, surface="desktop", det
         row["sealed"] = jid in sealed_jobs
         live_info = live_cache.get((rid_i, aid_i))
         guard_info = guard_map.get((rid_i, aid_i))
+        if row.get("status") in ("failed","sent_unknown") and row.get("reason") in CAUSES:
+            row["diagnosis"]=description(row["reason"])
+        if row.get("status") in ("pending","failed","sent_unknown") and (rid_i,aid_i) in provider_map:
+            held=provider_map[rid_i,aid_i]
+            row["providerHold"]={key:held[key] for key in ("code","title","advice","until")}
         blockers = _derive_blockers(row, as_of, live_info, guard_info)
         actions = _derive_actions(row, delivery, review, blockers, caps=caps, surface=surface, live_info=live_info)
         todo_count = pend_d + int(row.get("status") == "sent_unknown") + int(row.get("subState") == "awaiting_human_body") + int(delivery["tier"] in ("awaiting_files", "pending_acceptance"))
@@ -876,6 +893,7 @@ def build_message_task_cards(server, store, rid, msg_ids, *, caps=None, surface=
                 "revision": it["revision"],
                 "status": it["status"],
                 "label": it["label"],
+                "diagnosis": it.get("diagnosis"),
                 "execution": it["execution"],
                 "delivery": it["delivery"],
                 "review": it["review"],

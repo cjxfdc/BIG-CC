@@ -1,5 +1,5 @@
 /* Links reference retained positions. Only the server decides which confirmations still apply. */
-function initEvidenceReview(root, room, artifacts) {
+function initEvidenceReview(root, room, artifacts, focusLink='') {
   const route = 'artifacts/review-links';
   const candidates = artifacts.filter(a => a.dirId !== '@delivery' && /\.(docx|xlsx|txt|md)$/i.test(a.path));
   const find = selector => root.querySelector(selector);
@@ -20,21 +20,59 @@ function initEvidenceReview(root, room, artifacts) {
   const editor = find('.ev-editor');
   const list = find('.ev-list');
   const error = err => {status.textContent = err.message;};
+  const pendingRow = row => ['review','blocked'].includes(row.status);
+  const ready = row => pendingRow(row) && !row.waitingOn?.length;
+  function changedFields(row) {
+    if (!pendingRow(row)) return '';
+    const lines = [];
+    for (const [side,title] of [['source','依据'],['target','成果']]) {
+      const a = row.previous[side], b = row.current[side];
+      if (!b) {
+        lines.push(`<p><b>${title}待定位</b>　上次在 ${esc(a.file)} · ${esc(a.key)}</p>`);
+        continue;
+      }
+      for (const [key,label] of [['value','数值'],['unit','单位'],['currency','币种'],['scope','口径'],['header','表头'],['rowLabel','行名'],['formula','公式'],['numFmt','格式']]) {
+        if ((a[key] || '') === (b[key] || '')) continue;
+        const show = v => v === '' || v == null ? '未识别' : String(v);
+        lines.push(`<p><b>${title}${label}</b>　<span>${esc(show(a[key]))}</span> → <strong>${esc(show(b[key]))}</strong></p>`);
+      }
+    }
+    return lines.length ? `<div class="ev-delta"><small>上次确认 → 本次留存</small>${lines.join('')}</div>` : '';
+  }
+  function dependencies(row) {
+    if (!pendingRow(row)) return '';
+    const ids = row.waitingOn?.length ? row.waitingOn : row.affects;
+    if (!ids?.length) return '';
+    const links = ids.map(id => {
+      const i = rows.findIndex(other => other.previous.id === id);
+      if (i < 0) return '';
+      const p = rows[i].previous;
+      return btn('locate',esc(p.field+' · '+p.target.file+' '+p.target.key),i);
+    }).join('');
+    const label = row.waitingOn?.length ? '先核对上游' : '直接影响';
+    return `<div class="wb-actions ev-deps"><b>${label} ${ids.length} 处</b>${links}</div>`;
+  }
   function draw() {
     const pending = data.pending;
     status.textContent = data.items.length ? `${pending} 处待复核，${data.items.length-pending} 处可沿用` : '关联原文和成果位置，换版后只查变化。';
+    const first = data.items.filter(ready).length;
+    if (filter === 'first' && !first) filter = 'pending';
     rows = filter === 'history' ? data.archived.map(previous => ({previous,status:'archived'})) :
-      data.items.filter(r => filter === 'all' || ['review','blocked'].includes(r.status));
+      data.items.filter(r => filter === 'all' || (filter === 'first' ? ready(r) : pendingRow(r)));
     list.innerHTML = (!data.items.length && !data.archived.length) ? '' : `<div class="wb-actions ev-tabs">
-      ${[['pending','待复核 '+pending],['all','全部 '+data.items.length],['history','已停用 '+data.archived.length]]
+      ${[['pending','待复核 '+pending],...(first && first<pending ? [['first','优先处理 '+first]] : []),['all','全部 '+data.items.length],['history','已停用 '+data.archived.length]]
         .map(([k,title])=>`<button type="button" data-review="filter" data-mode="${k}" aria-pressed="${k === filter}">${title}</button>`).join('')}
       <span class="wb-meta">仅检查已关联位置。原确认记录始终保留。</span></div>
       ${rows.map((r,i) => {
         const p = r.previous, archived = r.status === 'archived';
-        return `<article class="ev-card" data-status="${r.status}">
+        return `<article class="ev-card" data-index="${i}" tabindex="-1" data-status="${r.status}">
           <div class="wb-actions"><b>${esc(p.field)}</b><span class="ev-status">${statuses[r.status]}</span>
           <span class="wb-meta">${esc(p.basis)}</span></div>
           ${r.reasons?.length ? `<p class="ev-reason">${esc(r.reasons.join('，'))}</p>` : ''}
+          ${r.feedback?`<div class="ev-feedback"><b>手机复核意见 #${Number(r.feedback.seq)}</b> · ${esc(wbWhen(r.feedback.at))}
+            ${r.feedback.current?'':' · 材料或关联已更新，仅作历史参考'}<p>${esc(r.feedback.note)}</p>
+            ${r.feedback.readAt?'已阅':wbBtn('查看未读意见','read-notes',room)}</div>`:''}
+          ${dependencies(r)}${changedFields(r)}
           ${pair(archived?p:r.current)}
           <div class="wb-actions">
             ${archived?'':btn('edit','复核这处',i)}${btn('history','查看原意见',i)}
@@ -48,7 +86,18 @@ function initEvidenceReview(root, room, artifacts) {
     const next = await wbGet(route, {room});
     if (!live() || ticket !== serial) return;
     data = next;
+    if (focusLink) filter = data.archived.some(p=>p.id===focusLink) ? 'history' : 'all';
     draw();
+    if (focusLink) {
+      const index=rows.findIndex(r=>r.previous.id===focusLink);
+      const element=list.querySelector('article[data-index="'+index+'"]');
+      if (element) {
+        element.focus({preventScroll:true});
+        element.scrollIntoView({block:'center'});
+        if (filter==='history') element.querySelector('[data-review=history]')?.click();
+      } else status.textContent="这处关联已变化，请重新核对。";
+      focusLink='';
+    }
   }
   function swap() {
     const linked = new Map();
@@ -214,6 +263,11 @@ function initEvidenceReview(root, room, artifacts) {
     const op = button.dataset.review, p = rows[Number(button.dataset.index)]?.previous;
     try {
       if (op === 'filter') {filter = button.dataset.mode; draw();}
+      if (op === 'locate') {
+        const el = list.querySelector('article[data-index="'+Number(button.dataset.index)+'"]');
+        el?.focus({preventScroll:true});
+        el?.scrollIntoView({block:'center'});
+      }
       if (op === 'reload') await openArtifacts(room);
       if (op === 'new') edit();
       if (op === 'swap') swap();
@@ -238,11 +292,19 @@ function initEvidenceReview(root, room, artifacts) {
       if (op === 'history') {
         const box = button.closest('article').querySelector('.ev-history');
         if (box.childElementCount) return box.replaceChildren();
-        const {events} = await wbGet(route,{room,id:p.id});
+        const {events,feedback=[]} = await wbGet(route,{room,id:p.id});
+        if (!live() || !box.isConnected) return;
+        const byEvent=new Map();
+        for (const f of feedback) {
+          if (!byEvent.has(f.reviewSeq)) byEvent.set(f.reviewSeq,[]);
+          byEvent.get(f.reviewSeq).push(f);
+        }
         box.innerHTML = events.map(r => `<details><summary>${r.action==='retire'?'已停用':r.action==='supplement'?'切换补件':'确认记录'} #${r.seq} · ${esc(wbWhen(r.at))}</summary>
           <p>${esc(r.field)} · ${esc(r.basis)}</p>
           ${r.replacement?`<p>已切换到 ${esc(r.replacement.file)} · ${esc(r.replacement.versionId)}。下列为原确认时引用的位置。</p>`:''}
-          ${pair(r)}<p>${esc(r.note)}</p></details>`).join('');
+          ${pair(r)}<p>${esc(r.note)}</p>
+          ${(byEvent.get(r.seq)||[]).map(f=>`<div class="ev-feedback"><b>历史手机意见 #${Number(f.seq)}</b> · ${esc(wbWhen(f.at))} · ${f.readAt?'已阅':'未读'}<p>${esc(f.note)}</p></div>`).join('')}
+          </details>`).join('');
         box.querySelector('details').open = true;
       }
     } catch (err) {error(err);}

@@ -62,7 +62,7 @@
   </div>
   <nav class="side-nav" aria-label="工作台入口">
     <button type="button" class="ghost" id="matrixBtn" data-ac-click="openMatrix" data-tip="跨空间协作中心与工作流模板（Ctrl+Shift+M）"><svg class="ic sm"><use href="#i-grid"/></svg>协作中心 · Matrix</button>
-    <button type="button" class="ghost" id="inboxBtn" data-ac-click="openInbox" data-tip="所有空间待拍板、待核实与代传事项（Ctrl+Shift+I）"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount" data-nonzero="0"></b></button>
+    <button type="button" class="ghost" id="inboxBtn" data-ac-click="openInbox" data-tip="所有空间接入提醒、待拍板、待核实与代传事项（Ctrl+Shift+I）"><svg class="ic sm"><use href="#i-bell"/></svg>待我处理 <b id="inboxCount" data-nonzero="0"></b></button>
     <button type="button" class="ghost" id="wtDelivery" data-tip="跨空间查看新交付，定位正式回帖或代传原文"><svg class="ic sm"><use href="#i-inbox"/></svg>交付动态 <b></b></button>
     <button type="button" class="ghost" id="mobileBtn" data-ac-click="openMobileAdmin" data-tip="配置私网 HTTPS 远程手机控制、扫码配对与分空间权限管理"><svg class="ic sm"><use href="#i-link"/></svg>远程手机控制 <b id="mobileStatusBadge" data-on="0"></b></button>
   </nav>
@@ -166,6 +166,7 @@
     <button type="button" data-ac-click="openDesktopUpdates">查看更新</button>
   </div>
   <div class="banner" id="pushReminderBar" style="display:none;background:rgba(16,185,129,.08);border-bottom:1px solid var(--hairline);padding:7px 14px;font-size:12px"></div>
+  <div id="providerBar" class="banner danger" role="status" aria-live="polite" aria-label="模型接入提醒"></div>
   <div class="banner" id="unknownJobsBar" style="display:none;background:var(--warn-bg,rgba(245,158,11,.12));border-bottom:1px solid var(--hairline);padding:6px 14px;font-size:12px"></div>
   <div class="mealert" id="meAlertBar"></div>
   <div class="donebar" id="doneBar"></div>
@@ -181,6 +182,8 @@
     <div class="tplbar" id="tplBar"></div>
     <button type="button" id="wtSavedSend" hidden></button>
     <button type="button" id="wtHandoff" hidden></button>
+    <button type="button" id="reviewBroadcast" class="review-broadcast" hidden>已点名全体 · 核对收件人或改为单人</button>
+    <div id="onceEvidence" class="once-evidence" role="group" aria-label="本次托管任务依据" hidden></div>
     <div class="replybar" id="replyBar"><span class="rt" id="replyText"></span><button type="button" class="ghost iconbtn" aria-label="取消引用回复" style="width:22px;height:22px" data-ac-click="clearReply">✕</button></div>
     <div class="inputwrap inputcard" id="chatInputCard">
       <div class="atpop" id="atPop"></div>
@@ -662,6 +665,7 @@
     <h2><svg class="ic" style="color:var(--accent);margin-right:6px"><use href="#i-bolt"/></svg>当前对话 Token 监控 & 后台监听进程</h2>
     <p>专注监控<b>当前对话</b>的 Token 消耗、防失控拦截与每个 Agent 的后台监听进程（全局 Token Monitor 总消耗已放在左侧栏底部）。</p>
     <div class="statcards" id="guardStats"></div>
+    <div id="guardReported" class="wb-meta" aria-live="polite"></div>
     <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
       <button id="guardRoomBtn" class="danger" data-ac-click="toggleRoomPause">⏸ 暂停当前对话</button>
       <button class="primary" data-ac-click="startAllBridges" data-tip="批量启动当前对话中所有已配置 CLI 命令的自动值守进程">▶ 批量开启自动值守</button>

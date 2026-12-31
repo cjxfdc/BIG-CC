@@ -316,6 +316,8 @@ class AgentChatServer:
         self.store = store
         self.host = host
         self.cond = threading.Condition()
+        # Only queue changes with no new message need this extra wakeup.
+        self._queue_epochs = {}
         self._wake_lock = threading.Lock()
         self._waking = {}
         self.events = Events()
@@ -919,13 +921,29 @@ class AgentChatServer:
         if getattr(self, "mobile", None):
             self.mobile.publish_event("message", room_id=rid)
 
-    def wait_for_change(self, rid, after_seq, timeout):
+    def queue_epoch(self, rid):
+        with self.cond:
+            return self._queue_epochs.get(rid, 0)
+
+    def notify_queue_resumed(self, rid):
+        """Wake bridge long polls without fabricating or re-publishing a chat message."""
+        with self.cond:
+            if len(self._queue_epochs) >= 4096 and rid not in self._queue_epochs:
+                self._queue_epochs.pop(next(iter(self._queue_epochs)))
+            self._queue_epochs[rid] = time.monotonic_ns()
+            self.cond.notify_all()
+        self.request_wake(rid)
+
+    def wait_for_change(self, rid, after_seq, timeout, *, queue_epoch=""):
+
         deadline = time.time() + timeout
         with self.cond:
             while True:
                 if (self.closing or self.is_room_ended(rid)
                         or self.store.global_paused()
                         or self.store.is_room_paused(rid)):
+                    return True
+                if queue_epoch and queue_epoch != str(self._queue_epochs.get(rid,0)):
                     return True
                 if self.store.max_seq(rid) > after_seq:
                     return True

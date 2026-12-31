@@ -11,6 +11,7 @@
 - 持久化接力 (room_pipelines / pipeline_steps) + 独立幂等 PASS 结单。
 """
 import agentchat_log as _diagnostics
+import agentchat_provider as provider
 import hashlib
 import json
 import re
@@ -98,6 +99,13 @@ def ensure_dispatch_schema(conn):
     # 3) 五张新表
     conn.executescript(
         """
+        CREATE TABLE IF NOT EXISTS provider_holds(
+          room_id TEXT NOT NULL, agent_id TEXT NOT NULL, member_ver INTEGER NOT NULL,
+          job_id TEXT NOT NULL, attempt_id TEXT NOT NULL, code TEXT NOT NULL,
+          created_at INTEGER NOT NULL, until_at INTEGER NOT NULL,
+          failures INTEGER NOT NULL DEFAULT 1,
+          PRIMARY KEY(room_id,agent_id)
+        );
         CREATE TABLE IF NOT EXISTS message_requests(
           room_id TEXT NOT NULL,
           author_id TEXT NOT NULL,
@@ -192,6 +200,8 @@ def ensure_dispatch_schema(conn):
         """
     )
 
+    if "failures" not in {r[1] for r in conn.execute("PRAGMA table_info(provider_holds)")}:
+        conn.execute("ALTER TABLE provider_holds ADD COLUMN failures INTEGER NOT NULL DEFAULT 1")
     if "payload_hash" not in {r[1] for r in conn.execute("PRAGMA table_info(message_requests)")}:
         conn.execute("ALTER TABLE message_requests ADD COLUMN payload_hash TEXT NOT NULL DEFAULT ''")
 
@@ -1159,6 +1169,8 @@ class DispatchEngine:
                 # 排空期间或模式不匹配时，禁止领取任何新单
                 if drain_to or lmode != mode or lmode == "unconfirmed":
                     return None
+                if mode == "headless_cli" and provider.active(c,rid,aid,cfg_ver,now):
+                    return None
                 cid_check = str(consumer_id or "").strip()[:80] or ("wait_mention" if mode == "long_poll" else "default_consumer")
                 if mode != "headless_cli":
                     if c.execute("SELECT 1 FROM dispatch_jobs WHERE room_id=? AND agent_id=? AND status='active' "
@@ -1244,7 +1256,7 @@ class DispatchEngine:
                 raise
 
     def start_attempt(self, rid, aid, job_id, attempt_id, consumer_id="",
-                      sub_state="", check_budget=True):
+                      sub_state="", check_budget=True, input_refs=None):
         """单事务全量核实执行权 + 原子预留小时次数预算 + 转 started。"""
         now = now_ms()
         with self.store.lock:
@@ -1268,6 +1280,12 @@ class DispatchEngine:
 
                 if not self.store.collaboration.valid_job_inputs(rid, job_id):
                     return 409, {"error": "拍板或验收依据已缺失，请重新安排任务"}
+                if (att["mode"] == "headless_cli" and att["status"] in ("claimed","started")
+                        and not self.store.collaboration.sealed(job_id)):
+                    from agentchat_delivery import check_input_refs_in_tx
+                    if not check_input_refs_in_tx(c, rid, job_id, input_refs):
+                        return 409, {"error":"本次依据或固定要求已变化，请刷新后重新选择",
+                                     "code":"context_missing_reference"}
                 # 幂等重放：仅当同一 consumer 已经合法 started 且未被作废，不重复预留预算
                 if att["status"] == "started" and att["invalidatedAt"] == 0:
                     return 200, {"ok": True, "idempotent": True, "attempt": att}
@@ -1346,6 +1364,16 @@ class DispatchEngine:
                         "updated_at=? WHERE job_id=?", (now, job_id))
                     c.commit()
                     return 409, {"error": "trigger_msg_recalled"}
+
+                if lmode == "headless_cli" and provider.active(c,rid,aid,cfg_ver,now):
+                    # A sibling attempt may have reported a failure after this lease
+                    # was issued. Return unstarted work without spending any budget.
+                    c.execute("UPDATE dispatch_attempts SET status='expired',updated_at=? WHERE attempt_id=?",
+                              (now,attempt_id))
+                    c.execute("UPDATE dispatch_jobs SET status='pending',updated_at=? WHERE job_id=? AND status='active'",
+                              (now,job_id))
+                    c.commit()
+                    return 423, {"error":"provider_hold","permanent":True}
 
                 # 原子预留每小时调用次数硬上限（含当前已预留但未结算的活跃占额）
                 if check_budget:
@@ -1426,6 +1454,8 @@ class DispatchEngine:
                     return self._correction_blocked()
                 if arow[3] not in ("claimed", "started"):
                     return 409, {"error": "attempt_already_final"}
+                if error_code in provider.CAUSES and arow[3]=="started":
+                    release_budget=False
                 bres = 0 if release_budget else 1
                 c.execute(
                     "UPDATE dispatch_attempts SET status='failed', error_code=?, "
@@ -1435,6 +1465,8 @@ class DispatchEngine:
                     "UPDATE dispatch_jobs SET status='failed', cancel_reason=?, updated_at=? "
                     "WHERE job_id=?", (str(error_code or "")[:80], now, job_id))
                 self._release_attempt_leases_in_tx(c, attempt_id)
+                if error_code in provider.CAUSES:
+                    receipt_body = dict(receipt_body or {}, errorCode=error_code)
                 if isinstance(receipt_body, dict) and receipt_body:
                     import agentchat_delivery as delivery
                     delivery.save_receipt_in_tx(c, job_id, attempt_id, receipt_body)
@@ -1442,8 +1474,9 @@ class DispatchEngine:
                     "SELECT trigger_seq FROM dispatch_jobs WHERE job_id=?", (job_id,)
                 ).fetchone()
                 trig_seq = int(jrow[0] or 0) if jrow else 0
+                hold = provider.set_hold(c,rid,aid,job_id,attempt_id,error_code,receipt_body,now)
                 c.commit()
-                return 200, {"ok": True, "budgetReleased": bool(release_budget), "triggerSeq": trig_seq}
+                return 200, {"ok": True, "budgetReleased": bool(release_budget), "triggerSeq": trig_seq, "providerHold": hold}
             except Exception:
                 self.store.conn.rollback()
                 raise
@@ -1459,10 +1492,14 @@ class DispatchEngine:
                     "WHERE attempt_id=?", (attempt_id,)).fetchone()
                 if not arow or arow[0] != rid or arow[1] != aid or arow[2] != job_id:
                     return 403, {"error": "attempt_ownership_mismatch"}
-                if arow[3] in ("completed", "cancelled", "failed"):
+                if arow[3] == "sent_unknown":
+                    return 200, {"ok":True,"status":"sent_unknown","idempotent":True}
+                if arow[3] not in ("claimed","started"):
                     return 409, {"error": "attempt_already_final", "status": arow[3]}
                 if self._needs_correction(attempt_id):
                     return self._correction_blocked()
+                if reason in provider.CAUSES:
+                    receipt_body = dict(receipt_body or {}, errorCode=reason)
                 if isinstance(receipt_body, dict) and receipt_body:
                     import agentchat_delivery as delivery
                     delivery.save_receipt_in_tx(c, job_id, attempt_id, receipt_body)
@@ -1474,8 +1511,11 @@ class DispatchEngine:
                     "UPDATE dispatch_jobs SET status='sent_unknown', cancel_reason=?, "
                     "updated_at=? WHERE job_id=?",
                     (str(reason or "")[:80], now, job_id))
+                hold = provider.set_hold(c,rid,aid,job_id,attempt_id,reason,receipt_body,now)
+                row = c.execute("SELECT trigger_seq FROM dispatch_jobs WHERE job_id=?", (job_id,)).fetchone()
                 c.commit()
-                return 200, {"ok": True, "status": "sent_unknown"}
+                return 200, {"ok": True, "status": "sent_unknown", "triggerSeq": int(row[0] or 0) if row else 0,
+                             "providerHold":hold}
             except Exception:
                 self.store.conn.rollback()
                 raise
@@ -1935,6 +1975,8 @@ class DispatchEngine:
                 c.execute(
                     "UPDATE dispatch_jobs SET status='completed', result_msg_id=?, updated_at=? "
                     "WHERE job_id=?", (res_mid, now, job_id))
+                if job["mode"] == "headless_cli":
+                    provider.note_success(c, rid, aid, attempt_id)
                 self.store.collaboration.completed(rid, job_id, msg, text)
                 from agentchat_delivery import retain
                 retain(self.store, rid, job_id, aid, msg, text)
@@ -2296,6 +2338,8 @@ class DispatchEngine:
                     if advance_pipeline and job["pipelineStepId"]:
                         self._advance_pipeline_in_tx(rid, job["pipelineStepId"], passed=False)
                 elif action == "redispatch":
+                    if cur_mode=="headless_cli" and provider.active(c,rid,att["agentId"],cur_ver,now):
+                        return 409, {"error":"该成员接入仍暂缓，请先核对并恢复队列，再单独重派原单。"}
                     # 作废旧 attempt（旧尝试迟到一律 409），原 job 回到 pending 且递增服务端代次 dispatch_gen
                     rm_round = (c.execute(
                         "SELECT COALESCE(round_id,1) FROM rooms WHERE id=?", (rid,)

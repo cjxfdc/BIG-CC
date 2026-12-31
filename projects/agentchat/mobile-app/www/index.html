@@ -237,6 +237,8 @@
             </div>
           </div>
           <!-- 非默认参数可点短摘要 -->
+          <button type="button" id="reviewBroadcast" class="review-broadcast" hidden>已点名全体 · 核对收件人或改为单人</button>
+          <div id="onceEvidence" class="once-evidence" role="group" aria-label="本次托管任务依据" hidden></div>
           <button id="prefs-summary-bar" class="prefs-summary-bar" type="button" hidden></button>
           <button id="wtHandoff" type="button" hidden></button>
           <div id="reply-preview" class="reply-preview" hidden>
@@ -307,14 +309,15 @@
                   <option value="96000">96k</option><option value="200000">200k</option><option value="400000">400k</option>
                 </select></label>
                 <label>历史<select id="pref-history">
-                  <option value="">继承</option><option value="auto">按预算自动</option><option value="focus">精简旧回复（旧依据请填序号）</option><option value="stage">本阶段</option>
+                  <option value="">继承</option><option value="auto">按预算自动</option><option value="focus">精简旧回复（可补入本次引用）</option><option value="stage">本阶段</option>
                   <option value="recent">最近窗口</option><option value="all">全部历史</option><option value="selected">指定消息</option>
                 </select></label>
                 <label>输出<select id="pref-output">
                   <option value="">完整交付</option><option value="short">群内简答</option><option value="summary">摘要附全文</option>
                 </select></label>
-                <label>指定#<input id="pref-seqs" placeholder="如 1,5"></label>
+                <label>补入消息<input id="pref-seqs" placeholder="如 1,5,8-12" aria-describedby="pref-seq-count"></label>
               </div>
+              <small id="pref-seq-count" role="status"></small>
               <div class="row-gap row-end">
                 <button id="pref-clear-btn" class="sm-btn" type="button">恢复默认参数</button>
               </div>
@@ -391,6 +394,7 @@
           <div><strong id="art-output-title"></strong><p id="art-output-note" role="status"></p></div>
           <button id="art-output-toggle" type="button" class="text-link-btn sm-link" aria-pressed="false">只看文件夹</button>
         </div>
+        <button type="button" id="review-changes" class="review-entry" hidden>只看材料变化</button>
         <div id="art-progress-bar" class="art-progress-bar" hidden></div>
         <div id="rounds-list" class="rounds-wrap"></div>
         <ul id="artifacts-list" class="wx-list"></ul>

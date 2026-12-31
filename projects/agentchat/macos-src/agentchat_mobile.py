@@ -236,6 +236,14 @@ def ensure_mobile_schema(conn):
             ON CONFLICT(room_id) DO UPDATE SET state_version = state_version + 1;
         END;
 
+        -- Bindings affect the room's review entry, not the workspace file list.
+        DROP TRIGGER IF EXISTS mobile_review_entry;
+        CREATE TRIGGER mobile_review_entry AFTER INSERT ON evidence_review_events
+        BEGIN
+            INSERT INTO mobile_room_versions(room_id, state_version) VALUES (NEW.room_id, 1)
+            ON CONFLICT(room_id) DO UPDATE SET state_version = state_version + 1;
+        END;
+
         DROP TRIGGER IF EXISTS mobile_artifact_ver_ins;
         CREATE TRIGGER mobile_artifact_ver_ins AFTER INSERT ON work_current_versions
         BEGIN
@@ -1842,7 +1850,7 @@ class MobileGateway:
                 caps_now = self._effective_caps_in_tx(dev_now, room_map_now.get(rid_k))
                 if "view" not in caps_now:
                     continue
-                final_items.append(it)
+                final_items.append({**it,"capabilities":sorted(caps_now)})
             self.store.conn.commit()
         return {"items": self._strip_host_paths(final_items), "serverTime": self._now_ms()}
 
@@ -1952,6 +1960,8 @@ class MobileGateway:
             from agentchat_config import room_mode_info
             bridge_cfgs = self.store.get_bridge_cfgs(rid)
             usage_sum = self.store.room_usage_summary(rid, members)
+            from agentchat_provider import holds
+            holds_now = holds(self.store.conn,rid,int(time.time()*1000))
             guards_by_aid = {m["id"]: self.store.get_agent_guard(rid, m["id"]) for m in members}
             msg_out = []
             for m in messages:
@@ -2057,6 +2067,8 @@ class MobileGateway:
         with self.store.lock:
             # Re-verify view access after reading jobs/catalog outside lock (TOCTOU guard)
             _, _, caps = self._access_in_tx(token, rid, "view")
+            from agentchat_mobile_review import has_links
+            catalog_fields["hasReviewLinks"] = has_links(self.store.conn, rid)
         jobs = self._strip_host_paths(jobs)
         task_cards = self._strip_host_paths(task_cards)
         return {
@@ -2090,9 +2102,10 @@ class MobileGateway:
                 "stage": (collab or {}).get("phase", "free"),
             },
             "guardSummary": {
-                "calls": int(usage_sum.get("totalCalls") or 0),
-                "tokens": int(usage_sum.get("totalTokens") or 0),
-                "blocked": int(usage_sum.get("blockedCount") or 0),
+                "heldCount": len(holds_now),
+                "calls": int(usage_sum.get("roomCalls") or 0),
+                "tokens": int(usage_sum.get("roomTokens") or 0),
+                "blocked": int(usage_sum.get("roomBlocked") or 0),
             },
             "capabilities": sorted(caps),
             "approvedModels": approved_models,
@@ -2117,7 +2130,16 @@ class MobileGateway:
             and job.get("subState") in ("", "payload_issued", "copied_waiting_human", "copy_failed"))
         with self.store.lock:
             # Re-verify view access after read_jobs outside lock (TOCTOU guard)
-            self._access_in_tx(token, rid, "view")
+            _, _, current = self._access_in_tx(token, rid, "view")
+            if job.get("mode")=="headless_cli":
+                from agentchat_provider import holds, queue_stamp
+                hold = next((h for h in holds(self.store.conn,rid,self._now_ms())
+                             if h["jobId"]==job_id or (job.get("status")=="pending"
+                                and h["agentId"]==job.get("agentId"))), None)
+                if hold:
+                    if {"ops","control","dispatch","write"} <= set(current):
+                        hold["queueStamp"] = queue_stamp(self.store.conn,rid,hold["agentId"],hold["attemptId"])
+                    job["providerQueue"] = hold
         if job.get("taskView") and job.get("decisions"):
             from agentchat_scheduler import decision_evidence
             for d in job["decisions"]:
@@ -2146,8 +2168,11 @@ class MobileGateway:
             # Files may take seconds to inspect. Recheck permissions before sending the result.
             _, _, caps = self._access_in_tx(token, rid, "view")
             current = self._versions_in_tx(rid, with_artifacts=True)[3]
+            from agentchat_mobile_review import has_links
+            linked = has_links(self.store.conn, rid)
         return {
             **cat,
+            "hasReviewLinks": linked,
             "artifactRevision": revision,
             "changedDuringRead": current != revision,
             "capabilities": sorted(caps),
@@ -2415,6 +2440,18 @@ class MobileGateway:
             "coverageNote": f"工作区文件（{suf or '无后缀'}）暂不支持在线转换。已获下载权限的设备可用外部应用查看。",
         }
 
+    def review_links(self, token, rid, *, offset=0, link="", expected=""):
+        from agentchat_mobile_review import page
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
+        if ((link and not re.fullmatch(r"link_[0-9a-f]{20}",link))
+                or (expected and not re.fullmatch(r"[0-9a-f]{64}",expected))):
+            raise MobileError(400, "bad_input", "复核位置或清单版本无效")
+        result = self._strip_host_paths(page(self.store, rid, offset, link, expected))
+        with self.store.lock:
+            _, _, caps = self._access_in_tx(token, rid, "view")
+        return dict(result, canFeedback="write" in caps and "decide" in caps)
+
     def compare_artifacts(self, token, rid, first_vid, second_vid):
         with self.store.lock:
             self._access_in_tx(token, rid, "view")
@@ -2429,6 +2466,8 @@ class MobileGateway:
             "mobileTruncated": truncated,
             "desktopHint": "差异条数较多或存在未核项，完整核对与批注请回电脑端工作台处理。" if (truncated or res.get("unverifiedItems") or res.get("warnings")) else "",
         }
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
         return self._strip_host_paths(out)
 
     def artifact_evidence(self, token, rid, vid, *, offset=0, limit=40, sheet=None, cell_range=None):
@@ -2458,6 +2497,8 @@ class MobileGateway:
             "downgradeGuidance": full.get("downgradeGuidance") or "",
             "desktopHint": "手机端仅展示获准证据片段，如需完整跨文件核对或复杂表格定位请回电脑端。" if (has_more or full.get("unverifiedItems") or full.get("warnings")) else "",
         }
+        with self.store.lock:
+            self._access_in_tx(token, rid, "view")
         return self._strip_host_paths(out)
 
     def get_operation(self, token, rid, operation_id):
@@ -2577,7 +2618,8 @@ class MobileGateway:
             usage_by_room = {
                 row[0]: (int(row[1] or 0), int(row[2] or 0))
                 for row in self.store.conn.execute(
-                    "SELECT room_id, COUNT(*), COALESCE(SUM(est_tokens),0) FROM usage_log GROUP BY room_id"
+                    "SELECT room_id, COUNT(*), COALESCE(SUM(est_tokens),0) FROM usage_log "
+                    "WHERE status IN ('ok','pass','error','timeout') GROUP BY room_id"
                 ).fetchall()
             }
         _, data = read_jobs(self.server, room="", limit=80, permitted=set(allowed_rooms),
@@ -2819,15 +2861,18 @@ class MobileGateway:
                 "muted": bool(gd.get("paused")),
                 "calls": int(u_m.get("calls") or 0),
                 "tokens": int(u_m.get("tokens") or 0),
-                "lastMs": int(u_m.get("lastDurationMs") or 0),
+                "reportedUsage": u_m.get("reportedUsage"),
+                "lastMs": int(u_m.get("lastMs") or 0),
                 "bridgeRunning": bool(bs.get("running")),
                 "hasBridgeCfg": bool((cfgs.get(m["id"], {}).get("cmd") or "").strip()),
             })
         return {
             "globalPaused": global_paused,
-            "totalCalls": int(usage.get("totalCalls") or 0),
-            "totalTokens": int(usage.get("totalTokens") or 0),
-            "blockedCount": int(usage.get("blockedCount") or 0),
+            "totalCalls": int(usage.get("roomCalls") or 0),
+            "totalTokens": int(usage.get("roomTokens") or 0),
+            "reportedUsage": usage.get("reportedUsage"),
+            "blockedCount": int(usage.get("roomBlocked") or 0),
+            "departedCalls": usage["departedCalls"], "departedTokens": usage["departedTokens"],
             "members": out_m,
         }
 
@@ -3106,6 +3151,18 @@ class MobileGateway:
                 raise MobileError(400, "bad_input", "请选择要恢复的已取消任务")
             clean_jids = sorted(dict.fromkeys(str(x or "").strip() for x in jids if str(x or "").strip()))
             fp_obj.update(jobIds=clean_jids, unlockRoom=bool(data.get("unlockRoom", True)))
+        elif action == "review_feedback":
+            stamp = field(data, "stamp", 64)
+            note = field(data, "note", 400)
+            if not re.fullmatch(r"[0-9a-f]{64}", stamp):
+                raise MobileError(400, "bad_input", "请先刷新材料变化清单")
+            fp_obj.update(stamp=stamp, note=note)
+        elif action == "provider_resume":
+            att_id = field(data,"attemptId",100)
+            queue_stamp = field(data,"queueStamp",80)
+            if data.get("confirmed") is not True or not re.fullmatch(r"[0-9a-f]{64}",queue_stamp):
+                raise MobileError(400,"bad_confirmation","请先核对本次接入和待办，再确认恢复。")
+            fp_obj.update(attemptId=att_id,queueStamp=queue_stamp,confirmed=True)
         elif action == "job_resolve":
             att_id = field(data, "attemptId", 100)
             res_act = field(data, "action", 32)
@@ -3186,6 +3243,7 @@ class MobileGateway:
                         req_caps = ["write"]
                     self._access_in_tx(token, rid, req_caps, active=True)
                     compose.check_submission(self.store, rid, data, parsed, members_cur)
+                    compose.check_evidence(self.store, rid, prefs.get("evidenceRefs"), parsed, members_cur)
                     if prefs.get("model"):
                         approved_models = self._approved_models_for_targets_in_tx(rid, effects.get("targets") or mentions)
                         if str(prefs["model"]).strip() not in approved_models:
@@ -3482,6 +3540,33 @@ class MobileGateway:
                     self._audit_in_tx(dev["id"], rid, "artifact_" + dec_kind, version_id, v_sha[:16])
                     notify_needed = True
 
+                elif action == "review_feedback":
+                    from agentchat_mobile_review import add_feedback_in_tx
+                    req_caps = ["write", "decide"]
+                    self._access_in_tx(token, rid, req_caps, active=True)
+                    result = add_feedback_in_tx(self.store, rid, target_id, stamp, note, self._now_ms())
+                    self._audit_in_tx(dev["id"], rid, action, target_id, "feedback=%d" % result["feedbackSeq"])
+                    notify_needed = True
+
+                elif action == "provider_resume":
+                    # No new jobs, no double charging. Resume, audit and the
+                    # operation receipt must commit or roll back together.
+                    import agentchat_provider as provider
+                    req_caps = ["write","dispatch","control","ops"]
+                    self._access_in_tx(token,rid,req_caps,active=True)
+                    hold = next((h for h in provider.holds(conn,rid,self._now_ms())
+                                 if h["jobId"]==target_id and h["attemptId"]==att_id), None)
+                    if not hold:
+                        raise MobileError(409,"stale_hold","接入提醒已更新或已解除，请重新核对。")
+                    self._check_remote_guard_in_tx(1,preview=True)
+                    code, result = provider.resume_in_tx(
+                        conn,rid,hold["agentId"],att_id,self._now_ms(),queue_stamp)
+                    if code!=200:
+                        raise MobileError(code,"stale_queue",result["error"])
+                    result.update(jobId=target_id, queued=hold["queued"], originalReplayed=False)
+                    self._audit_in_tx(dev["id"],rid,action,target_id,"queued=%d" % hold["queued"])
+                    notify_needed = True
+
                 elif action in ("job_resolve", "job_submit_body"):
                     # 复用现有带内部提交的派单方法：先校验权限与前置状态，随后落回执
                     if action == "job_resolve" and res_act == "redispatch":
@@ -3574,7 +3659,10 @@ class MobileGateway:
         if action == "pause" and pause_version:
             self.stop_for_pause(rid, pause_version, targets)
         if notify_needed:
-            self.server.notify_new_message(rid)
+            if action == "provider_resume":
+                self.server.notify_queue_resumed(rid)
+            else:
+                self.server.notify_new_message(rid)
             self.server.notify_push_pending(rid)
             server_notify_refresh(self.server, rid)
             self.publish_event(action, room_id=rid)

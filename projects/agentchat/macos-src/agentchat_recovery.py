@@ -96,3 +96,60 @@ def reset_models(store, rid, target, observed, now):
             message += " ".join(dict.fromkeys(skipped))
         return dict(ok=True, retried=retried, fixedAgents=sorted(fixed), retired=sorted(removed),
                     skipped=len(skipped), message=message)
+
+
+def retry_provider_job(store, rid, job, attempt, now):
+    return _retry_failed_cli(store, rid, job, attempt, now)
+
+
+def retry_memory_job(store, rid, job, attempt, now, selection):
+    if not isinstance(selection, dict):
+        return 400, {"error": "请先核实本单适用的记忆。"}
+    return _retry_failed_cli(store, rid, job, attempt, now, selection=selection)
+
+
+def _retry_failed_cli(store, rid, job, attempt, now, *, selection=None):
+    """One human-confirmed retry of one definitively failed CLI task.
+
+    Keep the original frozen settings, job ID, budget history, and dependency
+    checks. An uncertain attempt must go through the verification path instead.
+    """
+    import agentchat_provider as provider
+    with store.write_transaction() as c:
+        row=c.execute("""SELECT j.agent_id,x.error_code,j.trigger_seq,m.member_config_ver FROM dispatch_jobs j
+          JOIN dispatch_attempts x ON x.rowid=(SELECT x2.rowid FROM dispatch_attempts x2
+            WHERE x2.job_id=j.job_id ORDER BY x2.created_at DESC,x2.rowid DESC LIMIT 1)
+          JOIN room_members m ON m.room_id=j.room_id AND m.agent_id=j.agent_id
+          JOIN rooms r ON r.id=j.room_id AND r.round_id=j.round_id
+          JOIN messages s ON s.room_id=j.room_id AND s.msg_id=j.trigger_msg_id
+          WHERE j.room_id=? AND j.job_id=? AND x.attempt_id=?
+            AND j.status='failed' AND x.status='failed' AND x.error_code=j.cancel_reason
+            AND x.correction_required=0 AND x.invalidated_at=0 AND x.started_at>0
+            AND x.member_config_ver=m.member_config_ver AND x.agent_id=m.agent_id
+            AND j.mode='headless_cli' AND m.listen_mode=j.mode AND x.mode=j.mode
+            AND COALESCE(m.draining_to_mode,'')='' AND COALESCE(r.archived,0)=0
+            AND COALESCE(r.final_delivery_seq,0)=0 AND COALESCE(r.status,'')!='ended'
+            AND (j.collaboration_kind IN ('discussion','plan'))=?""",
+            (rid,job,attempt,int(store.collaboration.discussing(rid)))).fetchone()
+        eligible = provider.CAUSES if selection is None else {"context_memory_conflict"}
+        if not row or row[1] not in eligible:
+            return 409,{"error":"任务、原消息或成员配置已变化，请刷新核对。"}
+        aid,code,seq,version=row
+        if not store.collaboration.valid_job_inputs(rid,job):
+            return 409,{"error":"任务依据已变更，请重新安排。"}
+        if not store.check_guard(rid,aid)["allowed"]:
+            return 409,{"error":"请先检查本地暂停和用量上限。"}
+        if provider.active(c, rid, aid, version, now):
+            return 409,{"error":"请先在当前空间核对接入提醒并恢复队列。"}
+        reason = "provider_retry"
+        if selection is not None:
+            from agentchat_memory import resolve_for_job_in_tx
+            error = resolve_for_job_in_tx(store, rid, aid, job, attempt, selection, now)
+            if error:
+                return 409, {"error": error}
+            reason = "memory_retry"
+        c.execute("UPDATE dispatch_attempts SET invalidated_at=?,invalidation_reason=?,updated_at=? "
+                  "WHERE attempt_id=?", (now,reason,now,attempt))
+        c.execute("UPDATE dispatch_jobs SET status='pending',dispatch_gen=COALESCE(dispatch_gen,1)+1,"
+                  "cancel_reason='',updated_at=? WHERE job_id=? AND status='failed'",(now,job))
+        return 200,dict(ok=True,jobId=job,message="已将原单 #%s 重新排队，未重复派发给其他成员。"%seq)

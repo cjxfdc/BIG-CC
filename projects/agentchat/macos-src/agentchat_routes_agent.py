@@ -1,4 +1,5 @@
 """Desktop API handlers. The server authenticates desktop routes before dispatch."""
+import agentchat_provider as provider
 from agentchat_config import WORKSPACE_OUTPUT_DIRS, ensure_workspace_output_dirs
 from agentchat_core import (
     ArtifactError,
@@ -337,7 +338,7 @@ def get_messages(self, server, store, p, q, body):
         init_tver_m = int(mc0_m.get("tokenVer") or 1)
         server.inc_active_poll(aid_p, rid)
         try:
-            server.wait_for_change(rid, after, wait)
+            server.wait_for_change(rid, after, wait, queue_epoch=q.get("queueEpoch",[""])[0])
         finally:
             server.dec_active_poll(aid_p, rid)
         mc1_m = store.dispatch.member_config(rid, aid_p) or {}
@@ -348,13 +349,17 @@ def get_messages(self, server, store, p, q, body):
     total_before = 0
     earliest_seq = 0
     if seqs_param:
-        req_seqs = [int(x) for x in re.findall(r"\d+", seqs_param) if int(x) > 0][:50]
+        from agentchat_delivery import selection_numbers
+        try:
+            req_seqs = selection_numbers(seqs_param)
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc)})
         if req_seqs:
             with store.lock:
                 ph = ",".join("?" for _ in req_seqs)
                 rows = store.conn.execute(
                     "SELECT msg_id,room_id,seq,author_type,author_id,author_name,"
-                    "text,mentions,reply_to,ts,simulated,hop,thought "
+                    "text,mentions,reply_to,ts,simulated,hop,COALESCE(pinned,0),'',human_origin "
                     f"FROM messages WHERE room_id=? AND seq IN ({ph}) ORDER BY seq ASC",
                     [rid] + req_seqs).fetchall()
             msgs = [store._row2msg(r) for r in rows]
@@ -564,17 +569,28 @@ def post_dispatch_claim(self, server, store, p, q, body):
     mode = (body.get("mode") or "headless_cli").strip()
     consumer_id = (body.get("consumerId") or "").strip()
     lease_sec = int(body.get("leaseSec") or 45)
+    # Read before claim, so a resume between an empty claim and the next
+    # long poll cannot be missed. This is a wake hint, never launch authority.
+    hint = {"queueEpoch": str(server.queue_epoch(rid))} if mode == "headless_cli" else {}
     with store.lock:
         cl = (store.dispatch.claim_job(rid, ag["id"], mode, consumer_id=consumer_id, lease_sec=lease_sec)
               if _current_consumer(server, rid, ag["id"], consumer_id) else None)
-    if cl:
+        if not cl and hint:
+            row=store.conn.execute("""SELECT h.until_at FROM provider_holds h
+                JOIN room_members m ON m.room_id=h.room_id AND m.agent_id=h.agent_id
+                WHERE h.room_id=? AND h.agent_id=? AND h.member_ver=m.member_config_ver
+                AND h.until_at>?""",(rid,ag["id"],int(time.time()*1000))).fetchone()
+            if row:
+                hint["wakeAt"] = row[0]
+    # The bridge only prepares inputs from /start, after lease and budget validation.
+    if cl and not consumer_id.startswith("managed_bridge_") and body.get("bridgeInput") is not True:
         import agentchat_memory as _mem_mod
         with store.write_transaction():
             asm = _mem_mod.assemble_for_dispatch_in_tx(
                 store, rid, ag["id"], cl["job"]["jobId"], cl["attemptId"], surface="dispatch_claim",
             )
         cl = {**cl, "memoryContext": asm.get("memoryContext", ""), "assembledContext": asm}
-    return self._send(200, {"claimed": bool(cl), **(cl or {})})
+    return self._send(200, {"claimed": bool(cl), **(cl or hint)})
 
 
 def post_dispatch_start(self, server, store, p, q, body):
@@ -588,16 +604,21 @@ def post_dispatch_start(self, server, store, p, q, body):
     with store.lock:
         if _current_consumer(server, rid, ag["id"], consumer_id):
             code, resp = store.dispatch.start_attempt(
-                rid, ag["id"], job_id, att_id, consumer_id=consumer_id)
+                rid, ag["id"], job_id, att_id, consumer_id=consumer_id, input_refs=body.get("inputRefs"))
         else:
             code, resp = 409, {"error": "托管进程已停止，请重新启动"}
-    if code == 200:
-        import agentchat_memory as _mem_mod
-        with store.write_transaction():
-            asm = _mem_mod.assemble_for_dispatch_in_tx(
-                store, rid, ag["id"], job_id, att_id, surface="dispatch_start",
-            )
-        resp = {**resp, "memoryContext": asm.get("memoryContext", ""), "assembledContext": asm}
+        if code == 200:
+            import agentchat_memory as _mem_mod
+            bridge = consumer_id.startswith("managed_bridge_") or body.get("bridgeInput") is True
+            with store.write_transaction():
+                asm = _mem_mod.assemble_for_dispatch_in_tx(
+                    store, rid, ag["id"], job_id, att_id, surface="dispatch_start", bridge=bridge,
+                )
+            memory = asm.get("memoryContext", "")
+            if bridge:
+                asm.pop("memoryContext", None)
+                asm["inputChars"] = len(memory)
+            resp = {**resp, "memoryContext": memory, "assembledContext": asm}
     return self._send(code, resp)
 
 
@@ -643,7 +664,18 @@ def post_dispatch_fail(self, server, store, p, q, body):
         dur_s = body.get("durationSec")
         dur_tag = ("，耗时 %.1fs" % float(dur_s)) if dur_s else ""
         tip = ""
-        if err_code == "blocked_hop":
+        if err_code in provider.CAUSES:
+            tip = provider.notice(err_code, ag["name"], seq_s, body.get("receipt"))
+            tip += provider.hold_notice(resp.get("providerHold"))
+        elif err_code in ("context_memory_conflict", "context_memory_unverified"):
+            action = ("记忆口径有冲突，请在「项目记忆」确认保留的版本后重试"
+                      if err_code == "context_memory_conflict" else "本次记忆范围未能核实，请检查项目记忆后重试")
+            tip = "⚠ %s%s 未启动。%s。未调用模型。" % (ag["name"], seq_s, action)
+        elif err_code in ("context_missing_reference","context_required_over_budget"):
+            action = ("有指定消息未取全或已撤回，请重新选择依据" if err_code=="context_missing_reference"
+                      else "必带材料超出输入预算，请提高预算或减少本次依据")
+            tip = "⚠ %s%s 未启动。%s。未调用模型。"%(ag["name"],seq_s,action)
+        elif err_code == "blocked_hop":
             tip = ("⚠ %s 未响应%s：触发防循环跳数上限（可点顶栏成员头像调高「接力上限」，或由您直接发消息重置）"
                    % (ag["name"], seq_s))
         elif err_code == "blocked_cooldown":
@@ -677,7 +709,7 @@ def post_dispatch_unknown(self, server, store, p, q, body):
         (body.get("attemptId") or "").strip(),
         reason=reason,
         receipt_body=body.get("receipt") if isinstance(body.get("receipt"), dict) else None)
-    if code == 200:
+    if code == 200 and not resp.get("idempotent"):
         tseq = resp.get("triggerSeq") or body.get("triggerSeq")
         seq_s = (" #%s" % tseq) if tseq else ""
         dur_s = body.get("durationSec")
@@ -687,7 +719,10 @@ def post_dispatch_unknown(self, server, store, p, q, body):
         prompt_chars = int(body.get("promptChars") or 0)
         ctx_tag = ("（本次上下文 %.1f 万字，建议先点「截断」再重试）" % (prompt_chars / 10000.0)) if prompt_chars >= 80000 else ""
         tip = ""
-        if reason == "cli_idle_timeout":
+        if reason in provider.CAUSES:
+            tip = provider.notice(reason, ag["name"], seq_s, body.get("receipt"), unknown=True)
+            tip += provider.hold_notice(resp.get("providerHold"))
+        elif reason == "cli_idle_timeout":
             tip = ("⏱ %s 处理%s 因长时间无输出超时中止（疑似卡死%s%s）。请点顶栏黄条或「总览」选择重新派发%s。"
                    % (ag["name"], seq_s, dur_tag, step_tag, ctx_tag))
         elif reason == "cli_timeout":
@@ -903,13 +938,15 @@ def post_bridge_usage(self, server, store, p, q, body):
     if not member:
         return self._send(403, {"error": "不在该群"})
     server.touch(ag["id"], rid)
-    est = store.record_usage(
-        rid, ag["id"],
-        msg_seq=body.get("seq", 0),
-        prompt_chars=body.get("promptChars", 0),
-        reply_chars=body.get("replyChars", 0),
-        duration_ms=body.get("durationMs", 0),
-        status=body.get("status", "ok"))
+    try:
+        est = store.record_usage(
+            rid, ag["id"], msg_seq=body.get("seq", 0),
+            prompt_chars=body.get("promptChars", 0), reply_chars=body.get("replyChars", 0),
+            duration_ms=body.get("durationMs", 0), status=body.get("status", "ok"),
+            job=str(body.get("jobId") or ""), attempt=str(body.get("attemptId") or ""),
+            counters=body.get("reportedUsage"))
+    except (TypeError, ValueError, OverflowError):
+        return self._send(400, {"error":"用量回执与原任务不符"})
     g = store.check_guard(rid, ag["id"])
     # v5: /api/bridge/usage 仅作统计，PASS 接力推进统一走 POST /api/dispatch/complete
     server_notify_refresh(server, rid)

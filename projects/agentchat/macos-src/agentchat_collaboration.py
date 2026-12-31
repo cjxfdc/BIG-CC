@@ -239,7 +239,8 @@ class Collaboration(VerificationMixin, MatrixMixin):
                     items.append(dict(info, action="代传正文", correctionReason=correction))
                 elif status == "sent_unknown":
                     items.append(dict(info, action="核实发送状态"))
-            return items + self._review_inbox() + self._redo_inbox()
+            from agentchat_provider import add_attention
+            return add_attention(self.conn,items) + self._review_inbox() + self._redo_inbox()
 
     def capture(self, rid, jid, text):
         """Validate the whole reply before writing any decision, under the dispatch lock."""

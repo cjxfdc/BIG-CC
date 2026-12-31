@@ -109,11 +109,20 @@ def get_artifacts(self, server, store, p, q, body):
     try:
         if p.endswith("/review-trials"):
             from agentchat_review_trials import get
+            if q.get("comparison") == ["1"]:
+                from agentchat_trial_series import compare
+                return self._send(200, compare(store, rid, q.get("id", [""])[0]))
             return self._send(200, get(store, rid, q.get("id", [""])[0]))
         if p.endswith("/review-links"):
             from agentchat_evidence_review import review_list, history
+            from agentchat_mobile_review import unread, feedback_history
+            if q.get("feedback") == ["unread"]:
+                return self._send(200, unread(store, rid))
             link = q.get("id", [""])[0]
-            return self._send(200, {"events": history(store, rid, link)} if link else review_list(store, rid))
+            if link:
+                return self._send(200, {"events": history(store, rid, link),
+                                        "feedback": feedback_history(store, rid, link)})
+            return self._send(200, review_list(store, rid))
         if p.endswith("/checklist"):
             return self._send(200, store.artifacts.list_delivery_items(rid, job_id=q.get("jobId", [""])[0]))
         if p.endswith("/outputs"):
@@ -688,7 +697,7 @@ def get_resilience(self, server, store, p, q, body):
     if p.endswith("/compat"):
         caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
         return self._send(200, res.evaluate_client_capabilities(
-            q.get("hostVersion", ["3.0.0.3"])[0],
+            q.get("hostVersion", ["3.0.0.4"])[0],
             q.get("clientKind", ["mobile"])[0],
             q.get("clientVersion", [""])[0],
             declared_caps=caps,
@@ -841,6 +850,8 @@ def post_run_options(self, server, store, p, q, body):
                     if not store.conn.execute("SELECT 1 FROM dispatch_jobs WHERE job_id=? AND room_id=? AND status='pending'", (scope, rid)).fetchone() or delivery.options(store.conn, rid, "fixed:" + scope):
                         return self._send(409, {"error": "仅可修改尚未领取的本空间任务"})
                 prefs_v = delivery.validate(body.get("preferences", {}))
+                if "evidenceRefs" in prefs_v and (scope == "room" or target_m):
+                    raise ValueError("本次依据只作用于单次发送，不能设为默认")
                 norm_note = ""
                 if prefs_v.get("model") and target_m:
                     from agentchat_integrations import probe_local_models
@@ -1342,6 +1353,45 @@ def post_onboarding_demo(self, server, store, p, q, body):
     action = (body.get("action") or "start").strip()
     draft_text = str(body.get("draftText") or "")
     return self._send(200, run_local_demo(action=action, draft_text=draft_text))
+
+
+def post_memory_retry(self, server, store, p, q, body):
+    from agentchat_recovery import retry_memory_job
+    keys = ("roomId", "jobId", "attemptId", "expectedStamp")
+    if not all(isinstance(body.get(k), str) and body[k].strip() for k in keys):
+        return self._send(400, {"error": "请先核对派单、当前尝试和适用记忆。"})
+    rid = body["roomId"]
+    code, result = retry_memory_job(store, rid, body["jobId"], body["attemptId"], now_ms(), body)
+    if code == 200:
+        server.notify_queue_resumed(rid)
+        server_notify_refresh(server, rid)
+    return self._send(code, result)
+
+
+def post_provider_retry(self, server, store, p, q, body):
+    from agentchat_recovery import retry_provider_job
+    keys=("roomId","jobId","attemptId")
+    if body.get("confirmedNotExecuted") is not True or not all(isinstance(body.get(x),str) and body[x] for x in keys):
+        return self._send(400,{"error":"请先核实原任务未执行，避免重复操作。"})
+    rid,job,attempt=(body[x] for x in keys)
+    code,result=retry_provider_job(store,rid,job,attempt,now_ms())
+    if code==200:
+        server.notify_queue_resumed(rid)
+        server_notify_refresh(server,rid)
+    return self._send(code,result)
+
+
+def post_provider_resume(self, server, store, p, q, body):
+    from agentchat_provider import resume
+    keys=("roomId","agentId","attemptId")
+    if not all(isinstance(body.get(x),str) and body[x].strip() for x in keys):
+        return self._send(400, {"error":"请刷新后核对当前成员和任务。"})
+    rid,aid,attempt=(body[x] for x in keys)
+    code,result=resume(store,rid,aid,attempt,now_ms(),body.get("queueStamp"))
+    if code==200:
+        server.notify_queue_resumed(rid)
+        server_notify_refresh(server,rid)
+    return self._send(code,result)
 
 
 def post_jobs_fix_model_retry(self, server, store, p, q, body):
@@ -2150,6 +2200,8 @@ def post_jobs_resolve(self, server, store, p, q, body):
     code, resp = store.dispatch.resolve_unknown_job(
         rid, job_id, att_id, cfg_ver, action, advance_pipeline=bool(adv))
     if code == 200:
+        if action=="redispatch" and not resp.get("idempotent"):
+            server.notify_queue_resumed(rid)
         server.notify_new_message(rid)
         server.notify_push_pending(rid)
         server_notify_refresh(server, rid)
@@ -2493,6 +2545,7 @@ def post_messages(self, server, store, p, q, body):
                             raise compose.ComposeError(
                                 "本轮已收尾，请先重开新一轮再核对派单。", 409, "review_mentions")
                     compose.check_submission(store, rid, body, parsed_h, members_cur)
+                    compose.check_evidence(store, rid, settings.get("evidenceRefs"), parsed_h, members_cur)
                     if not in_discussion and not using_handoff:
                         server.clear_final_delivery(rid)
                         server.resume_room_session(rid)
@@ -2705,6 +2758,9 @@ POST = {
     '/api/human/scheduler/notifications/prefs': post_scheduler,
     '/api/human/resilience/switches': post_resilience,
     '/api/human/jobs/fix-model-retry': post_jobs_fix_model_retry,
+    '/api/human/jobs/resume-provider': post_provider_resume,
+    '/api/human/jobs/retry-memory': post_memory_retry,
+    '/api/human/jobs/retry-provider': post_provider_retry,
     '/api/human/rooms/mobile-private': post_rooms_mobile_private,
     '/api/human/rooms/patrol': post_rooms_patrol,
     '/api/human/rooms/pause': post_rooms_pause,

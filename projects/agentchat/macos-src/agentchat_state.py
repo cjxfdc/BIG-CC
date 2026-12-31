@@ -109,6 +109,8 @@ def _load_db_bundle(server, store, rid, before):
     gp = store.global_paused()
     room_paused = bool(room_base and room_base.get("paused"))
     inbox = store.collaboration.inbox()
+    from agentchat_mobile_review import inbox as review_inbox
+    feedback = review_inbox(store)
     unseen, drafts = badges(store)
     tasks = store.tasks(rid) if room_base else []
     usage = (store.room_usage_summary(rid, members_base)
@@ -152,6 +154,7 @@ def _load_db_bundle(server, store, rid, before):
         "checkpoint": checkpoint,
         "pipeline": pipeline,
         "inbox": inbox,
+        "reviewInbox": feedback,
         "runOptions": profiles,
         "unknownJobs": unknown_jobs,
         "invalidModelCount": len(rejected_ids),
@@ -324,7 +327,15 @@ def get_state(self, server, store, p, q, body):
                         new_tasks.append(t)
                 merged_cards[mid_c] = {**card, "tasks": new_tasks} if changed_c else card
             cards_out = merged_cards
+    from agentchat_provider import holds
+    with store.lock:
+        provider_holds = holds(store.conn,rid,now_ms()) if roominfo else []
+        if provider_holds:
+            from agentchat_provider import queue_stamp
+            for held in provider_holds:
+                held["queueStamp"] = queue_stamp(store.conn, rid, held["agentId"], held["attemptId"])
     result = {
+        "providerHolds": provider_holds,
         "rooms": rooms,
         "room": roominfo,
         "members": members,

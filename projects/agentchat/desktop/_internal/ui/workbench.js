@@ -51,7 +51,11 @@ setInterval(refreshVisibleWorkbench, 6000);
 function refreshVisibleWorkbench() {
   if (!wb.open || !wbHostVisible || document.hidden) return;
   if (wbState.view === 'board' && !wbState.paged) loadWorkboard();
-  if (wbState.view === 'detail' && wbState.job?.noNewStepAt) refreshWorkJobProgress();
+  const job = wbState.job;
+  if (wbState.view === 'detail' && job && !$('#wb-body') &&
+      (job.noNewStepAt || job.status === 'pending' || job.status === 'active')) {
+    refreshWorkJobProgress();
+  }
 }
 
 function wbShow(view, name, html) {
@@ -67,18 +71,66 @@ function wbOptions(rows, selected, label) {
     `<option value="${esc(r.id)}" ${r.id === selected ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
 }
 
+function desktopInbox() {
+  const notices=(state.reviewInbox||[]).map(row=>({...row,kind:"reviewFeedback"}));
+  return [...(state.inbox||[]),...notices];
+}
+
+async function openReviewInbox(rid) {
+  const name=state.rooms.find(r=>r.id===rid)?.name || '';
+  wbShow('reviewInbox','手机复核意见 · '+name,'正在读取…');
+  const generation=wbState.revision;
+  const visible=()=>wb.open && wbState.revision===generation;
+  try {
+    const data=await wbGet('artifacts/review-links',{room:rid,feedback:'unread'});
+    if (!visible()) return;
+    $('#wb-content').innerHTML=`<div class="wb-actions">${wbBtn('返回待我处理','inbox')}
+      ${wbBtn('刷新意见','read-notes',rid)}
+      <span class="wb-meta">标记已阅只移除这条提醒，材料仍需独立复核。</span></div>
+      ${data.items.map(f=>`<section class="wb-inbox wb-feedback" data-feedback="${Number(f.seq)}">
+        <div><strong>${esc(f.field)} · 手机意见 #${Number(f.seq)}</strong>
+        <div class="wb-meta">${esc(wbWhen(f.at))} · 针对原记录 #${Number(f.reviewSeq)}</div>
+        <p>${esc(f.note)}</p></div>
+        ${wbBtn('核对当前材料','view-feedback',rid,f.linkId)}
+        <button type="button" data-ack-note="${Number(f.seq)}">标记已阅</button>
+      </section>`).join('') || '<p>该空间的复核意见已全部阅读。</p>'}
+      ${data.more?'<p class="wb-meta">先显示最近 20 条，已阅后继续显示较早的意见。</p>':''}`;
+    for (const btn of $('#wb-content').querySelectorAll('[data-ack-note]')) {
+      btn.onclick=async()=>{
+        if (!visible() || btn.disabled) return;
+        const note=data.items.find(f=>f.seq===Number(btn.dataset.ackNote));
+        btn.disabled=true;
+        try {
+          await wbPost('artifacts/review-links',{roomId:rid,action:'readFeedback',id:note.linkId,feedbackSeq:note.seq});
+          await refresh();
+          if (visible()) await openReviewInbox(rid);
+        } catch(err) {
+          if (visible()) {btn.disabled=false; toast(err.message);}
+        }
+      };
+    }
+  } catch(err) {
+    if (visible()) $('#wb-content').textContent=err.message;
+  }
+}
+
 function openInbox() {
-  const items = state.inbox || [];
+  const items = desktopInbox();
   wbShow('inbox', '待我处理 · ' + items.length, items.map(i =>
+    i.kind==='reviewFeedback' ? `<section class="wb-inbox"><div><strong>${esc(i.roomName)} · 手机复核意见</strong>
+      <div class="wb-meta">${Number(i.unread)} 条未读 · 仅收件，未改稿或拍板</div></div>
+      ${wbBtn("查看意见","read-notes",i.roomId)}</section>` :
     `<section class="wb-inbox"><div><strong>${esc(i.roomName)} · ${esc(i.agentName)}</strong>
-      <div class="wb-meta">#${i.triggerSeq}　${esc(i.title)}</div>
+      <div class="wb-meta">${i.triggerSeq?'#'+Number(i.triggerSeq)+'　':''}${esc(i.title)}</div>
+      ${i.providerAttention ? `<p class="wb-queue-alert">${esc(i.providerAttention.title)} · 暂存 ${Number(i.providerAttention.queued)} 单</p>` : ''}
       ${i.correctionReason ? '<p>待更正 · ' + esc(i.correctionReason) + '</p>' : ''}
       ${i.question ? '<p>' + esc(i.question) + '</p>' : ''}</div>
+      ${i.providerAttention ? wbBtn('进入空间处理','enter',i.roomId) : ''}
       ${wbBtn(i.action, 'detail', i.jobId, i.roomId)}</section>`).join('') || '<p>所有空间都已处理完毕。</p>');
   wbState.inboxSignature = JSON.stringify(items);
 }
 window.updateInbox = () => {
-  const items = state.inbox || [];
+  const items = desktopInbox();
   const el = $('#inboxCount');
   if (el) {
     el.textContent = items.length;
@@ -194,7 +246,7 @@ async function openWorkJob(rid, id) {
       ${job.dependencyInput ? '<h3>前置正文与决定</h3>' + job.dependencyInput.sources.map(s =>
         '<div class="wb-text">' + esc(s.text) + '</div>' + wbBtn('定位 #' + s.seq,'answer-source',s.messageId,s.seq)).join('') : ''}
       ${job.subState === 'awaiting_human_body' ? `<label class="wb-form">${job.correctionRequired ? '请补交更正后的完整正文' : '外部答复正文'}<textarea id="wb-body" placeholder="粘贴正文。需拍板时另起一行写【待拍板】问题｜选项一｜选项二"></textarea></label><div id="wb-body-error" role="alert"></div>${wbBtn(job.correctionRequired ? '提交更正' : '补交并推进接力', 'body')}` : ''}
-      ${job.status === 'sent_unknown' && job.subState !== 'awaiting_human_body' ? '<p>请先到客户端核实。若已收到但仍在执行，请等待结果，避免重复派发。</p>' + wbBtn('核实已完成', 'confirm-job') + wbBtn('确认未送达，重新派发', 'retry-job') : ''}
+      ${job.status === 'sent_unknown' && job.subState !== 'awaiting_human_body' ? '<p>请先到客户端核实。若已收到但仍在执行，请等待结果，避免重复派发。</p>' + wbBtn('核实已完成', 'confirm-job') + (job.providerHold?'':wbBtn('确认未送达，重新派发', 'retry-job')) : ''}
       ${job.attempts.length ? `<details><summary>执行尝试（${job.attempts.length}）</summary><ul>
         ${job.attempts.map((a) => `<li class="wb-meta">${esc(wbAttemptLabels[a.status] || a.status)} · ${esc(wbWhen(a.createdAt))} · ${esc(a.id)}${a.reason ? ' · ' + esc(dispatchReason(a.reason)) : ''}</li>`).join('')}
       </ul></details>` : ''}`;
@@ -240,10 +292,12 @@ async function refreshWorkJobProgress() {
   wbState.detailRequest = viewRevision;
   try {
     const { items: [job] } = await wbGet('workboard', { room: current.roomId, jobId: current.jobId });
-    if (!wb.open || !wbHostVisible || document.hidden || wbState.revision !== viewRevision) return;
+    if (!wb.open || !wbHostVisible || document.hidden || wbState.revision !== viewRevision ||
+        wbState.view !== 'detail' || $('#wb-body') || !job) return;
     if (JSON.stringify(job.verification)!==JSON.stringify(current.verification)
         || JSON.stringify(job.decisions)!==JSON.stringify(current.decisions)
-        || job.status !== current.status || job.attemptId !== current.attemptId || job.subState !== current.subState) {
+        || job.status !== current.status || job.attemptId !== current.attemptId || job.subState !== current.subState
+        || job.attemptStatus !== current.attemptStatus || job.report?.memoryDelivery?.written !== current.report?.memoryDelivery?.written) {
       await openWorkJob(job.roomId, job.jobId);
       return;
     }
@@ -395,7 +449,7 @@ function wbOutputFolder(rid, generation, pickFile, fmtSize) {
   scan();
 }
 
-async function openArtifacts(rid = currentRoom) {
+async function openArtifacts(rid = currentRoom, focusLink = '') {
   if (!rid) return;
   wbState.artifactRoom = rid;
   window.publishDesktopFocus?.({ roomId: rid, view: 'artifacts' });
@@ -586,7 +640,7 @@ async function openArtifacts(rid = currentRoom) {
       </form>` : '<p>在空间中添加映射目录后可登记文件。</p>'}
       </details>
       <div id="wb-output"></div>`;
-    initEvidenceReview($('#ev-review'), rid, artifacts);
+    initEvidenceReview($('#ev-review'), rid, artifacts, focusLink);
     initReviewTrials($('#wb-trials'), rid, artifacts);
     $('#artFilter').onclick=e=>{
       if(!e.target.dataset.filter)return;
@@ -920,12 +974,16 @@ async function openArtifacts(rid = currentRoom) {
     if ($('#wb-mem-list')) {
       $('#wb-mem-list').onclick = async (e) => {
         const btn = e.target.closest('button[data-mem-act]');
-        if (!btn) return;
+        if (!btn || btn.disabled) return;
+        if (btn.dataset.memAct === 'delete' &&
+            !confirm('删除这条记忆及本机装配记录中的对应正文？已发至外部客户端的副本无法收回。')) return;
+        btn.disabled = true;
         try {
           await wbPost('memory/update', { roomId: rid, id: btn.dataset.memId, action: btn.dataset.memAct });
           toast('记忆状态已更新');
           await loadMemories();
         } catch (err) { toast(err.message); }
+        finally { btn.disabled = false; }
       };
     }
     if ($('#wb-mem-add-form')) {
@@ -1136,6 +1194,18 @@ wb.addEventListener('click', async (event) => {
   const { action, key, extra } = button.dataset;
   button.disabled = true;
   try {
+    if (action === 'memory-manage') {
+      const generation = wbState.revision;
+      await openArtifacts(key);
+      if (wb.open && wbState.view === 'artifacts' && wbState.revision === generation + 1) {
+        const tools = $('#wb-memory-tools');
+        if (tools) {
+          tools.open = true;
+          tools.scrollIntoView({block:'start'});
+          tools.querySelector('summary').focus({preventScroll:true});
+        }
+      }
+    }
     if (action === 'matrix') openMatrix();
     if (action === 'workflows') await openWorkflows();
     if (action === 'workflow-use') editWorkflow(key);
@@ -1158,7 +1228,12 @@ wb.addEventListener('click', async (event) => {
     if (action === 'final-audit') await openFinalDeliveryAudit(key || currentRoom);
     if (action === 'refresh' || action === 'more') await loadWorkboard(action === 'more');
     if (action === 'detail') await openWorkJob(extra, key);
+    if (action === 'memory-review' && wbState.job?.jobId === key && wbState.job?.attemptId === extra) {
+      await openMemoryReview(wbState.job);
+    }
     if (action === 'artifacts') await openArtifacts(key);
+    if (action === 'read-notes') await openReviewInbox(key);
+    if (action === 'view-feedback') await openArtifacts(key,extra);
     if (action === 'enter') { wb.close(); switchRoom(key); }
     if (action === 'jump-job') await wbJump(wbState.job.roomId, wbState.job[key].id, wbState.job[key].seq);
     if (action === 'jump-source') await wbJump(wbState.artifactRoom, key);
@@ -1206,6 +1281,7 @@ function watchScroll(){
   updateFollow();
 }
 function updateFollow(){
+  renderOnceEvidence();
   const history=window.workbenchHistory;
   const count=Math.max(0,(state.lastSeq||0)-(follow.seen||0));
   wbHistoryButton.hidden=!(history || follow.held);
@@ -1266,6 +1342,17 @@ async function goLatest(){
 wbHistoryButton.onclick=goLatest;
 $('.composer').prepend(wbHistoryButton);
 const taskOptions=new Map();
+const evidenceByRoom = new Map();
+function changeEvidence(rid, value) {
+  if (!rid || currentRoom!==rid) return;
+  if (value) evidenceByRoom.set(rid,value);
+  else evidenceByRoom.delete(rid);
+  renderOnceEvidence();
+}
+function renderOnceEvidence() {
+  const rid = currentRoom;
+  window.AgentChatWorkspace?.renderEvidence(rid,evidenceByRoom.get(rid),value=>changeEvidence(rid,value));
+}
 function selectSettings(scope,job=null){
   const rid=job?.roomId||currentRoom;
   const current=scope==='once'?taskOptions.get(rid):job?.preferences||state.runOptions?.[scope];
@@ -1301,8 +1388,8 @@ function selectSettings(scope,job=null){
     '<label>思考强度<select name="effort"><option value="">继承</option><option value="default">客户端默认</option>'+
     effortOpts+'</select></label></fieldset>'+
     '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">2. 历史范围与输入字数预算</legend>'+
-    '<label>历史范围<select name="historyMode"><option value="">继承（默认按预算自动扩展）</option><option value="auto">按预算自动扩展（高预算纳入更多历史）</option><option value="focus">精简旧回复（保留取样内人类要求和最近一条成员回复）</option><option value="stage">本阶段（自截断点起）</option><option value="recent">仅最近窗口（前 12 / 后 6 条）</option><option value="all">全部历史（受输入字数预算约束）</option><option value="selected">仅指定消息 + 触发消息</option></select></label>'+
-    '<label>指定补入消息序号（选填，逗号分隔如 1,5,12）<input name="selectedSeqs" placeholder="例如：1, 5, 12（优先纳入，与置顶硬约束并列）"></label>'+
+    '<label>历史范围<select name="historyMode"><option value="">继承（默认按预算自动扩展）</option><option value="auto">按预算自动扩展（高预算纳入更多历史）</option><option value="focus">精简旧回复（保留取样内人类要求、最近回复和本次明确引用）</option><option value="stage">本阶段（自截断点起）</option><option value="recent">仅最近窗口（前 12 / 后 6 条）</option><option value="all">全部历史（受输入字数预算约束）</option><option value="selected">仅指定消息 + 触发消息</option></select></label>'+
+    '<label>补入消息（可选，最多 50 条）<input name="selectedSeqs" placeholder="例如 1, 5, 8-12"><small id="selection-preview" role="status"></small></label>'+
     '<label>输入字数预算<select id="presetRange"><option value="">继承或自定义</option><option value="8000">精简 · 8 千字</option><option value="32000">标准 · 3.2 万字</option><option value="96000">深入 · 9.6 万字</option><option value="200000">超长 · 20 万字</option><option value="400000">极长 · 40 万字</option></select></label>'+
     '<label>自定义输入与输出合计字数<input type="number" min="1024" max="500000" name="context" placeholder="默认 32000，预留最多 4096 字输出"></label></fieldset>'+
     '<fieldset style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px"><legend style="font-size:12px;color:var(--ink2)">3. 模型窗口与输出要求</legend>'+
@@ -1347,11 +1434,18 @@ function selectSettings(scope,job=null){
   const updatePreview = () => {
     const hmLbl = { auto: '按预算自动扩展', focus: '精简旧回复', stage: '本阶段', recent: '最近窗口(12+6)', all: '全部历史', selected: '仅指定消息' };
     const hm = f.elements.historyMode.value || 'auto';
+    const note=$('#selection-preview');
+    try {
+      const picks=AgentChatWorkspace.selectionNumbers(f.elements.selectedSeqs.value);
+      const shown=picks.slice(0,8).map(n=>'#'+n).join('、');
+      note.textContent=picks.length ? '指定 '+picks.length+' 条 · '+shown+(picks.length>8?'…':'') : '';
+      note.classList.remove('ev-reason');
+    } catch(err) {note.textContent=err.message;note.classList.add('ev-reason');}
     const ctx = f.elements.context.value || '32000';
     const cw = f.elements.contextWindow.value || '客户端默认';
     const ef = f.elements.effort.value || '默认';
     const md = f.elements.model.value || '沿用接入模型';
-    $('#runParamPreview').textContent = `实传预览：历史范围=${hmLbl[hm] || hm} ｜ 输入预算=${ctx}字 ｜ 模型窗口=${cw} ｜ 实传参数=${md} / 强度 ${ef}` + (hm === 'focus' ? '。仅适合依据明确的单项任务。旧回复请填序号补入，跨轮汇总请选全部历史。' : '');
+    $('#runParamPreview').textContent = `实传预览：历史范围=${hmLbl[hm] || hm} ｜ 输入预算=${ctx}字 ｜ 模型窗口=${cw} ｜ 实传参数=${md} / 强度 ${ef}` + (hm === 'focus' ? '。仅适合依据明确的单项任务。本人本次指令中的 #消息号可按需补入，跨阶段请填序号补入依据，跨轮汇总请选全部历史。' : '');
   };
   f.addEventListener('input', updatePreview);
   f.addEventListener('change', updatePreview);
@@ -1363,6 +1457,7 @@ function selectSettings(scope,job=null){
     e.preventDefault();
     const preferences=Object.fromEntries([...new FormData(f)].filter(([,v])=>v));
     try{
+      if(preferences.selectedSeqs) preferences.selectedSeqs=AgentChatWorkspace.selectionNumbers(preferences.selectedSeqs);
       if(scope==='once'){
         if(Object.keys(preferences).length)taskOptions.set(rid,preferences);
         else taskOptions.delete(rid);
@@ -1371,6 +1466,104 @@ function selectSettings(scope,job=null){
     }catch(err){toast(err.message)}
   };
 }
+async function retryProviderJob(button) {
+  const j = wbState.job;
+  if (!j || j.jobId !== button.dataset.job || j.attemptId !== button.dataset.attempt || j.status !== 'failed') return;
+  if (!confirm(`已确认 #${j.triggerSeq} 未执行且已解决接入问题？\n将按原单配置重新排队，可能产生费用。请先确认没有生成文件或其他外部操作。`)) return;
+  button.disabled = true;
+  try {
+    const r = await wbPost('jobs/retry-provider',{roomId:j.roomId,jobId:j.jobId,attemptId:j.attemptId,confirmedNotExecuted:true});
+    toast(r.message);
+    if (wb.open && wbState.job === j) await openWorkJob(j.roomId,j.jobId);
+  } catch(e) { toast(e.message); }
+  finally { button.disabled = false; }
+}
+
+const memoryScopeLabel = { personal:'个人', project:'本项目', role:'成员', task:'任务' };
+
+function memoryNote(job) {
+  const r = job.report || {};
+  if (job.status === 'failed' && r.errorCode === 'context_memory_conflict') {
+    return `<section class="provider-note memory-note"><strong>先核对本单口径</strong>
+      <p>已确认的记忆相互冲突或发生了变更。本次未调用模型。</p>
+      <div class="wb-actions">${wbBtn('选择本单口径', 'memory-review', job.jobId, job.attemptId)}
+        ${wbBtn('管理项目记忆','memory-manage',job.roomId)}</div></section>`;
+  }
+  const m = r.memoryDelivery;
+  if (!m) return '';
+  return `<p class="wb-memory-receipt">确认记忆 ${Number(m.count)} 条 · ${m.written ?
+    '已写入客户端，是否采用未核实' : '已组装，是否写入客户端未核实'}</p>`;
+}
+
+async function openMemoryReview(job) {
+  wbShow('memory-review', '选择本单口径', '正在核对记忆来源与适用范围…');
+  const generation = wbState.revision;
+  const current = () => wb.open && wbState.revision === generation && wbState.job === job;
+  const back = wbBtn('返回派单详情', 'detail', job.jobId, job.roomId);
+  const refresh = wbBtn('重新核对', 'memory-review', job.jobId, job.attemptId);
+  const identity = {roomId:job.roomId, jobId:job.jobId};
+  try {
+    const pv = await wbPost('memory/assemble-preview', identity);
+    if (!current()) return;
+    if (pv.sealedCheck || pv.hardConstraintsBlocked) throw new Error('本单已进入独立核对或超出预算，请先核对任务。');
+    const groups = pv.conflicts || [];
+    $('#wb-content').innerHTML = `<div class="wb-actions">${back}${refresh}</div>
+      <h3>${esc(job.roomName)} · ${esc(job.agentName)} · #${Number(job.triggerSeq)}</h3>
+      <div class="wb-text">${esc(job.trigger?.text || '')}</div>
+      <p>选择仅对本单生效，其他任务和长期记忆保持不变。</p>
+      <form id="memory-review-form">
+        ${groups.map((group,i)=>`<fieldset class="wb-memory-picks">
+          <legend>${esc(group.subject)} · 选一条</legend>
+          ${group.sources.map(item=>`<label><input type="radio" name="memory-${i}" value="${esc(item.id)}" required>
+            <span><small>${esc(memoryScopeLabel[item.scope] || '记忆')} · 第 ${Number(item.revision)} 版</small>
+            <span class="wb-memory-body">${esc(item.content)}</span></span></label>`).join('')}
+        </fieldset>`).join('') || '<p>当前已经没有冲突。可按最新确认的记忆重派。</p>'}
+        <div class="wb-actions"><button class="primary" type="submit">确认并重派本单</button>
+          <span class="wb-meta">按原配置重新排队，调用模型可能产生费用。</span></div>
+        <div role="alert" id="wb-memory-result"></div>
+      </form>`;
+    const form = $('#memory-review-form');
+    const submit = form.querySelector('[type=submit]');
+    const sync = () => { submit.disabled = !form.checkValidity(); };
+    form.onchange = sync;
+    sync();
+    $('#wb-content').scrollTop = 0;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!current() || submit.disabled || !form.checkValidity()) return;
+      submit.disabled = true;
+      const selectedIds = [...new FormData(form).values()];
+      form.querySelectorAll('input').forEach(el=>el.disabled=true);
+      try {
+        const res = await wbPost('jobs/retry-memory', {...identity, attemptId:job.attemptId,
+          expectedStamp:pv.assemblyStamp, selectedIds});
+        if (current()) {
+          toast(res.message);
+          await openWorkJob(job.roomId,job.jobId);
+        }
+      } catch (e) {
+        if (!current()) return;
+        $('#wb-memory-result').textContent = e.message + ' 请先返回派单详情核实状态，再重新核对。';
+      }
+    };
+  } catch(e) {
+    if (current()) $('#wb-content').innerHTML = `<div class="wb-actions">${back}${refresh}</div><p role="alert">${esc(e.message)}</p>`;
+  }
+}
+
+function providerNote(job) {
+  const d = job.diagnosis || job.providerHold;
+  if (!d) return '';
+  const held = job.providerHold || (state.room?.id===job.roomId && (state.providerHolds||[]).some(h => h.agentId===job.agentId && (!h.until || h.until>Date.now())));
+  const retry = job.status==='failed' && !held && job.mode==='headless_cli';
+  const next = held ? '后续任务暂存。请在空间顶部核对接入提醒并恢复队列。' :
+    (job.status==='sent_unknown' ? '先核实原客户端和已生成的文件，避免重复执行。' : '本次未交付。请先核实执行记录。');
+  return `<section class="provider-note"><strong>${esc(d.title)}</strong>
+    <p>${esc(job.report?.errorDetail || d.advice)}</p><p>${esc(next)}</p>
+    ${retry ? `<button data-ac-click="retryProviderJob" data-job="${esc(job.jobId)}" data-attempt="${esc(job.attemptId)}">核实后重派本单</button>` : ''}
+    </section>`;
+}
+
 function runInfo(job){
   const p=job.preferences||{},r=job.report||{};
   const hmLbl={auto:'按预算自动扩展',focus:'精简旧回复',recent:'仅最近窗口',stage:'本阶段',all:'全部历史',selected:'指定消息'};
@@ -1378,18 +1571,20 @@ function runInfo(job){
   const histRange = r.historyRange || (hmLbl[p.historyMode || 'auto'] || '按预算自动扩展');
   const budgetTxt = r.inputBudget || ((p.context || 32000) + ' 字');
   const winTxt = (r.modelWindow || p.contextWindow || '客户端默认') + (r.windowStatus ? '（' + r.windowStatus + '）' : '');
-  return '<section class="runSummary"><strong>'+esc(job.routing||r.failure||'任务记录')+'</strong>'+
+  const usage = window.AgentChatWorkspace?.triggerUsage?.(job.triggerUsage,esc)||'';
+  return memoryNote(job)+providerNote(job)+usage+'<section class="runSummary"><strong>'+esc(job.providerHold?'等待恢复队列':job.diagnosis?'任务记录':job.routing||r.failure||'任务记录')+'</strong>'+
    (job.status==='pending'?' <button id="editRun" data-ac-click="selectWorkbenchJobSettings">本单设置</button>':'')+
    '<details open><summary>历史范围、输入预算、模型窗口与实传参数</summary>'+
+   (r.reportedUsage?'<p class="reported-tokens">'+(usage?'当前尝试 · ':'')+esc(reportedTokensText(r.reportedUsage))+'</p>':'')+
    '<p>用户偏好　'+esc(setting)+'</p>'+
    '<p>历史范围　'+esc(histRange)+'</p>'+
-   '<p>输入预算　'+esc(budgetTxt)+(r.inputChars?' · 实送 '+esc(r.inputChars)+' 字':'')+'</p>'+
+   '<p>输入预算　'+esc(budgetTxt)+esc(window.AgentChatWorkspace.inputSize(r))+'</p>'+
    '<p>模型窗口　'+esc(winTxt)+'</p>'+
    '<p>实传参数　'+esc(r.sent||(job.mode==='window_push'?'外部客户端设置':'未核实'))+'</p>'+
    '<p>客户端上报　'+esc([r.reportedModel||'模型未知',r.reportedEffort||'强度未核实',r.window||'窗口未知',r.capabilities||''].filter(Boolean).join(' · '))+'</p>'+
    '<p>实际模型　'+esc(job.modelSource==='runtime'?job.model:'未核实')+'</p>'+
-   '<p>材料与省略　'+esc([r.materials||'客户端未回报',r.omitted,r.failure].filter(Boolean).join(' · '))+'</p>'+
-   (r.failureKind||r.errorCode||r.errorDetail?'<p style="color:var(--danger,#e5484d)">失败诊断　'+esc([r.failureKind,r.failureSource,r.errorCode,r.requestedModel?'请求模型='+r.requestedModel:''].filter(Boolean).join(' · '))+(r.errorDetail?'<br>'+esc(r.errorDetail):'')+'</p>':'')+
+   '<p>材料与省略　'+esc([r.materials||'客户端未回报',r.omitted,job.diagnosis?'':r.failure].filter(Boolean).join(' · '))+'</p>'+
+   (!job.diagnosis && r.errorCode!=='context_memory_conflict' && (r.failureKind||r.errorCode||r.errorDetail)?'<p style="color:var(--danger,#e5484d)">失败诊断　'+esc([r.failureKind,r.failureSource,r.errorCode,r.requestedModel?'请求模型='+r.requestedModel:''].filter(Boolean).join(' · '))+(r.errorDetail?'<br>'+esc(r.errorDetail):'')+'</p>':'')+
    (Array.isArray(r.hintModels)&&r.hintModels.length?'<p class="wb-meta">报错附带候选提示（不可信来源，仅供参考，未改写本机核准名单）：'+esc(r.hintModels.join('、'))+'</p>':'')+
    '<p>触发 #'+esc(job.triggerSeq)+' · 后继 '+esc(job.followups?.join('、')||'无')+'</p></details></section>';
 }

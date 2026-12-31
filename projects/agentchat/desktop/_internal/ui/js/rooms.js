@@ -9,6 +9,7 @@ function switchRoom(id) {
   const reqGen = roomReqGen;
   if (typeof follow !== 'undefined') Object.assign(follow, { room: '', held: false, forcing: false, seen: 0 });
   _applyRoomDraft(id);
+  renderOnceEvidence();
   es && es.close(); es = null;
   oldestSeq = null; lastSpokenSeq = 0;
   lastFeedKey = ''; lastRenderedRoom = ''; lastLiveProgKey = ''; humanAlertInitialized = false;
@@ -62,6 +63,9 @@ async function send(routeStamp) {
   const text = [rawText, attLines].filter(Boolean).join('\n');
   if (!text || !sentRoom) return;
   const asVal = $('#as').value;
+  const options = taskOptions.get(sentRoom);
+  const selected = evidenceByRoom.get(sentRoom);
+  if (selected && asVal && asVal!=='human') { toast('请以本人发送或移除本次依据'); return; }
   const handoffVersion = window.wtDesktop?.bound.get(sentRoom) || '';
   if (handoffVersion && asVal && asVal!=='human') { toast('接力稿仅供本人发送');return; }
   const now = Date.now();
@@ -85,12 +89,18 @@ async function send(routeStamp) {
     ? prevPending.clientRequestId
     : ('req_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
   const body = { room: sentRoom, text, as: asVal, clientRequestId: reqId };
-  if(taskOptions.has(sentRoom))body.preferences=taskOptions.get(sentRoom);
+  if (options || selected) body.preferences = {
+    ...options,
+    ...(selected ? {evidenceRefs:selected.refs} : {}),
+    ...(selected?.compact ? {historyMode:'focus'} : {})
+  };
   if(handoffVersion)body.handoffVersion=handoffVersion;
   if(!attCopy.length&&!curReplyId&&(!asVal||asVal==='human')&&window.wtDesktop) {
     const leadMem = typeof chatLead === 'function' ? chatLead(state.members || []) : null;
-    if(/[@＠]/.test(rawText) || (leadMem && leadMem.listenMode === 'unconfirmed'))body.checkMentions=true;
+    if(/[@＠]/.test(rawText) || state.providerHolds?.length || (leadMem && leadMem.listenMode === 'unconfirmed'))body.checkMentions=true;
+    const checked = wtDesktop.kit.takeCheckedRoute?.(sentRoom,rawText);
     if(typeof routeStamp==='string'&&routeStamp){body.routeStamp=routeStamp;body.checkMentions=true;}
+    else if(checked&&!canReuse){body.routeStamp=checked;body.checkMentions=true;}
     else if(canReuse&&prevPending.routeStamp){body.routeStamp=prevPending.routeStamp;body.checkMentions=true;}
   }
   if (curReplyId) { body.replyTo = curReplyId; }
@@ -106,6 +116,11 @@ async function send(routeStamp) {
     replySnap,
     attachments: attCopy.slice(),
   };
+  // Detach one-off settings with this submission. A new draft, even in
+  // the same room, must not silently inherit the previous task's material.
+  evidenceByRoom.delete(sentRoom);
+  taskOptions.delete(sentRoom);
+  updateFollow();
   input.value = '';
   pendingAttachments.chat.length = 0;
   renderAttachBar('chat');
@@ -122,7 +137,6 @@ async function send(routeStamp) {
       wtDesktop.bound.delete(sentRoom);
       wtDesktop.update();
     }
-    if(body.preferences===taskOptions.get(sentRoom))taskOptions.delete(sentRoom);
     if (currentRoom === sentRoom) {
       try { await refresh(); } catch (_) { toast("已发送，暂未刷新。请勿重复提交。"); }
       const feed = $('#feed');
@@ -131,13 +145,19 @@ async function send(routeStamp) {
   } catch (e) {
     if (currentRoom === sentRoom) _saveCurrentRoomDraft(sentRoom);
     const newer = roomDraftByRoom[sentRoom];
-    const occupied = !!(newer?.rawText || newer?.attachments?.length || newer?.replySnap);
-    const draft = {rawText, attachments:attCopy.slice(), replySnap};
+    const occupied = !!(newer?.rawText || newer?.attachments?.length || newer?.replySnap ||
+      evidenceByRoom.has(sentRoom) || taskOptions.has(sentRoom));
+    const draft = {rawText, attachments:attCopy.slice(), replySnap, selected, options};
     if (occupied && window.wtDesktop) {
       wtDesktop.keep(sentRoom, draft, pendingSendByRoom[sentRoom], handoffVersion);
     } else {
       roomDraftByRoom[sentRoom] = draft;
-      if (currentRoom === sentRoom) _applyRoomDraft(sentRoom);
+      if (selected) evidenceByRoom.set(sentRoom,selected);
+      if (options) taskOptions.set(sentRoom,options);
+      if (currentRoom === sentRoom) {
+        _applyRoomDraft(sentRoom);
+        updateFollow();
+      }
     }
     lastSentAt = 0;
     if(!occupied && e.code==='review_mentions' && currentRoom===sentRoom && input.value.trim()===rawText && !window.wtDesktop?.kit.isOpen()){
@@ -150,6 +170,7 @@ async function send(routeStamp) {
 }
 
 function autoGrow(el) {
+  if (el.id==='input') window.wtDesktop?.updateBroadcast?.();
   el.style.height = 'auto';
   el.style.height = Math.min(el.scrollHeight, 220) + 'px';
 }

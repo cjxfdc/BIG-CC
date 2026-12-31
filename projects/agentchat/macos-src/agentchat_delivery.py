@@ -1,5 +1,6 @@
 """Room-local routing, retained submissions and execution preferences."""
 import agentchat_log as _diagnostics
+import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -767,11 +768,45 @@ def save(c,rid,scope,data):
     c.execute("INSERT OR REPLACE INTO run_options VALUES(?,?,?)",(rid,scope,json.dumps(data,ensure_ascii=False)))
 
 
+def selection_numbers(raw):
+    """A range denotes every message; never infer two IDs from arbitrary digits."""
+    invalid = "请用正整数消息号，例如 1,5,8-12。最多选 50 条"
+    if isinstance(raw,str):
+        if not raw.strip():
+            return []
+        if len(raw)>2048:
+            raise ValueError(invalid)
+        text = raw.translate(str.maketrans("０１２３４５６７８９＃","0123456789#")).strip()
+        text = re.sub(r"#\s+", "#", text)
+        text = re.sub(r"\s*[-－–—~～至到]\s*", "-", text)
+        parts = re.split(r"[,，;；、\s]+",text)
+    elif isinstance(raw,list):
+        if len(raw)>2048 or any(type(x) not in (int,str) or not re.fullmatch("[0-9]{1,16}",str(x))
+                                for x in raw):
+            raise ValueError(invalid)
+        parts = [str(x) for x in raw]
+    else:
+        raise ValueError(invalid)
+    numbers = {}
+    for part in parts:
+        match = re.fullmatch(r"#?([0-9]{1,16})(?:-#?([0-9]{1,16}))?",part)
+        if not match:
+            raise ValueError(invalid)
+        first,last = match.groups()
+        lo,hi = sorted((int(first),int(last or first)))
+        if lo<1 or hi>=2**53 or hi-lo>=50:
+            raise ValueError(invalid)
+        numbers.update(dict.fromkeys(range(lo,hi+1)))
+        if len(numbers)>50:
+            raise ValueError(invalid)
+    return list(numbers)
+
+
 def validate(raw):
     if not isinstance(raw, dict):
         raise ValueError("设置格式无效")
     allowed = ('model', 'effort', 'context', 'contextWindow', 'output',
-               'historyMode', 'selectedSeqs', 'historyLimit')
+               'historyMode', 'selectedSeqs', 'historyLimit', 'evidenceRefs')
     data = {k: v for k, v in raw.items() if k in allowed and v not in (None, '')}
     cw = str(data.get('contextWindow', '')).strip().lower()
     cw_ok = (not cw or cw in ('auto', 'default', 'max')
@@ -795,18 +830,24 @@ def validate(raw):
     if hl_raw is not None:
         data['historyLimit'] = int(hl_raw)
     if 'selectedSeqs' in data:
-        raw_seqs = data['selectedSeqs']
-        if isinstance(raw_seqs, str):
-            seq_list = [int(x) for x in re.findall(r'\d+', raw_seqs) if int(x) > 0]
-        elif isinstance(raw_seqs, list):
-            seq_list = [int(x) for x in raw_seqs if str(x).isdigit() and int(x) > 0]
-        else:
-            raise ValueError("指定消息序号格式无效")
-        uniq_seqs = list(dict.fromkeys(seq_list))[:50]
+        uniq_seqs = selection_numbers(data["selectedSeqs"])
         if uniq_seqs:
             data['selectedSeqs'] = uniq_seqs
         else:
             data.pop('selectedSeqs', None)
+    if 'evidenceRefs' in data:
+        refs=data['evidenceRefs']
+        if not isinstance(refs,list) or len(refs)>50:
+            raise ValueError("本次依据最多 50 条")
+        seen={}
+        for ref in refs:
+            if (not isinstance(ref,dict) or type(ref.get('seq')) is not int or not 0<ref['seq']<2**53
+                    or not isinstance(ref.get('id'),str) or not re.fullmatch(r'msg_[a-zA-Z0-9_-]{1,80}',ref['id'])
+                    or seen.setdefault(ref['seq'],ref['id'])!=ref['id']):
+                raise ValueError("本次依据有误，请重新选择消息")
+        if len(set(data.get('selectedSeqs',[])) | set(seen))>50:
+            raise ValueError("本次依据和指定消息合计最多 50 条")
+        data['evidenceRefs']=[dict(seq=n,id=k) for n,k in seen.items()]
     return data
 
 
@@ -851,10 +892,53 @@ def freeze(store, rid, aid, job):
         setting = {'output': 'full', 'context': 32000, 'effort': 'default'}
         setting.update(options(c, rid, 'room', aid, job))
     if not store.collaboration.sealed(job):
-        setting['pins'] = [{'seq': p['seq'], 'text': p['text']} for p in store.pinned_messages(rid)
+        setting['pins'] = [{'id':p['id'], 'seq': p['seq'], 'text': p['text']} for p in store.pinned_messages(rid)
                            if p.get("authorType") == 'human' and p.get('humanOrigin') != 'relay']
     save(c, rid, scope, setting)
     return setting
+
+
+def check_input_refs_in_tx(c, rid, job, refs):
+    """Validate this lease's message identities again immediately before launch.
+
+    An explicit reference and a pin are mandatory even when an older bridge
+    omitted its input list. Never infer a message's identity from a reused number.
+    """
+    fixed = options(c,rid,"fixed:"+job)
+    pins = fixed.get("pins") or []
+    picked = fixed.get("evidenceRefs") or []
+    numbers = set(fixed.get("selectedSeqs") or [])
+    if refs is None:
+        refs = []
+    # A bounded history window, a small forward window and up to 50 explicit sources.
+    if not isinstance(refs,list) or len(refs) > 600:
+        return False
+    for ref in [*refs,*pins,*picked]:
+        if not isinstance(ref,dict) or type(ref.get("seq")) is not int:
+            return False
+        numbers.add(ref["seq"])
+    if any(type(n) is not int or not 0 < n < 2**53 for n in numbers):
+        return False
+    if not numbers:
+        return True
+    marks = ",".join("?" for _ in numbers)
+    live = {n:(mid,text,bool(pin),author,origin) for n,mid,text,pin,author,origin in c.execute(
+        "SELECT seq,msg_id,text,pinned,author_type,human_origin FROM messages "
+        f"WHERE room_id=? AND seq IN ({marks})", (rid,*numbers))}
+    if len(live) != len(numbers):
+        return False
+    for ref in [*picked,*refs]:
+        mid,text,_,_,_ = live[ref["seq"]]
+        if ref.get("id") != mid:
+            return False
+        if "sha256" in ref and ref["sha256"] != hashlib.sha256(text.encode("utf8")).hexdigest():
+            return False
+    for ref in pins:
+        mid,text,pinned,author,origin = live[ref["seq"]]
+        if (not pinned or author!="human" or origin=="relay" or ref.get("id",mid)!=mid
+                or ref.get("text")!=text):
+            return False
+    return True
 
 
 def _normalize_receipt_payload(body):
@@ -865,6 +949,18 @@ def _normalize_receipt_payload(body):
         'failureKind', 'failureSource', 'requestedModel', 'errorCode',
     )
     info = {k: str(body[k])[:300] for k in short_keys if k in body and body[k] not in (None, "")}
+    if body.get("inputStatus") in ("prepared","blocked","written"):
+        info["inputStatus"] = body["inputStatus"]
+    from agentchat_provider import CAUSES, failure, retry_seconds
+    if retry_seconds(body):
+        info["retryAfterSec"] = retry_seconds(body)
+    if info.get("errorCode") in CAUSES:
+        # Only render the trusted title, numeric retry window and allowlisted
+        # evidence. Never persist arbitrary provider response text as a cause.
+        f = failure(info["errorCode"], retry_seconds(body), info.get("failureSource",""),
+                    body.get("providerSignal",""))
+        info.update(failure=f["summary"], errorDetail=f["detail"], providerSignal=f["providerSignal"])
+        return info
     if body.get("errorDetail"):
         info["errorDetail"] = str(body["errorDetail"])[:1000]
     if isinstance(body.get("hintModels"), list):
@@ -893,6 +989,17 @@ def receipt(store, rid, aid, body):
         if not c.execute("""SELECT 1 FROM dispatch_attempts WHERE job_id=? AND attempt_id=?
            AND room_id=? AND agent_id=? AND status IN ('claimed','started')""", (jid, att, rid, aid)).fetchone():
             return False
+        if body.get("memoryLogId"):
+            row = c.execute("""SELECT l.included_json FROM context_assembly_logs l
+                JOIN dispatch_attempts a ON a.attempt_id=l.attempt_id AND a.job_id=l.job_id
+                WHERE l.id=? AND l.room_id=? AND l.job_id=? AND l.attempt_id=?
+                AND a.consumer_id=? AND a.status='started' AND a.invalidated_at=0
+                AND l.surface='dispatch_start' AND l.delivery_kind IN ('bridge_prepared','bridge_stdin')""",
+                (body["memoryLogId"], rid, jid, att, body.get("consumerId"))).fetchone()
+            if not row or not any(x.get("kind") == "memory" for x in json.loads(row[0])):
+                return False
+            c.execute("UPDATE context_assembly_logs SET delivery_kind='bridge_stdin' WHERE id=?",
+                      (body["memoryLogId"],))
         save_receipt_in_tx(c, jid, att, body)
         return True
 
@@ -911,6 +1018,25 @@ def explain(store, row):
     row['preferences'] = {k: v for k, v in setting.items() if k != 'pins'}
     receipt_row=c.execute("SELECT details FROM run_receipts WHERE attempt=?",(row['attemptId'],)).fetchone()
     row['report']=json.loads(receipt_row[0]) if receipt_row else {}
+    if row["attemptId"] and row["status"] != "pending":
+        memory_log = c.execute("""SELECT included_json,delivery_kind FROM context_assembly_logs
+            WHERE room_id=? AND job_id=? AND attempt_id=? AND surface='dispatch_start'
+            AND delivery_kind IN ('bridge_prepared','bridge_stdin')
+            ORDER BY delivery_kind='bridge_stdin' DESC, created_at DESC LIMIT 1""",
+            (rid, jid, row["attemptId"])).fetchone()
+        if memory_log:
+            count = sum(x.get("kind") == "memory" for x in json.loads(memory_log[0]))
+            if count:
+                row["report"]["memoryDelivery"] = {
+                    "count": count, "written": memory_log[1] == "bridge_stdin", "modelUseVerified": False}
+    from agentchat_meter import details, trigger_usage
+    if not store.collaboration.sealed(jid):
+        group = trigger_usage(c, rid, jid)
+        if group:
+            row["triggerUsage"] = group
+    measured = details(c,row["attemptId"]) if row["status"]!="pending" else None
+    if measured:
+        row["report"]["reportedUsage"]=measured
     note=c.execute("SELECT note FROM route_notes WHERE job=?",(jid,)).fetchone()
     row["followups"]=[x[0] for x in c.execute("""SELECT job_id FROM dispatch_jobs
         WHERE room_id=? AND trigger_msg_id<>'' AND trigger_msg_id=(SELECT result_msg_id FROM dispatch_jobs WHERE job_id=?)""",(rid,jid))]

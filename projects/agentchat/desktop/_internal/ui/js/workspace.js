@@ -19,8 +19,14 @@ window.wtDesktop = (() => {
     _saveCurrentRoomDraft(rid);
     const d = roomDraftByRoom[rid], alt = queue.shift();
     const pending = pendingSendByRoom[rid], version = bound.get(rid);
-    if (d.rawText || d.attachments?.length || d.replySnap || version)
-      queue.push({draft:d, pending, version, failed:!!pending});
+    const selected = evidenceByRoom.get(rid), options = taskOptions.get(rid);
+    if (d.rawText || d.attachments?.length || d.replySnap || version || selected || options)
+      queue.push({draft:{...d,selected,options}, pending, version, failed:!!pending});
+    if (alt.draft.selected) evidenceByRoom.set(rid,alt.draft.selected);
+    else evidenceByRoom.delete(rid);
+    if (alt.draft.options) taskOptions.set(rid,alt.draft.options);
+    else taskOptions.delete(rid);
+    updateFollow();
     if (!queue.length) saved.delete(rid);
     if (alt.pending) pendingSendByRoom[rid] = alt.pending;
     else delete pendingSendByRoom[rid];
@@ -55,7 +61,7 @@ window.wtDesktop = (() => {
       if(isSending) block='请等待当前发言完成。';
       else if(pendingAttachments.chat.length||replyToMsg) block='接力只共享文字。请先处理当前附件和引用。';
       else if($('#as').value && $('#as').value!=='human') block='请先切回本人发言。';
-      return {text:$('#input').value,version:bound.get(c.rid)||'',block};
+      return {text:$('#input').value,version:bound.get(c.rid)||'',block,hasPicks:evidenceByRoom.has(c.rid)};
     },
     set(c,text,version) {
       if(!roomReady(c.rid)||isSending) throw Error('请等当前空间同步或发送完成');
@@ -66,8 +72,12 @@ window.wtDesktop = (() => {
     },
     focus:()=>$('#input').focus(),
   });
+  function updateBroadcast(){
+    kit.showBroadcast(currentRoom, roomReady(currentRoom) && state.members?.length>1);
+  }
   function update(){
     kit.check();
+    updateBroadcast();
     const n=count();
     $('#wtDelivery b').textContent=n?`${n} 未看`:'';
     const toggle=$('#wtSavedSend'), alternatives=saved.get(currentRoom);
@@ -88,6 +98,6 @@ window.wtDesktop = (() => {
       e.preventDefault();e.stopPropagation();draft();
     }
   });
-  return {bound, update, kit, keep};
+  return {bound, update, updateBroadcast, kit, keep};
 })();
 

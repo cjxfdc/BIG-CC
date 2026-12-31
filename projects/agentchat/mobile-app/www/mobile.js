@@ -214,6 +214,7 @@
         handoffVersion: r.handoffVersion || "",
         draftRev: Number(r.draftRev || 0),
         prefs: normalizePrefs(r.prefs),
+        evidence: r.evidence || null,
         replyTo: r.replyTo || null,
         pendingOp: persistedOp,
         taskDraft: r.taskDraft || "",
@@ -382,6 +383,10 @@
   function scrubSharedText(r) {
     if (!r) return false;
     let changed = false;
+    if (r.evidence) {
+      r.evidence = null;
+      changed = true;
+    }
     if (r.handoffVersion) {
       r.handoffVersion = "";
       r.draft = "";
@@ -435,6 +440,10 @@
         if (hadShared && rid === st.selectedRoom) $("#entry").value="";
         saveRoomBackup(rid);
       }
+    }
+    if (st.sheetRoomId && $("#sheet-body [data-review-send]")) {
+      const caps = getRoomCaps(st.sheetRoomId);
+      if (!caps.has("write") || !caps.has("decide")) closeSheet(true);
     }
     if (st.sheetRoomId && $("#sheet-body [data-task-target]") && !getRoomCaps(st.sheetRoomId).has("dispatch"))
       closeSheet(true);
@@ -1360,7 +1369,9 @@
     }
     ul.innerHTML = st.inbox.map((it) => {
       const caps = new Set(it.capabilities || getRoomCaps(it.roomId));
-      const canAct = caps.has("decide") || caps.has("dispatch");
+      const canAct = it.providerAttention
+        ? (caps.has("ops") && caps.has("dispatch")) || (it.action==="核实发送状态" && caps.has("decide"))
+        : caps.has("decide") || caps.has("dispatch");
       const actRaw = String(it.action || "");
       let kindCls = "warn";
       let kindLbl = actRaw || "待处理";
@@ -1383,6 +1394,7 @@
           `<strong>${esc(it.roomName || "空间")} · ${esc(it.agentName || "")}</strong>` +
           `<span class="badges"><span class="badge ${kindCls}">${esc(kindLbl)}</span>${tierLbl ? `<span class="badge">${esc(tierLbl)}</span>` : ""}<span class="badge">${canAct ? "可操作" : "仅查看"}</span></span>` +
         `</div>` +
+        (it.providerAttention ? `<div class="mtc-err">${esc(it.providerAttention.title)} · 暂存 ${Number(it.providerAttention.queued)} 单</div>` : "") +
         `<div class="meta">${esc(it.question || it.title || "")}${esc(artMeta)}${esc(blkMeta)}${flowBits.length ? " · " + esc(flowBits.join(" / ")) : ""}</div>` +
         `<div class="row-gap">` +
           `<button type="button" class="sm-btn primary" data-open-job="${esc(it.roomId)}:${esc(it.jobId)}">${canAct ? "查看并处理" : "回原详情"}</button>` +
@@ -1525,7 +1537,7 @@
       // Classic desktops still send the complete snapshot, including authoritative empty lists.
       if (!st.artInFlight.has(rid)) acceptRoomCatalog(rid, {
         artifacts: info.artifacts || [], rounds: info.rounds || [], candidates: info.candidates || [],
-        artifactRevision: info.artifactRevision,
+        artifactRevision: info.artifactRevision, hasReviewLinks: info.hasReviewLinks,
       });
       return;
     }
@@ -1747,6 +1759,13 @@
       ? (hasSpace(st.selectedRoom) ? [st.selectedRoom] : [])
       : st.spaces.map((s) => s.id);
 
+    const changes = $("#review-changes");
+    if (changes) {
+      const rid = st.selectedRoom;
+      const hasLinks = st.rooms.get(rid)?.info?.hasReviewLinks ?? st.artCache.get(rid)?.catalog?.hasReviewLinks;
+      changes.hidden = st.artScope !== "room" || !hasSpace(rid) || !hasLinks;
+      changes.onclick = changes.hidden ? null : () => openReviewSheet(rid);
+    }
     const progBar = $("#art-progress-bar");
     const roundsEl = $("#rounds-list");
     const listEl = $("#artifacts-list");
@@ -2070,7 +2089,19 @@
   }
 
   // ==================== Per-space 参数与草稿隔离 ====================
+  function updateEvidence(rid,value) {
+    const r = st.rooms.get(rid);
+    if (!r || rid!==st.selectedRoom || !getRoomCaps(rid).has("write")) return;
+    if (r.pendingOp) { showNotice("请先核实上一次发送，再调整依据。"); return; }
+    if (value && !getRoomCaps(rid).has("dispatch")) { showNotice("当前没有派单权限。"); return; }
+    r.evidence = value;
+    saveRoomBackup(rid);
+    renderPrefsSummary(rid);
+  }
   function renderPrefsSummary(rid) {
+    if (!rid || rid===st.selectedRoom) {
+      AgentChatWorkspace.renderEvidence(rid,st.rooms.get(rid)?.evidence,v=>updateEvidence(rid,v));
+    }
     const bar = $("#prefs-summary-bar");
     const r = rid ? st.rooms.get(rid) : null;
     if (!bar) return;
@@ -2086,7 +2117,12 @@
     if (p.context) bits.push(`预算 ${Math.round(Number(p.context) / 1000)}k`);
     if (p.historyMode) bits.push(`历史 ${HIST_LBL[p.historyMode] || p.historyMode}`);
     if (p.output) bits.push(`输出 ${OUT_LBL[p.output] || p.output}`);
-    if (p.selectedSeqs) bits.push(`指定 #${p.selectedSeqs}`);
+    if (p.selectedSeqs) {
+      try {
+        const picks=AgentChatWorkspace.selectionNumbers(p.selectedSeqs);
+        bits.push(`补入 ${picks.length} 条`);
+      } catch (_) {bits.push("请核对消息号");}
+    }
     bar.hidden = false;
     bar.textContent = `已选参数：${bits.join(" · ")}（点击修改）`;
   }
@@ -2150,6 +2186,7 @@
     if ($("#pref-history")) $("#pref-history").value = p.historyMode;
     if ($("#pref-output")) $("#pref-output").value = p.output;
     if ($("#pref-seqs")) $("#pref-seqs").value = p.selectedSeqs;
+    renderSelectionNumbers(p.selectedSeqs);
     renderPrefsSummary(rid);
     renderPrefRuntimeInfo(rid);
     renderApprovedModels(rid);
@@ -2583,6 +2620,7 @@
             const notReady = t.delivery?.tier === "awaiting_files" ? '<div class="mtc-err">缺必交文件 · 不可交付</div>' : "";
             return `<div class="mtc-row">` +
               `<div class="row-gap row-between"><strong>${esc(t.agentName || t.agentId)}</strong><span class="badges"><span class="badge">${esc(stage)}</span>${blks}${revBits.join("")}</span></div>` +
+              (t.diagnosis ? `<div class="mtc-err">${esc(t.diagnosis.title)}</div>` : "") +
               `${notReady}${stepTxt}` +
               `<div class="row-gap"><button type="button" class="sm-btn" data-open-job="${esc(rid)}:${esc(t.jobId)}">原单详情</button></div>` +
             `</div>`;
@@ -2768,6 +2806,9 @@
         handoffVersion: bk?.handoffVersion || "",
         draftRev: Number(bk?.draftRev || 0),
         prefs: normalizePrefs(bk?.prefs),
+        evidence: Array.isArray(bk?.evidence?.refs) && bk.evidence.refs.length &&
+          bk.evidence.refs.every(x=>Number.isSafeInteger(x?.seq) && typeof x.id==="string")
+          ? bk.evidence : null,
         replyTo: bk?.replyTo || null,
         pendingOp: pending,
         taskDraft: String(bk?.taskDraft || ""),
@@ -2980,6 +3021,13 @@
   function clearSubmittedDraftIfUnchanged(rid, pending) {
     const r = st.rooms.get(rid);
     if (!r || !pending) return false;
+    const sent = pending.body?.preferences;
+    if (r.evidence && sent?.evidenceRefs &&
+        JSON.stringify(sent.evidenceRefs)===JSON.stringify(r.evidence.refs) &&
+        (!r.evidence.compact || sent.historyMode==="focus")) {
+      r.evidence = null;
+      if (rid===st.selectedRoom) renderPrefsSummary(rid);
+    }
     const submittedText = String(pending.submittedText ?? pending.body?.text ?? "").trim();
     const curDraft = String(r.draft ?? "").trim();
     if (pending.body?.handoffVersion && r.handoffVersion===pending.body.handoffVersion &&
@@ -3886,17 +3934,31 @@
     if (rp.context) prefs.context = Number(rp.context);
     if (rp.historyMode) prefs.historyMode = rp.historyMode;
     if (rp.output) prefs.output = rp.output;
-    if (rp.selectedSeqs) prefs.selectedSeqs = rp.selectedSeqs;
+    if (rp.selectedSeqs) {
+      try {prefs.selectedSeqs=AgentChatWorkspace.selectionNumbers(rp.selectedSeqs);}
+      catch (err) {
+        $("#prefs-summary-bar")?.click();
+        renderSelectionNumbers(rp.selectedSeqs);
+        $("#pref-seqs")?.focus();
+        return;
+      }
+    }
+    if (r.evidence) {
+      prefs.evidenceRefs = r.evidence.refs;
+      if (r.evidence.compact) prefs.historyMode = "focus";
+    }
 
     const myOpId = opId();
     const leads = (r.info?.members || []).filter((m) => m.isLead);
     const unconfirmedLead = leads.length === 1 && leads[0].mode === "unconfirmed";
+    const checked = mobileKit?.takeCheckedRoute?.(rid,text);
+    if (checked && !(typeof routeStamp==="string" && routeStamp)) routeStamp=checked;
     const body = {
       operationId: myOpId,
       round: r.info.room.round,
       text,
       ...(r.handoffVersion ? { handoffVersion:r.handoffVersion } : {}),
-      ...(kitReady(rid)&&!r.replyTo&&!r.pendingUploads?.length&&(/[@＠]/.test(text)||unconfirmedLead)?{checkMentions:true}:{}),
+      ...(kitReady(rid)&&!r.replyTo&&!r.pendingUploads?.length&&(/[@＠]/.test(text)||unconfirmedLead||r.info?.guardSummary?.heldCount)?{checkMentions:true}:{}),
       ...(typeof routeStamp==="string"&&routeStamp?{routeStamp,checkMentions:true}:{}),
       ...(r.replyTo ? { replyTo: r.replyTo.id } : {}),
       ...(Object.keys(prefs).length ? { preferences: prefs } : {}),
@@ -4186,6 +4248,10 @@
     if (!menu) return;
     const items = [];
     items.push(`<button type="button" data-ctx-copy="${esc(mid)}">复制</button>`);
+    if (caps.has("write") && caps.has("dispatch")) {
+      const chosen = r.evidence?.refs.some(x=>x.id===mid);
+      items.push(`<button type="button" data-ctx-evidence="${esc(mid)}">${chosen?"移除本次依据":"选作本次依据"}</button>`);
+    }
     if (caps.has("write")) items.push(`<button type="button" data-ctx-reply="${esc(mid)}:${m.seq}">回复</button>`);
     if (m.hasThought) items.push(`<button type="button" data-ctx-thought="${esc(rid)}:${esc(mid)}">过程记录</button>`);
     if (caps.has("write")) items.push(`<button type="button" data-ctx-pin="${esc(rid)}:${esc(mid)}">${m.pinned ? "取消置顶" : "置顶"}</button>`);
@@ -4250,7 +4316,49 @@
   }
 
   // ==================== 详情抽屉（派单/看稿/版本对比/终稿确认/成员/聊天信息/电脑详情） ====================
-  async function openJobSheet(rid, jobId) {
+  function queueNotice(queue, caps) {
+    if (!queue) return "";
+    const allowed = queue.queueStamp && caps.has("ops") && caps.has("dispatch") && caps.has("control");
+    const timing = queue.until ? fmtDate(queue.until)+" 自动恢复排队。" : "处理后请恢复队列。";
+    const act = allowed
+      ? `<button id="mob-resume-queue" class="sm-btn" type="button">${queue.until?"提前恢复队列":"恢复队列"}</button>`
+      : "请在电脑端处理。手机恢复需有成员运维和派单权限。";
+    return `<div class="meta">该成员暂存 ${Number(queue.queued)} 单。${esc(timing)}原单不会自动重发。</div>
+      <div class="row-gap gap-section">${act}</div>`;
+  }
+
+  async function resumeProviderQueue(rid, job, btn, active) {
+    const q = job.providerQueue;
+    if (!q?.queueStamp || btn.disabled || !active()) return;
+    if (!confirm(`已核实「${q.title}」并准备恢复 ${q.agentName} 的队列？\n暂存 ${q.queued} 单，可能产生费用。原单 #${q.triggerSeq} 不会自动重发。`)) return;
+    btn.disabled = true;
+    const id = opId();
+    let receipt,notice="";
+    try {
+      receipt = await api(`/spaces/${rid}/jobs/${encodeURIComponent(q.jobId)}/resume-provider`,
+        {operationId:id,attemptId:q.attemptId,queueStamp:q.queueStamp,confirmed:true},{roomId:rid});
+    } catch (e) {
+      if (!active()) return;
+      if (e.status===401 || e.status===403) { handleError(e); return; }
+      if (e.status && e.status<500) {
+        notice = e.message;
+      } else {
+        // The connection may have failed after commit. Query, never resend.
+        try {
+          const check = await api(`/spaces/${rid}/operations/${encodeURIComponent(id)}`,undefined,{roomId:rid});
+          if (check.found) receipt = check.receipt;
+        } catch (_) {}
+        if (!receipt) notice = "未收到恢复回执，请核对本设备操作记录和队列状态。";
+      }
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+    if (!active()) return;
+    await openJobSheet(rid,job.jobId,{receipt,notice});
+    refresh("provider_resume").catch(handleError);
+  }
+
+  async function openJobSheet(rid, jobId, queueResult={}) {
     const myEpoch = st.authEpoch;
     const myNav = st.nav;
     const myPrevGen = ++st.previewReqGen;
@@ -4300,7 +4408,7 @@
         ? `<div class="warn-box"><strong>结果未知，请先核实（核实与重派互斥，严禁自动重发）</strong>` +
           (caps.has("decide")
             ? `<div class="row-gap gap-section"><button type="button" class="sm-btn primary" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|human_confirmed">核实已完成</button>` +
-              (caps.has("dispatch") ? `<button type="button" class="sm-btn" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|redispatch">确认未送达，重派</button>` : "") +
+              (!job.providerHold && caps.has("dispatch") ? `<button type="button" class="sm-btn" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|redispatch">确认未送达，重派</button>` : "") +
               `<button type="button" class="sm-btn danger" data-resolve="${esc(rid)}|${esc(job.jobId)}|${esc(job.attemptId)}|${job.memberConfigVer}|cancel">取消</button></div>`
             : '<div class="meta">当前设备无拍板权限，请回电脑端核实。</div>') + `</div>`
         : "";
@@ -4324,21 +4432,39 @@
         (blks.length ? `<div class="meta">异常阻塞：${blks.map((b) => `<strong>${esc(b.label)}</strong>（${esc(b.detail || "")}）`).join("；")}</div>` : "") +
         `</div>`;
 
+      const issue = job.diagnosis || job.providerHold || job.providerQueue;
       const html = `
+        ${queueResult.receipt?.ok ? `<div class="queue-receipt" role="status"><strong>电脑已确认恢复队列</strong>
+          <div>恢复时暂存 ${Number(queueResult.receipt.queued)} 单。原单未重发，执行进度请查看任务卡。</div></div>` : ""}
+        ${queueResult.notice ? `<div class="warn-box" role="alert">${esc(queueResult.notice)}</div>` : ""}
         <div class="card">
           <strong>${esc(job.roomName)} · ${esc(job.agentName)}</strong>
-          <div class="meta">${esc(MODE_LBL[job.mode] || job.mode)} · ${esc(job.label)} · 派单 ${esc(job.jobId)}${job.revision ? " · 修订 " + esc(job.revision) : " · 未核实修订"}</div>
+          <div class="meta">${esc(MODE_LBL[job.mode] || job.mode)} · ${esc(job.label)}${job.triggerSeq?" · #"+Number(job.triggerSeq):""}</div>
+          ${issue?'<details class="queue-technical"><summary>查看运行参数和用量</summary>':''}
+          <div class="meta">派单 ${esc(job.jobId)}${job.revision ? " · 修订 " + esc(job.revision) : " · 未核实修订"}</div>
           <div class="meta">历史范围：${esc(rep.historyRange || HIST_LBL[pref.historyMode] || pref.historyMode || "按预算自动扩展")}</div>
-          <div class="meta">输入预算：${esc(rep.inputBudget || (pref.context || 32000) + " 字")}${rep.inputChars ? " · 实送 " + esc(rep.inputChars) + " 字" : ""}</div>
+          <div class="meta">输入预算：${esc(rep.inputBudget || (pref.context || 32000) + " 字")}${esc(window.AgentChatWorkspace.inputSize(rep))}</div>
           <div class="meta">模型窗口：${esc(rep.modelWindow || pref.contextWindow || "客户端默认")}${rep.windowStatus ? "（" + esc(rep.windowStatus) + "）" : ""}</div>
           <div class="meta">实传参数：${esc(rep.sent || "未核实")}</div>
           <div class="meta">实际运行模型：${esc(job.modelSource === "runtime" ? job.model : "未核实")}</div>
+          ${rep.memoryDelivery ? `<div class="meta">确认记忆 ${Number(rep.memoryDelivery.count)} 条 · ${rep.memoryDelivery.written ? "已写入客户端，采用情况未核实" : "已组装，写入未核实"}</div>` : ""}
+          ${rep.errorCode === "context_memory_conflict" ? '<div class="warn-box">记忆口径需核对，本次未调用模型。请在电脑端打开派单详情，选择本单口径后重派。</div>' : ""}
+          ${job.triggerUsage && rep.reportedUsage ? '<div class="meta">当前尝试</div>' : ''}
+          ${tokenReceipt(rep.reportedUsage)}
+          ${issue?'</details>':''}
+          ${window.AgentChatWorkspace?.triggerUsage?.(job.triggerUsage,esc)||''}
         </div>
+        ${[issue].filter(Boolean).map(d =>
+          `<div class="warn-box"><strong>${esc(d.title)}</strong><div>${esc(rep.errorDetail || d.advice)}</div>
+          ${queueNotice(job.providerQueue,caps) || '<div class="meta">请核实原单和已生成的文件，避免重复执行。</div>'}</div>`).join("")}
         ${pendingActHtml}${tierInfoHtml}${deskNote}${unknownBox}${decHtml}${bodyForm}
         ${job.trigger ? `<div class="card"><strong>触发原文 #${job.trigger.seq}</strong><div class="preview-pre">${esc(job.trigger.text)}</div></div>` : ""}
         ${job.result ? `<div class="card"><strong>结果原文 #${job.result.seq}</strong><div class="preview-pre">${esc(job.result.text)}</div></div>` : ""}
       `;
       openSheet(`派单详情 · ${job.agentName}`, html, rid);
+      const resume = $("#mob-resume-queue");
+      if (resume) resume.onclick = () => resumeProviderQueue(rid,job,resume,
+        () => resume.isConnected && sheetStillActive(myEpoch,myPrevGen,myNav,rid));
       if ($("#mob-body-submit")) {
         $("#mob-body-submit").onclick = async () => {
           const btn = $("#mob-body-submit");
@@ -4366,6 +4492,165 @@
   }
 
   // 直接看稿（不要求先打开聊天；关闭/返回/换页即废止旧请求，绝不弹回！）
+  function reviewPoint(point, label) {
+    if (!point) return `<p class="meta">${label}无法定位，请在电脑核对。</p>`;
+    const meta = [point.file, point.key, !point.header && point.location !== point.key && point.location].filter(Boolean);
+    const conditions = [point.rowLabel, point.header || point.scope, point.numFmt].filter(Boolean);
+    return `<div class="review-point">
+      <b>${label}</b> · ${esc(meta.join(" · "))}
+      ${conditions.length ? `<div class="meta">${esc(conditions.join(" · "))}</div>` : ""}
+      <div class="review-quote">${esc(point.quote) || "（空白）"}</div>
+      <small>修订 ${Number(point.revision)} · ${esc(point.sha256.slice(0,10))}${point.hasFormula ? " · 公式缓存值" : ""}
+      ${point.truncated ? " · 片段已截短或隐去敏感内容" : ""}</small>
+      ${point.problem ? `<div class="meta">${esc(point.problem)}</div>` : ""}</div>`;
+  }
+
+  function reviewSummary(card, key) {
+    const brief = p => p ? (p.value !== "" ? [p.value,p.unit].filter(Boolean).join(" ") :
+      p.quote.slice(0,40)+(p.quote.length>40?"…":"") || "空白") : "无法定位";
+    const a=card.was[key], b=card.now[key], old=brief(a), now=brief(b);
+    const changed = ["header","rowLabel","numFmt"].filter(k=>a?.[k]!==b?.[k]);
+    if (a?.scope!==b?.scope && !changed.length) changed.push("scope");
+    const context = p => changed.map(k=>p?.[k]).filter(Boolean).join(" · ");
+    const diff = a && b && changed.length>0;
+    return `<div class="review-line"><span>${key==="source"?"依据":"成果"}</span>
+      <div>${old!==now ? `<span class="meta">${esc(old)} → </span>` : ""}<strong>${esc(now)}</strong>
+      ${diff ? `<div class="meta">${esc(context(a)||"未标明")} → ${esc(context(b)||"未标明")}</div>` : ""}</div></div>`;
+  }
+
+  function reviewCard(card, index, canSend) {
+    const adjacent = (links,count,label) => links.length ? `<div class="row-gap">${label} ${Number(count)} 处
+      ${links.map(x=>`<button type="button" data-review-link="${esc(x.id)}" class="sm-btn">${esc(x.field)} · ${esc(x.file)} ${esc(x.key)} ›</button>`).join("")}
+      ${count>links.length ? `<span class="meta">仅列前 ${links.length} 处，其余请在清单中查看。</span>` : ""}</div>` : "";
+    return `<section class="card mob-review" data-review-index="${index}" tabindex="-1">
+      <header><strong>${esc(card.field)}</strong><span>${card.status==="blocked"?"待定位":"待复核"}</span></header>
+      <div class="meta">原口径 · ${esc(card.basis)}</div>
+      <div class="review-reason">${esc(card.reasons.join("，"))}</div>
+      ${reviewSummary(card,"source")}${reviewSummary(card,"target")}
+      ${adjacent(card.upstream,card.upstreamCount,"先看依据")}${adjacent(card.affected,card.affectedCount,"影响")}
+      <details class="review-evidence"><summary>查看前后原文</summary>
+        ${["source","target"].map(k=>{
+          const name = k==="source" ? "依据" : "成果";
+          return reviewPoint(card.was[k],"原"+name)+reviewPoint(card.now[k],"现"+name);
+        }).join("")}</details>
+      ${card.feedback ? `<div class="review-last">${card.feedback.current?"最近意见":"历史意见，材料或关联已变"} · ${card.feedback.readAt?"电脑已阅":"电脑已收件"} · ${esc(fmtDate(card.feedback.at))}
+        <div>${esc(card.feedback.note)}</div></div>` : ""}
+      ${canSend ? `<details class="review-form"><summary>请主笔复核</summary>
+        <textarea aria-label="复核意见" maxlength="400" rows="2" placeholder="写下需要复核的内容（最多 400 字）"></textarea>
+        <p class="meta">仅送到电脑待办，不会改稿、拍板或调用模型。</p>
+        <button type="button" class="sm-btn primary" data-review-send>发送复核意见</button>
+        <div role="status" class="review-response"></div></details>`:""}
+    </section>`;
+  }
+
+  async function openReviewSheet(rid, options={}) {
+    if (!hasSpace(rid) || rid !== st.selectedRoom) return;
+    const epoch=st.authEpoch, nav=st.nav, gen=++st.previewReqGen, ctrl=beginSheetRequest();
+    const active=()=>sheetStillActive(epoch,gen,nav,rid) && rid===st.selectedRoom && st.sheetRoomId===rid;
+    const base=`/spaces/${rid}/artifacts/review-links`;
+    const request={roomId:rid,signal:ctrl.signal,timeoutMs:40000};
+    const title="只看材料变化";
+    const q=new URLSearchParams();
+    for (const k of ["link","stamp","offset"]) if (options[k]) q.set(k,options[k]);
+    openSheet(title,'<p class="meta">正在核对已关联的位置…</p>',rid);
+    try {
+      const page=await api(base+(q.size?"?"+q:""),undefined,request);
+      if (!active() || page.roomId!==rid) return;
+      const caps=getRoomCaps(rid), canSend=page.canFeedback && caps.has("write") && caps.has("decide");
+      const last=page.offset+page.items.length;
+      openSheet(title,`<div class="review-overview">
+        <div><b>${Number(page.pending)} 处待复核</b> · ${page.active-page.pending} 处可沿用</div>
+        <button type="button" class="sm-btn" id="review-reload">刷新</button></div>
+        <div class="meta">只检查已关联的位置。${!canSend ? "当前只读。":""}${page.pending>page.size?`第 ${page.offset+1}–${last} 处`:""}</div>
+        ${page.items.map((c,i)=>reviewCard(c,i,canSend)).join("") || '<p class="meta">当前没有待复核的关联。</p>'}
+        <div class="row-gap">
+          ${page.offset?'<button class="sm-btn" id="review-prev" type="button">上一页</button>':""}
+          ${last<page.pending?'<button class="sm-btn" id="review-next" type="button">下一页</button>':""}
+        </div>`,rid);
+      const body=$("#sheet-body");
+      body.scrollTop=0;
+      let sending=false;
+      function go(next) {
+        if (!active() || sending) return;
+        if (Array.from(body.querySelectorAll(".review-form textarea")).some(t=>t.value.trim()) &&
+             !confirm("切换后会清空未发送的意见，继续吗？")) return;
+        openReviewSheet(rid,next);
+      }
+      $("#review-reload").onclick=()=>go({});
+      if ($("#review-prev")) $("#review-prev").onclick=()=>go({stamp:page.stamp,offset:page.offset-page.size});
+      if ($("#review-next")) $("#review-next").onclick=()=>go({stamp:page.stamp,offset:last});
+      const focusCard=i=>{
+        const el=body.querySelector(`[data-review-index="${i}"]`);
+        if (el) { el.focus({preventScroll:true}); el.scrollIntoView({block:"start"}); }
+      };
+      if (options.link) focusCard(page.items.findIndex(c=>c.id===options.link));
+      for (const el of body.querySelectorAll("[data-review-link]")) {
+        el.onclick=()=>{
+          const link=el.dataset.reviewLink, index=page.items.findIndex(c=>c.id===link);
+          if (index>=0) focusCard(index);
+          else go({link,stamp:page.stamp});
+        };
+      }
+      for (const el of body.querySelectorAll("[data-review-index]")) {
+        const item=page.items[Number(el.dataset.reviewIndex)], btn=el.querySelector("[data-review-send]");
+        if (!btn) continue;
+        const field=el.querySelector("textarea"), status=el.querySelector(".review-response");
+        let pending;
+        btn.onclick=async()=>{
+          if (sending || !active() || btn.disabled) return;
+          if (!field.value.trim()) {status.textContent="请填写复核意见。";field.focus();return;}
+          pending ||= {operationId:opId(),stamp:item.stamp,note:field.value.trim()};
+          // On a lost response, verify the original operation. Never generate a new ID to retry.
+          sending=true; btn.disabled=true; field.readOnly=true; status.textContent="正在等电脑确认收件…";
+          let ack, problem;
+          try {
+            ack=await api(base+"/"+encodeURIComponent(item.id)+"/feedback",pending,request);
+          } catch (err) {
+            problem=err;
+            if (active() && (!err.status || err.status>=500)) {
+              try {
+                const check=await api(`/spaces/${rid}/operations/${encodeURIComponent(pending.operationId)}`,undefined,request);
+                if (check.found) ack=check.receipt;
+              } catch (verify) {
+                if (verify.status===403 || verify.status===401) problem=verify;
+              }
+            }
+          }
+          if (!active()) return;
+          sending=false;
+          if (ack?.operationId===pending.operationId && ack.linkId===item.id && ack.feedbackSeq) {
+            // Keep other unsubmitted opinions and the scroll position. This operation
+            // never changes the evidence, and a concurrent edit invalidates the cursor.
+            if (ack.previousStamp===page.stamp && ack.pageStamp) page.stamp=ack.pageStamp;
+            const done=document.createElement("div");
+            done.className="review-confirm";
+            done.setAttribute("role","status");
+            done.textContent=`电脑已收到复核意见 #${Number(ack.feedbackSeq)}。未改稿或拍板。刷新可查看已阅状态。`;
+            el.querySelector(".review-last")?.remove();
+            el.querySelector(".review-form").replaceWith(done);
+            done.scrollIntoView({block:"nearest"});
+            return;
+          }
+          if (problem?.status===401 || problem?.status===403) {closeSheet(true);handleError(problem);return;}
+          if (problem?.status && problem.status<500) {
+            status.textContent=problem.message || "未提交，请刷新后重新核对。";
+            if (problem.status===409) return;
+            pending=null; field.readOnly=false;
+          } else {
+            status.textContent="暂未确认收件。可用原编号重试，或查看本设备操作记录。";
+            btn.textContent="用原编号重试";
+          }
+          btn.disabled=false;
+        };
+      }
+    } catch (err) {
+      if (!active() || err.name==="AbortError") return;
+      if (err.status===401 || err.status===403) {closeSheet(true);handleError(err);return;}
+      openSheet(title,`<p role="status">${esc(err.message || "暂时无法核对材料")}</p><button id="review-reload" type="button">重新读取首页</button>`,rid);
+      $("#review-reload").onclick=()=>openReviewSheet(rid);
+    }
+  }
+
   async function openArtifactPreviewSheet(rid, vid, artId, offset = 0, sheet = 0) {
     const myEpoch = st.authEpoch;
     const myNav = st.nav;
@@ -4728,8 +5013,8 @@
       const { operations } = await api(`/spaces/${rid}/operations?limit=20`, undefined, { roomId: rid, signal: ctrl.signal });
       if (!sheetStillActive(myEpoch, myPrevGen, myNav, rid)) return;
       const html = (operations || []).length ? operations.map((op) =>
-        `<div class="card"><strong>${esc(op.action)}</strong><div class="meta">${esc(fmtDate(op.at))} · ${esc(op.operationId)}</div>` +
-        `<div class="meta">${esc(JSON.stringify(op.receipt).slice(0, 180))}</div></div>`
+        `<div class="card"><strong>${esc(op.action==="review_feedback"?"材料复核意见":op.action==="provider_resume"?"恢复成员队列":op.action)}</strong><div class="meta">${esc(fmtDate(op.at))} · ${esc(op.operationId)}</div>` +
+        `<div class="meta">${esc(op.action==="review_feedback" ? "电脑已收件 #"+op.receipt.feedbackSeq+" · 未改稿或拍板" : op.action==="provider_resume" && op.receipt?.message || JSON.stringify(op.receipt).slice(0, 180))}</div></div>`
       ).join("") : '<p class="meta">本空间暂无此设备的历史操作回执。</p>';
       openSheet("本设备近期操作回执", html, rid);
     } catch (err) {
@@ -4807,6 +5092,13 @@
     };
   }
 
+  function tokenReceipt(u,calls) {
+    if (!u) return '';
+    const coverage = calls == null ? '' : '（覆盖 ' + Number(u.calls) + '/' + Number(calls) + ' 次）';
+    const cache = u.cacheRead == null ? '' : '，其中缓存读取 ' + Number(u.cacheRead);
+    return `<div class="meta client-tokens">客户端回报${coverage}　${Number(u.total)} Token · 输入 ${Number(u.input)}${cache} · 输出 ${Number(u.output)}</div>`;
+  }
+
   async function openGuardSheet(rid) {
     const myEpoch = st.authEpoch;
     const myNav = st.nav;
@@ -4821,11 +5113,15 @@
         `<div class="card"><div class="row-gap row-between">` +
         `<strong>${esc(m.name)}</strong><span class="badge ${m.muted ? "err" : m.bridgeRunning ? "run" : ""}">${m.muted ? "已熔断" : (m.bridgeRunning ? "值守运行中" : "未运行")}</span></div>` +
         `<div class="meta">调用 ${m.calls} 次 · 约 ${m.tokens} tokens${m.lastMs ? ` · 上次耗时 ${(m.lastMs / 1000).toFixed(1)}s` : ""}</div>` +
+        tokenReceipt(m.reportedUsage,m.calls) +
         `<div class="row-gap"><button type="button" class="sm-btn" data-open-member="${esc(rid)}:${esc(m.id)}">管理值守与日志</button></div></div>`
       ).join("") || '<p class="meta">当前空间暂无成员。</p>';
       openSheet("本群 Token 与进程监控", `
         <div class="card">
-          <strong>本群累计：${g.totalCalls} 次调用 · 约 ${g.totalTokens} tokens</strong>
+          <strong>本群累计：${g.totalCalls} 次调用 · 估算 ${g.totalTokens} Token</strong>
+          ${tokenReceipt(g.reportedUsage,g.totalCalls) || '<div class="meta">客户端未回报 Token 数</div>'}
+          ${g.departedCalls ? `<div class="meta">含已离开成员 ${Number(g.departedCalls)} 次调用，估算 ${Number(g.departedTokens)} Token</div>` : ''}
+          <div class="meta">上限沿用字符估算。费用和剩余额度以服务商账单为准。</div>
           <div class="meta">省 Token 拦截：${g.blockedCount} 次 · 全局总熔断：${g.globalPaused ? "已开启" : "正常"}</div>
           ${caps.has("ops") ? `<div class="row-gap"><button type="button" class="sm-btn primary" data-bridge-all="${esc(rid)}:start_all">全员启动值守</button><button type="button" class="sm-btn danger" data-bridge-all="${esc(rid)}:stop_all">全员停止值守</button></div>` : ""}
         </div>
@@ -5309,7 +5605,22 @@
   bindPrefInput("#pref-context", "context");
   bindPrefInput("#pref-history", "historyMode");
   bindPrefInput("#pref-output", "output");
+  function renderSelectionNumbers(value) {
+    const el=$("#pref-seq-count");
+    if (!el) return;
+    try {
+      const picks=AgentChatWorkspace.selectionNumbers(value);
+      el.removeAttribute("data-error");
+      $("#pref-seqs")?.removeAttribute("aria-invalid");
+      el.textContent=picks.length ? `指定 ${picks.length} 条 · `+picks.slice(0,4).map(n=>"#"+n).join("、")+(picks.length>4?"…":"") : "";
+    } catch(err) {
+      el.textContent=err.message;
+      el.setAttribute("data-error","");
+      $("#pref-seqs")?.setAttribute("aria-invalid","true");
+    }
+  }
   bindPrefInput("#pref-seqs", "selectedSeqs");
+  $("#pref-seqs")?.addEventListener("input",e=>renderSelectionNumbers(e.target.value));
 
   // P1-4：每次选择使用独立临时 input 元素及独立回调闭包，旧回调绝不读取/清除/消费新锁！
   $("#btn-upload").onclick = () => {
@@ -5424,7 +5735,7 @@
       const r=st.rooms.get(c.rid);
       const block=r?.pendingOp?"请先核实上一次发送。":r?.replyTo||r?.pendingUploads?.length?
         "请先处理附件和引用。接力只共享文字。":"";
-      return {text:$("#entry").value,version:r?.handoffVersion||"",block};
+      return {text:$("#entry").value,version:r?.handoffVersion||"",block,hasPicks:!!r?.evidence};
     },
     set(c,text,version){
       if(!kitReady(c.rid)) throw Error("空间已变化，请刷新后再试");
@@ -5438,7 +5749,12 @@
     },
     focus:()=>$("#entry").focus(),
   });
+  function updateBroadcast(){
+    const rid = st.selectedRoom;
+    mobileKit?.showBroadcast?.(rid,kitReady(rid) && st.rooms.get(rid)?.info?.members?.length>1);
+  }
   function updateMobileKit(){
+    updateBroadcast();
     if(!mobileKit) return;
     mobileKit.check();
     const current=st.selectedRoom, s=kitSpace(current), r=st.rooms.get(current);
@@ -5487,6 +5803,7 @@
     }
   });
   entryEl.oninput = (ev) => {
+    updateBroadcast();
     st.lastTypingAt = Date.now();
     entryEl.style.height = "auto";
     entryEl.style.height = Math.min(entryEl.scrollHeight, 140) + "px";
@@ -5937,7 +6254,7 @@
     const el = ev.target.closest(
       "[data-group-filter],[data-space],[data-open-job],[data-open-member],[data-bridge-all]," +
       "[data-jump-msg],[data-jump-room-msg],[data-quick-at],[data-first-job],[data-msg-menu]," +
-      "[data-ctx-copy],[data-ctx-reply],[data-ctx-thought],[data-ctx-pin],[data-ctx-recall],[data-copy-text]," +
+      "[data-ctx-evidence],[data-ctx-copy],[data-ctx-reply],[data-ctx-thought],[data-ctx-pin],[data-ctx-recall],[data-copy-text]," +
       "[data-delete-task],[data-register-ws],[data-preview-art],[data-preview-ws],[data-open-ws]," +
       "[data-download-art],[data-compare-pick],[data-supplement],[data-final-preview],[data-decide],[data-resolve],[data-toggle-mtc],[data-reconcile-act]"
     );
@@ -5952,6 +6269,14 @@
     if (el.dataset.msgMenu) {
       ev.stopPropagation();
       openMsgCtxMenu(el.dataset.msgMenu, el.getBoundingClientRect());
+      return;
+    }
+    if (el.dataset.ctxEvidence) {
+      closeMsgCtxMenu();
+      const rid = st.selectedRoom;
+      const r = st.rooms.get(rid);
+      const m = r?.messages?.find(x=>x.id===el.dataset.ctxEvidence);
+      if (m) updateEvidence(rid,AgentChatWorkspace.toggleEvidence(r.evidence,m,showNotice));
       return;
     }
     if (el.dataset.ctxCopy) {

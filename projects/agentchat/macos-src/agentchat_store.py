@@ -104,6 +104,8 @@ class Store(ThreadDatabase):
                   ON usage_log(room_id, agent_id, ts);
                 """
             )
+            from agentchat_meter import schema as meter_schema
+            meter_schema(c)
             # 旧库升级：messages 补 simulated 列（模拟发言标记需落库）
             cols = [r[1] for r in c.execute(
                 "PRAGMA table_info(messages)").fetchall()]
@@ -708,19 +710,39 @@ class Store(ThreadDatabase):
         return {"paused": p, "maxCallsHour": mc, "maxTokensRoom": mt}
 
     def record_usage(self, rid, aid, msg_seq=0, prompt_chars=0,
-                     reply_chars=0, duration_ms=0, status="ok"):
+                     reply_chars=0, duration_ms=0, status="ok", *,
+                     job="", attempt="", counters=None):
+        from agentchat_meter import validate
         pc = max(0, int(prompt_chars or 0))
         rc = max(0, int(reply_chars or 0))
-        # 中英混合粗估：每字约 0.7 token（仅作趋势监控与预算熔断，含 timeout 实际已发请求消耗）
-        est = int(round((pc + rc) * 0.7)) if status in ("ok", "pass", "error", "timeout") else 0
-        with self.lock:
-            self.conn.execute(
+        # Original room cap uses a stable character estimate, even when
+        # coverage changes. A client-supplied value cannot lower this guard.
+        called = status in ("ok", "pass", "error", "timeout")
+        est = int(round((pc + rc) * 0.7)) if called else 0
+        with self.write_transaction() as c:
+            if job or attempt:
+                if not c.execute("""SELECT 1 FROM dispatch_attempts x JOIN dispatch_jobs j ON j.job_id=x.job_id
+                        WHERE x.room_id=? AND x.agent_id=? AND x.job_id=? AND x.attempt_id=?
+                        AND x.mode='headless_cli' AND x.started_at>0 AND j.trigger_seq=?""",
+                        (rid,aid,job,attempt,int(msg_seq or 0))).fetchone():
+                    raise ValueError("unknown_usage_attempt")
+                old = c.execute("""SELECT l.est_tokens FROM attempt_usage u
+                    JOIN usage_log l ON l.id=u.log_id WHERE u.attempt=?""",(attempt,)).fetchone()
+                if old:
+                    return old[0]
+                if not called:
+                    raise ValueError("invalid_usage_status")
+            row = c.execute(
                 "INSERT INTO usage_log(room_id,agent_id,msg_seq,prompt_chars,"
                 "reply_chars,est_tokens,duration_ms,status,ts) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
                 (rid, aid, int(msg_seq or 0), pc, rc, est,
                  max(0, int(duration_ms or 0)), (status or "ok")[:32], now_ms()))
-            self.conn.commit()
+            if attempt:
+                info = validate(counters) or {}
+                c.execute("""INSERT INTO attempt_usage(attempt,log_id,source,tokens_in,tokens_out,cache_read,cache_write)
+                       VALUES(?,?,?,?,?,?,?)""",(attempt,row.lastrowid,info.get("source"),info.get("input"),
+                        info.get("output"),info.get("cacheRead"),info.get("cacheWrite")))
         return est
 
     def check_guard(self, rid, aid):
@@ -761,7 +783,11 @@ class Store(ThreadDatabase):
         since_1h = now_ms() - 3600 * 1000
         by_agent = {}
         alerts = []
+        from agentchat_meter import summary
         room_tok = room_calls = room_pass = room_blocked = 0
+        departed_calls = departed_tokens = 0
+        metered = input_sum = output_sum = 0
+        read_sum = write_sum = 0
         with self.lock:
             agg_rows = self.conn.execute(
                 "SELECT agent_id, "
@@ -769,8 +795,11 @@ class Store(ThreadDatabase):
                 "SUM(CASE WHEN status IN ('ok','pass','error','timeout') THEN 1 ELSE 0 END), "
                 "SUM(CASE WHEN status IN ('ok','pass','error','timeout') AND ts>=? THEN 1 ELSE 0 END), "
                 "SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END), "
-                "SUM(CASE WHEN status LIKE 'blocked_%' THEN 1 ELSE 0 END) "
-                "FROM usage_log WHERE room_id=? GROUP BY agent_id",
+                "SUM(CASE WHEN status LIKE 'blocked_%' THEN 1 ELSE 0 END), "
+                "COUNT(u.tokens_in), SUM(u.tokens_in), SUM(u.tokens_out), "
+                "CASE WHEN COUNT(u.tokens_in)=COUNT(u.cache_read) THEN SUM(u.cache_read) END, "
+                "CASE WHEN COUNT(u.tokens_in)=COUNT(u.cache_write) THEN SUM(u.cache_write) END "
+                "FROM usage_log l LEFT JOIN attempt_usage u ON u.log_id=l.id WHERE l.room_id=? GROUP BY l.agent_id",
                 (since_1h, rid)).fetchall()
             last_rows = self.conn.execute(
                 "SELECT agent_id, duration_ms FROM usage_log "
@@ -784,12 +813,30 @@ class Store(ThreadDatabase):
         last_map = {r[0]: (r[1] or 0) for r in last_rows}
         g_map = {r[0]: {"paused": bool(r[1]), "maxCallsHour": int(r[2]),
                         "maxTokensRoom": int(r[3])} for r in guard_rows}
+        # Historical spend belongs to the room even after a temporary
+        # member leaves. Only the live roster can have controls or alerts.
+        current = {m["id"] for m in members}
+        for aid, totals in agg_map.items():
+            tok, calls, _, pass_n, blocked_n, counted, tin, tout, read, write = totals
+            room_tok += tok
+            room_calls += calls
+            room_pass += pass_n
+            room_blocked += blocked_n
+            if aid not in current:
+                departed_calls += calls
+                departed_tokens += tok
+            if counted:
+                metered += counted
+                input_sum += tin
+                output_sum += tout
+                read_sum = read_sum + read if read_sum is not None and read is not None else None
+                write_sum = write_sum + write if write_sum is not None and write is not None else None
         for m in members:
             aid = m["id"]
             g = g_map.get(aid) or {"paused": False, "maxCallsHour": 0,
                                    "maxTokensRoom": 0}
-            tok, calls, calls_1h, pass_n, blocked_n = (
-                agg_map.get(aid) or (0, 0, 0, 0, 0))
+            tok, calls, calls_1h, pass_n, blocked_n, counted, tin, tout, read, write = (
+                agg_map.get(aid) or (0, 0, 0, 0, 0, 0, None, None, None, None))
             tok = int(tok or 0)
             calls = int(calls or 0)
             calls_1h = int(calls_1h or 0)
@@ -801,16 +848,13 @@ class Store(ThreadDatabase):
             over = over_calls or over_tok
             by_agent[aid] = {
                 "calls": calls, "callsHour": calls_1h, "tokens": tok,
+                "reportedUsage": summary(counted,tin,tout,read,write),
                 "passCount": pass_n, "blockedCount": blocked_n,
                 "lastMs": last_ms, "paused": g["paused"],
                 "maxCallsHour": g["maxCallsHour"],
                 "maxTokensRoom": g["maxTokensRoom"],
                 "overBudget": over,
             }
-            room_tok += tok
-            room_calls += calls
-            room_pass += pass_n
-            room_blocked += blocked_n
             if over_calls:
                 alerts.append("%s 近1小时调用达上限（%d/%d），已自动拦截" % (
                     m["name"], calls_1h, g["maxCallsHour"]))
@@ -819,7 +863,9 @@ class Store(ThreadDatabase):
                     m["name"], tok, g["maxTokensRoom"]))
         return {
             "roomTokens": room_tok, "roomCalls": room_calls,
+            "reportedUsage": summary(metered,input_sum,output_sum,read_sum,write_sum),
             "roomPass": room_pass, "roomBlocked": room_blocked,
+            "departedCalls": departed_calls, "departedTokens": departed_tokens,
             "byAgent": by_agent, "alerts": alerts,
         }
 
@@ -885,6 +931,7 @@ class Store(ThreadDatabase):
                         "AND status IN ('pending','active','sent_unknown') LIMIT 1", (rid, aid)).fetchone():
                     return False
             self.collaboration.before_remove(rid, aid)
+            self.conn.execute("DELETE FROM provider_holds WHERE room_id=? AND agent_id=?", (rid,aid))
             self.conn.execute("DELETE FROM member_connections WHERE room_id=? AND agent_id=?", (rid, aid))
             cur = self.conn.execute(
                 "DELETE FROM room_members WHERE room_id=? AND agent_id=?",
@@ -1079,6 +1126,8 @@ class Store(ThreadDatabase):
             self.conn.execute(
                 "DELETE FROM run_receipts WHERE job IN "
                 "(SELECT job_id FROM dispatch_jobs WHERE room_id=?)", (rid,))
+            self.conn.execute("DELETE FROM attempt_usage WHERE log_id IN (SELECT id FROM usage_log WHERE room_id=?)", (rid,))
+            self.conn.execute("DELETE FROM provider_holds WHERE room_id=?", (rid,))
             self.conn.execute("DELETE FROM dispatch_attempts WHERE room_id=?", (rid,))
             self.conn.execute("DELETE FROM dispatch_jobs WHERE room_id=?", (rid,))
             self.conn.execute("DELETE FROM final_delivery_records WHERE room_id=?", (rid,))
@@ -1092,6 +1141,7 @@ class Store(ThreadDatabase):
                 "message_requests", "task_decisions", "member_connections",
                 "mobile_operations", "mobile_audit",
                 "mobile_preview_reads", "mobile_uploads",
+                "memory_entries", "context_assembly_logs", "job_memory_choices",
                 "room_members", "messages", "tasks", "room_dirs",
                 # Deleting messages/tasks/directories can bump the mobile version triggers.
                 "agent_guards", "usage_log", "mobile_room_versions",

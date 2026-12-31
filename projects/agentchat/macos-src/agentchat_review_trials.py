@@ -145,12 +145,20 @@ def _score(body, packet):
 
 
 def _rounded(n):
-    return format(n.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP), "f").rstrip("0").rstrip(".") or "0"
+    # Source prices can have six decimals. After dividing by the number
+    # of additional issues, a non-zero difference must not appear free.
+    scale = "0.000000000001" if 0 < abs(n) < Decimal("0.000001") else "0.000001"
+    return format(n.quantize(Decimal(scale), rounding=ROUND_HALF_UP), "f").rstrip("0").rstrip(".") or "0"
 
 
 def _analysis(trial, graded):
     by_group = {a["group"]: dict(label=k, file=a["meta"], cost=a["cost"], unmeasured=a["unmeasured"], **graded[k])
                 for k, a in trial["answers"].items()}
+    # A known line item with missing charges is not a comparable total.
+    # Historical trials predate this display flag. Derive it from the sealed
+    # evidence each time without rewriting the grade or its anonymous packet.
+    for row in by_group.values():
+        row["costComplete"] = row["cost"] is not None and not row["unmeasured"].strip()
     base = by_group["single"]
     known = set(base["issues"])
     critical = set(trial.get("critical", []))
@@ -167,7 +175,7 @@ def _analysis(trial, graded):
                        criticalAdditional=sorted(newly_found), criticalLost=sorted((critical & known) - hits))
         delta = row["seconds"] - base["seconds"]
         fee = None
-        if base["cost"] is not None and row["cost"] is not None:
+        if base["costComplete"] and row["costComplete"]:
             fee = Decimal(row["cost"]) - Decimal(base["cost"])
         if critical:
             row["costPerCritical"] = _rounded(fee/len(newly_found)) if fee is not None and newly_found else None
@@ -188,7 +196,7 @@ def _analysis(trial, graded):
         elif any(r["criticalMissed"] for r in rows):
             recommendation = "各组关键问题覆盖不同，请先核查漏项，再比较费用和人工时间。"
     return dict(**summary, groups=rows, totalDistinct=len(union), billing=trial["billing"], source=trial["source"]["meta"],
-                recommendation=recommendation, unknownCosts=[r["name"] for r in rows if r["cost"] is None])
+                recommendation=recommendation, unknownCosts=[r["name"] for r in rows if not r["costComplete"]])
 
 
 def _load(conn, rid, tid):

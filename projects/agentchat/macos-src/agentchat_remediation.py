@@ -781,8 +781,10 @@ def get_cost_quota_breakdown(store, server, rid):
             raise LookupError("空间不存在")
         c = store.conn
         workflow_dispatches = c.execute("SELECT COUNT(*) FROM dispatch_jobs WHERE room_id=?", (rid,)).fetchone()[0]
-        attempt_count = c.execute("SELECT COUNT(*) FROM dispatch_attempts WHERE room_id=?", (rid,)).fetchone()[0]
-        retry_attempts = max(0, attempt_count - workflow_dispatches)
+        # A queued job with no attempts must not cancel another job's retries.
+        attempt_count, retry_attempts = c.execute(
+            "SELECT COUNT(*),COUNT(*)-COUNT(DISTINCT job_id) FROM dispatch_attempts WHERE room_id=?",
+            (rid,)).fetchone()
         redo_rounds = c.execute(
             "SELECT COUNT(*) FROM evidence_rounds WHERE room_id=? AND json_extract(data,'$.kind')='redo'", (rid,)
         ).fetchone()[0]
@@ -816,8 +818,8 @@ def get_cost_quota_breakdown(store, server, rid):
         mobile_quota = mob._remote_guard_status()
 
     # 72-04: 仅显示实际回报的用量，未知真实账单费用绝不填 0！
-    reported_calls = int(usage.get("totalCalls") or 0)
-    reported_tokens = int(usage.get("totalTokens") or 0)
+    reported_calls = int(usage.get("roomCalls") or 0)
+    reported_tokens = int(usage.get("roomTokens") or 0)
     return {
         "roomId": rid,
         "workflowDispatches": workflow_dispatches,
@@ -831,7 +833,9 @@ def get_cost_quota_breakdown(store, server, rid):
         "roomBudgetPool": pool,
         "usage": {
             "reportedCalls": reported_calls,
+            "departedCalls": usage["departedCalls"], "blockedCount": usage["roomBlocked"],
             "estimatedTokens": reported_tokens if reported_calls > 0 else None,
+            "reportedUsage": usage.get("reportedUsage"),
             "actualCostReported": False,
             "actualCostAmount": None,
             "costDisplay": "未知（当前接入未回报真实账单费用，不以 0 代替）",
