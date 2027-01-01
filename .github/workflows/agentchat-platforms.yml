@@ -1,0 +1,160 @@
+name: AgentChat 3.3.0.0 platform tests
+on:
+  push:
+    branches: ['verify/agentchat-3300-platforms']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -eu
+          python -m pip install cryptography==48.0.1 qrcode==8.2
+          mkdir AgentChat
+          cp -r projects/agentchat/macos-src AgentChat/desktop
+          printf '%s\n' '#!/usr/bin/env bash' 'set -eu' 'cd "$(dirname "$0")"' 'exec python3 desktop/agentchat_main.py --server-only "$@"' > AgentChat/agentchat
+          chmod +x AgentChat/agentchat
+          printf '%s\n' 'cryptography==48.0.1' 'qrcode==8.2' > AgentChat/requirements.txt
+          printf '%s\n' 'AgentChat 3.3.0.0 Linux · Python 3.12' 'python3 -m venv .venv' 'source .venv/bin/activate' 'pip install -r requirements.txt' './agentchat' 'Start in a terminal and open the local address reported by AgentChat. Keep app-data and session.token private.' > AgentChat/README.txt
+          tar czf AgentChat-3.3.0.0-Linux-source.tar.gz AgentChat
+          mkdir check
+          tar xzf AgentChat-3.3.0.0-Linux-source.tar.gz -C check
+          python check/AgentChat/desktop/macos_smoke_test.py check/AgentChat/agentchat
+          sha256sum AgentChat-3.3.0.0-Linux-source.tar.gz > AgentChat-3.3.0.0-Linux-source.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-linux
+          path: AgentChat-3.3.0.0-Linux-source.tar.gz*
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build iOS and launch on iPhone simulator
+        working-directory: projects/agentchat/mobile-app
+        run: |
+          set -eu
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check:web
+          node node_modules/@capacitor/cli/bin/capacitor add ios
+          cd ios/App
+          pod install
+          dev=$(xcrun simctl list devices available -j | python3 -c "import sys,json;print(next(d['udid'] for k,v in json.load(sys.stdin)['devices'].items() for d in v if 'iPhone' in d['name']))")
+          xcrun simctl boot "$dev" || xcrun simctl bootstatus "$dev" -b
+          xcodebuild -quiet -workspace App.xcworkspace -scheme App -configuration Debug -destination "platform=iOS Simulator,id=$dev" -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=3.3.0.0 CURRENT_PROJECT_VERSION=3030000 build
+          xcrun simctl install "$dev" build/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$dev" com.cc.agentchat.mobile
+          sleep 8
+          xcrun simctl io "$dev" screenshot "$GITHUB_WORKSPACE/ios.png"
+          xcrun simctl spawn "$dev" launchctl list | grep com.cc.agentchat.mobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-launch
+          path: ios.png
+
+
+  mac:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            arch: x86_64
+          - os: macos-15
+            arch: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install macOS build dependencies
+        working-directory: projects/agentchat/macos-src
+        run: |
+          python -m pip install --upgrade pip
+          pip install --only-binary=cryptography -r macos-requirements.txt
+
+      - name: Generate native macOS .icns icon
+        working-directory: projects/agentchat/macos-src
+        run: python make_macos_icns.py assets/agentchat.ico agentchat.icns
+
+      - name: Build native AgentChat.app (Cocoa WKWebView)
+        working-directory: projects/agentchat/macos-src
+        env:
+          AGENTCHAT_MACOS_ICON: agentchat.icns
+        run: |
+          pyinstaller --noconfirm --clean AgentChat-macOS.spec
+          codesign --force --deep --sign - dist/AgentChat.app
+          codesign --verify --deep --strict dist/AgentChat.app
+
+      - name: Run isolated macOS smoke & functional tests on built AgentChat.app
+        working-directory: projects/agentchat/macos-src
+        run: |
+          python macos_smoke_test.py dist/AgentChat.app/Contents/MacOS/AgentChat
+
+      - name: Package drag-and-drop DMG & SHA-256
+        working-directory: projects/agentchat/macos-src
+        run: |
+          APP_VER="$(python -c "import re; print(re.search(r\"StringStruct\\('ProductVersion',\\s*'([^']+)'\\)\", open('version_info.txt', encoding='utf-8').read()).group(1))")"
+          OUT_DIR="$GITHUB_WORKSPACE/macos-release-out"
+          mkdir -p "$OUT_DIR" dmg-stage
+          touch dmg-stage/.metadata_never_index
+          ditto dist/AgentChat.app dmg-stage/AgentChat.app
+          ln -s /Applications dmg-stage/Applications
+          DMG_NAME="AgentChat-${APP_VER}-macOS-${{ matrix.arch }}.dmg"
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            echo "Creating DMG (attempt ${attempt}/5)..."
+            if hdiutil create -volname "AgentChat ${APP_VER}" -srcfolder dmg-stage -fs HFS+ -ov -format UDZO "$OUT_DIR/$DMG_NAME"; then
+              ok=1
+              break
+            fi
+            echo "hdiutil busy, retrying after sleep..."
+            sleep 5
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "Failed to create DMG after 5 attempts"
+            exit 1
+          fi
+          (cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
+          cat "$OUT_DIR/${DMG_NAME}.sha256"
+          ls -lh "$OUT_DIR"
+
+      - name: Verify mounted release and start the packaged app
+        run: |
+          set -eu
+          hdiutil verify macos-release-out/*.dmg
+          mkdir "$RUNNER_TEMP/ac-mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/ac-mount" macos-release-out/*.dmg
+          trap 'hdiutil detach "$RUNNER_TEMP/ac-mount"' EXIT
+          app="$RUNNER_TEMP/ac-mount/AgentChat.app"
+          codesign --verify --deep --strict "$app"
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          ditto "$app" "$RUNNER_TEMP/AgentChat.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/AgentChat.app"
+          python projects/agentchat/macos-src/macos_smoke_test.py "$RUNNER_TEMP/AgentChat.app/Contents/MacOS/AgentChat"
+          python projects/agentchat/macos-src/macos_smoke_test.py "$app/Contents/MacOS/AgentChat"
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-macOS-${{ matrix.arch }}
+          path: macos-release-out/*
+          retention-days: 90

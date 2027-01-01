@@ -544,3 +544,22 @@ html[data-kind=warm] #workbench::backdrop {
 #wb-trials .trial-series .trial-result {display:flex;flex-direction:column;gap:7px;line-height:1.5;}
 #wb-trials .trial-series .trial-result p {margin:0;}
 #wb-trials .trial-series .trial-pricing {padding-top:10px;margin-top:auto;border-top:1px solid var(--line2);}
+
+/* 项目待办与派单预估 */
+.pr-view { display:grid; gap:14px; overflow-wrap:anywhere; }
+.pr-view > *, .pr-grid > *, .pr-row > * { min-width:0; }
+.pr-card { padding:16px; border:1px solid var(--line); border-radius:12px; margin:8px 0; }
+.pr-card h3, .pr-card p, .pr-section h4, .pr-grid p { margin:4px 0; }
+.pr-card header, .pr-row { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
+.pr-section { margin-top:16px; }
+.pr-row { padding:10px 0; border-top:1px solid var(--line); }
+.pr-row > div:first-child { flex:1 1 230px; }
+.pr-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:12px; margin:8px 0; }
+.pr-grid section { padding:14px; background:var(--active); border-radius:10px; }
+.pr-grid strong { display:block; font-size:22px; font-variant-numeric:tabular-nums; margin:6px 0 2px; }
+.pr-view summary { padding:10px 0; cursor:pointer; }
+.pr-warning, .pr-view [role=alert]:not(:empty) { border-left:3px solid #d99532; padding:4px 10px; }
+.pr-view textarea { min-height:70px; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px; resize:vertical; }
+.pr-view button { max-width:100%; }
+#pr-result { min-height:5em; }
+@media (max-width:1220px) { .inputtools .hint { display:none; } }

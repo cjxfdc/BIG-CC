@@ -81,6 +81,8 @@ def attach_feedback(c, rid, rows, *, for_mobile=False):
         if row:
             row["feedback"] = dict(seq=seq, at=created, readAt=seen, note=note, reviewSeq=review_seq,
                                    current=review_seq == row["previous"]["seq"] and snapshot == snapshots[link])
+    from agentchat_project_review import attach_feedback_resolutions
+    attach_feedback_resolutions(c, rid, rows)
 
 
 def has_links(c, rid):
@@ -98,13 +100,31 @@ def _card(row, names):
         return {side: _point(data.get(side)) for side in ("source","target")}
     def adjacent(key):
         return [dict(id=link,**names[link]) for link in row.get(key, [])[:_PAGE] if link in names]
+    res = (feedback or {}).get("resolution")
+    safe_res = None
+    if res:
+        safe_res = dict(
+            issueId=res["issueId"],
+            issueNo=res["issueNo"],
+            status=res["status"],
+            statusLabel=res["statusLabel"],
+            conclusion=_safe(res["conclusion"], 300),
+            evidenceVersionId=res["evidenceVersionId"],
+            evidenceFile=_safe(res.get("evidenceFile") or "", 120),
+            evidenceLocation=_safe(res.get("evidenceLocation") or "", 120),
+            waived=bool(res.get("waived")),
+            waiverReason=_safe(res.get("waiverReason") or "", 240),
+            updatedAt=res.get("updatedAt") or 0,
+        )
     return dict(id=old["id"], field=_safe(old["field"]), basis=_safe(old["basis"],300),
                 status=row["status"], reasons=[_safe(r) for r in row["reasons"][:12]],
                 was=points(old), now=points(row["current"]), stamp=_feedback_stamp(row),
                 upstream=adjacent("waitingOn"), affected=adjacent("affects"),
                 upstreamCount=len(row.get("waitingOn",[])), affectedCount=len(row.get("affects",[])),
-                feedback=dict(note=_safe(feedback["note"],400), at=feedback["at"], readAt=feedback["readAt"],
-                              current=feedback["current"]) if feedback else None)
+                resolution=safe_res,
+                feedback=dict(seq=feedback["seq"], note=_safe(feedback["note"],400), at=feedback["at"],
+                              readAt=feedback["readAt"], current=feedback["current"],
+                              resolution=safe_res) if feedback else None)
 
 
 def _listing(store, rid):
@@ -146,6 +166,11 @@ def add_feedback_in_tx(store, rid, link, stamp, note, now):
         INSERT INTO evidence_review_feedback(room_id,link_id,review_seq,snapshot,note,created_at)
         VALUES(?,?,?,?,?,?)
     """, (rid, link, current["previous"]["seq"], current["snapshot"], note, now))
+    # Preserve the target actually seen on the phone, even if it differs from
+    # the last signed-off link or the working copy changes before triage.
+    target = current["current"].get("target") or {}
+    store.conn.execute("INSERT INTO feedback_review_targets(room_id,feedback_seq,target_json) VALUES(?,?,?)",
+                       (rid, row.lastrowid, json.dumps(target, ensure_ascii=False)))
     # Advance a phone's own cursor only if it was showing this exact listing.
     # A concurrent material change or another review still requires a fresh read.
     old = _hash([stamps,active])
@@ -188,7 +213,33 @@ def feedback_history(store, rid, link):
             SELECT seq,review_seq,note,created_at,read_at FROM evidence_review_feedback
             WHERE room_id=? AND link_id=? ORDER BY seq DESC
         """, (rid,link)).fetchall()
-    return [dict(seq=seq, reviewSeq=rev, note=note, at=created, readAt=seen)
+        res_by_seq = {}
+        has_frl = store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_remediation_links'"
+        ).fetchone()
+        has_rem = store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='remediation_issues'"
+        ).fetchone()
+        if has_frl and has_rem:
+            for fseq, iid, ino, st, ce_json, upd in store.conn.execute("""
+                SELECT f.feedback_seq, i.id, i.issue_no, i.status, i.close_evidence_json, i.updated_at
+                  FROM feedback_remediation_links f
+                  JOIN remediation_issues i ON i.room_id=f.room_id AND i.id=f.issue_id
+                 WHERE f.room_id=? AND f.link_id=?
+            """, (rid, link)).fetchall():
+                ce = json.loads(ce_json or "{}")
+                ce = {**ce, **ce.get("feedbackProofs", {}).get(str(fseq), {})}
+                res_by_seq[fseq] = {
+                    "issueId": iid,
+                    "issueNo": ino,
+                    "status": st,
+                    "conclusion": ce.get("returnReason") or ce.get("reason") or ce.get("note") or ce.get("explanation") or st,
+                    "evidenceVersionId": ce.get("versionId") or ce.get("verifiedVersionId") or "",
+                    "waived": st == "waived",
+                    "updatedAt": upd,
+                }
+    return [dict(seq=seq, reviewSeq=rev, note=note, at=created, readAt=seen,
+                 resolution=res_by_seq.get(seq))
             for seq,rev,note,created,seen in rows]
 
 

@@ -4534,7 +4534,9 @@
           return reviewPoint(card.was[k],"原"+name)+reviewPoint(card.now[k],"现"+name);
         }).join("")}</details>
       ${card.feedback ? `<div class="review-last">${card.feedback.current?"最近意见":"历史意见，材料或关联已变"} · ${card.feedback.readAt?"电脑已阅":"电脑已收件"} · ${esc(fmtDate(card.feedback.at))}
-        <div>${esc(card.feedback.note)}</div></div>` : ""}
+        <div>${esc(card.feedback.note)}</div>
+        ${card.feedback.resolution ? `<div class="meta">处理结论 · ${esc(card.feedback.resolution.issueNo)} ${esc(card.feedback.resolution.statusLabel)}：${esc(card.feedback.resolution.conclusion)}${card.feedback.resolution.evidenceVersionId ? "（证据版本 " + esc(card.feedback.resolution.evidenceVersionId.slice(-8)) + "）" : ""}</div>` : ""}
+      </div>` : ""}
       ${canSend ? `<details class="review-form"><summary>请主笔复核</summary>
         <textarea aria-label="复核意见" maxlength="400" rows="2" placeholder="写下需要复核的内容（最多 400 字）"></textarea>
         <p class="meta">仅送到电脑待办，不会改稿、拍板或调用模型。</p>

@@ -80,6 +80,8 @@ def _new_trial(store, rid, body):
     prompt = _text(body, "prompt", 500)
     limit = _int(body.get("limitMinutes"), 1, 1440, "时间上限（分钟）")
     billing = _text(body, "billing", 240)
+    task_category = _text(body, "taskCategory", 40, False)
+    rubric_version = _text(body, "rubricVersion", 40, False) or "v1"
     # Frozen at creation. Never copy the answer key to the reviewer packet.
     critical = body.get("critical", [])
     if not isinstance(critical, list) or len(critical) > 200:
@@ -109,6 +111,7 @@ def _new_trial(store, rid, body):
         reports.append(dict(out, group=group, cost=cost, unmeasured=unmeasured))
     secrets.SystemRandom().shuffle(reports)
     return dict(source=source, prompt=prompt, limitMinutes=limit, billing=billing,
+                taskCategory=task_category, rubricVersion=rubric_version,
                 critical=critical, answers=dict(zip(LABELS, reports)))
 
 
@@ -171,7 +174,9 @@ def _analysis(trial, graded):
         if critical:
             hits = critical & issues
             newly_found = hits - known
-            row.update(criticalFound=len(hits), criticalMissed=sorted(critical - issues),
+            row.update(criticalFound=len(hits), criticalTotal=len(critical),
+                       criticalRate=_rounded(Decimal(len(hits))*100/len(critical)),
+                       criticalMissed=sorted(critical - issues),
                        criticalAdditional=sorted(newly_found), criticalLost=sorted((critical & known) - hits))
         delta = row["seconds"] - base["seconds"]
         fee = None
@@ -190,12 +195,16 @@ def _analysis(trial, graded):
                       if union == known else "请结合新增、遗漏、无效意见和未计费用决定是否增加助手。")
     summary = {}
     if critical:
-        summary.update(criticalCount=len(critical), allMissed=sorted(critical-union))
+        summary.update(criticalCount=len(critical), criticalNames=list(trial.get("critical", [])),
+                       allMissed=sorted(critical-union))
         if critical-union:
             recommendation = "三组均有未命中的关键问题，请核对评分编号并人工复查后再判断投入。"
         elif any(r["criticalMissed"] for r in rows):
             recommendation = "各组关键问题覆盖不同，请先核查漏项，再比较费用和人工时间。"
-    return dict(**summary, groups=rows, totalDistinct=len(union), billing=trial["billing"], source=trial["source"]["meta"],
+    return dict(**summary, groups=rows, totalDistinct=len(union), billing=trial["billing"],
+                taskCategory=trial.get("taskCategory") or "",
+                rubricVersion=trial.get("rubricVersion") or "v1",
+                source=trial["source"]["meta"],
                 recommendation=recommendation, unknownCosts=[r["name"] for r in rows if not r["costComplete"]])
 
 
@@ -211,12 +220,16 @@ def get(store, rid, tid=""):
     with store.lock:
         if not tid:
             entries = store.conn.execute("""
-                SELECT a.trial_id, json_extract(a.data,'$.prompt'), a.created_at, b.created_at
+                SELECT a.trial_id, json_extract(a.data,'$.prompt'),
+                       COALESCE(json_extract(a.data,'$.taskCategory'),''),
+                       COALESCE(json_extract(a.data,'$.rubricVersion'),'v1'),
+                       a.created_at, b.created_at
                   FROM review_trial_events a LEFT JOIN review_trial_events b
                     ON a.room_id=b.room_id AND a.trial_id=b.trial_id AND b.action='grade'
                  WHERE a.room_id=? AND a.action='create' ORDER BY a.seq DESC
             """, (rid,)).fetchall()
-            return {"trials": [dict(id=i, prompt=q, createdAt=t, gradedAt=u) for i, q, t, u in entries]}
+            return {"trials": [dict(id=i, prompt=q, taskCategory=cat, rubricVersion=rv,
+                                    createdAt=t, gradedAt=u) for i, q, cat, rv, t, u in entries]}
         events = _load(store.conn, rid, tid)
     trial, created = events["create"]
     response = dict(packet=_packet(tid, trial), createdAt=created, state="blind")

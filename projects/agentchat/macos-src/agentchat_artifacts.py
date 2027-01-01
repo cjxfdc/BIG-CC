@@ -24,6 +24,36 @@ class ArtifactError(ValueError):
         self.status = status
 
 
+def _publish_files(outputs, destination):
+    """Publish without replacing existing paths. The manifest is always last."""
+    published = []
+    try:
+        for src in outputs:
+            dest = destination / src.name
+            identity = src.stat()
+            if os.name == "nt":
+                # Windows rename is exclusive, including on volumes without hard links.
+                os.rename(src, dest)
+            else:
+                os.link(src, dest)
+            published.append((dest, identity))
+    except BaseException as error:
+        failed = []
+        for path, identity in reversed(published):
+            try:
+                if os.path.samestat(path.lstat(), identity):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                failed.append(path.name)
+        if failed:
+            raise ArtifactError("交付已中止，部分暂存文件无法撤回，请检查：" + "、".join(failed), 409) from error
+        if isinstance(error, FileExistsError):
+            raise ArtifactError("目标目录已有同名文件，请换新目录后重试", 409) from error
+        raise
+
+
 def ensure_artifacts_schema(conn):
     from agentchat_evidence_review import schema as review_schema
     from agentchat_review_trials import schema as trial_schema
@@ -755,51 +785,135 @@ class Artifacts:
                     it["working"] = {"state": "unreadable", "label": "留存版本不可读", "digest": ""}
         return {"roomId": rid, "items": out}
 
-    # ---------- 38-05 正式成果导出 ----------
-    def export_accepted(self, rid, target_dir, *, version_ids=None, interrupt_after=0, include_evidence=False):
-        """从已验收快照导出至新目录；缺件、损坏、尚有必答问题或中断时绝不产生成功记录。"""
-        import agentchat_files as files
-        dest_root = Path(str(target_dir or "").strip())
-        if not dest_root.is_absolute() or not files.local(dest_root):
-            raise ArtifactError("导出目标必须为有效的本机绝对目录路径")
+    # ---------- 38-05 / AC-09 / AC-23 正式交付预检与原子导出 ----------
+    def _preflight_state_fingerprint(self, rid, candidate_vids, include_evidence=False):
+        """Compute deterministic stamp over versions, approvals, checklist, evidence links and open items."""
+        c = self.store.conn
+        current_vers = sorted(
+            (r[0], r[1], r[2])
+            for r in c.execute(
+                "SELECT c.artifact_id, c.version_id, COALESCE((SELECT MAX(seq) FROM work_artifact_revisions r "
+                "WHERE r.artifact_id=c.artifact_id),0) "
+                "FROM work_current_versions c JOIN work_artifacts a ON a.id=c.artifact_id "
+                "WHERE a.room_id=? AND a.dir_id<>'@delivery'",
+                (rid,),
+            ).fetchall()
+        )
+        checklist = sorted(
+            (r[0], r[1], int(r[2] or 0), r[3] or "")
+            for r in c.execute(
+                "SELECT id, title, required, version_id FROM work_delivery_items WHERE room_id=?",
+                (rid,),
+            ).fetchall()
+        )
+        decisions = sorted(
+            (r[0], r[1], r[2] or "")
+            for r in c.execute(
+                "SELECT d.id, d.version_id, COALESCE(wc.check_json,'') "
+                "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
+                "WHERE d.room_id=? AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id)",
+                (rid,),
+            ).fetchall()
+        )
+        ev_max = c.execute(
+            "SELECT COALESCE(MAX(seq),0), COUNT(*) FROM evidence_review_events WHERE room_id=?",
+            (rid,),
+        ).fetchone()
+        td_open = c.execute(
+            "SELECT COUNT(*) FROM task_decisions WHERE room_id=? AND answer=''",
+            (rid,),
+        ).fetchone()[0]
+        # Include working digests for candidate versions so an external file edit invalidates stale previews.
+        working_digests = []
+        cached = {}
+        for vid in sorted(set(candidate_vids)):
+            try:
+                ws = self.working_status(rid, vid, cached=cached)
+                working_digests.append((vid, ws.get("state", ""), ws.get("digest", "")))
+            except Exception:
+                working_digests.append((vid, "error", ""))
+        raw = json.dumps(
+            {
+                "room": rid,
+                "candidates": sorted(set(candidate_vids)),
+                "current": current_vers,
+                "checklist": checklist,
+                "decisions": decisions,
+                "evidenceMax": [ev_max[0], ev_max[1]],
+                "openTaskDecisions": td_open,
+                "includeEvidence": bool(include_evidence),
+                "remediation": c.execute(
+                    "SELECT id,status,version_id,location_key,updated_at,close_evidence_json,history_json "
+                    "FROM remediation_issues WHERE room_id=? ORDER BY id", (rid,)
+                ).fetchall(),
+                "working": working_digests,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def delivery_preflight(self, rid, *, version_ids=None, include_evidence=False):
+        """AC-09 / AC-23: Enumerate versions, approvals, required status, pending reviews, waivers,
+        uncovered attachments, and blockers before formal export, returning a binding preflightStamp.
+        Internal review notes and mobile feedback are kept strictly out of the formal package.
+        """
         with self.store.lock:
             if not self.store.room(rid):
                 raise ArtifactError("空间不存在", 404)
             c = self.store.conn
-            # 1) 尚有未答复必答问题 -> 阻止正式导出
-            unanswered = c.execute(
-                "SELECT COUNT(*) FROM task_decisions WHERE room_id=? AND answer=''", (rid,)
-            ).fetchone()[0]
-            if unanswered > 0:
-                raise ArtifactError(f"本空间尚有 {unanswered} 项未答复必答拍板问题，已阻止正式导出", 409)
+            blockers = []
+            files_out = []
 
-            # 2) 检查必交清单项（必交项缺件或未全部有效批准 -> 阻止正式导出）
-            checklist = c.execute(
-                "SELECT id, title, required, version_id FROM work_delivery_items WHERE room_id=?", (rid,)
+            unanswered = c.execute(
+                "SELECT id, question FROM task_decisions WHERE room_id=? AND answer=''", (rid,)
             ).fetchall()
+            for td_id, q in unanswered:
+                blockers.append({
+                    "kind": "pending_task_decision",
+                    "id": td_id,
+                    "title": f"待答复拍板：{str(q or '')[:80]}",
+                    "reason": "本空间仍有未答复的必答拍板问题",
+                    "jump": {"panel": "decisions", "id": td_id},
+                })
+
+            checklist = c.execute(
+                "SELECT id, title, required, version_id FROM work_delivery_items WHERE room_id=? ORDER BY created_at ASC",
+                (rid,),
+            ).fetchall()
+            req_by_vid = {}
             req_vids = []
-            unverified_scope = []
             for iid, title, req, vid in checklist:
                 if req:
                     if not vid:
-                        raise ArtifactError(f"必交项「{title}」尚未绑定留存版本，已阻止正式导出", 409)
-                    req_vids.append((iid, title, vid))
-                else:
-                    if not vid:
-                        unverified_scope.append(f"可选项未绑定：{title}")
+                        blockers.append({
+                            "kind": "missing_required_file",
+                            "id": iid,
+                            "title": f"必交项缺件：{title}",
+                            "reason": f"必交项「{title}」尚未绑定留存版本",
+                            "jump": {"panel": "checklist", "id": iid},
+                        })
+                    else:
+                        req_vids.append((iid, title, vid))
+                        req_by_vid.setdefault(vid, []).append(title)
 
-            # 收集待导出版本：若有必交清单优先以清单必交项为准，否则取调用方显式指定或本空间全部已批准文件版本
             candidate_vids = []
             if version_ids:
                 candidate_vids = list(dict.fromkeys(str(v) for v in version_ids if v))
-                # 若存在必交清单，仍要求所有必交项包含在内且均已通过
-                for _, title, rvid in req_vids:
+                for iid, title, rvid in req_vids:
                     if rvid not in candidate_vids:
-                        raise ArtifactError(f"正式导出缺少必交项「{title}」", 409)
+                        blockers.append({
+                            "kind": "missing_required_selection",
+                            "id": iid,
+                            "versionId": rvid,
+                            "title": f"未选必交项：{title}",
+                            "reason": f"正式导出必须包含必交项「{title}」",
+                            "jump": {"panel": "checklist", "id": iid, "versionId": rvid},
+                        })
             elif req_vids:
                 candidate_vids = list(dict.fromkeys(v for _, _, v in req_vids))
             else:
-                # 查找本空间所有非 @delivery 且具备当前有效明确批准决定的版本
                 for v_id, chk_j in c.execute("""
                     SELECT d.version_id, COALESCE(wc.check_json,'')
                     FROM work_decisions d
@@ -814,18 +928,62 @@ class Artifacts:
                       AND NOT EXISTS (SELECT 1 FROM work_decisions nx WHERE nx.supersedes=d.id)
                     ORDER BY d.created_at DESC
                 """, (rid,)):
-                    dk = decision_kind_from_check(chk_j)
-                    if dk == "approve" and v_id not in candidate_vids:
+                    if decision_kind_from_check(chk_j) == "approve" and v_id not in candidate_vids:
                         candidate_vids.append(v_id)
 
             if not candidate_vids:
-                raise ArtifactError("没有已通过正式人工验收的文件版本可导出（群内正文不代替附件）", 409)
+                blockers.append({
+                    "kind": "no_approved_files",
+                    "id": "",
+                    "title": "暂无可导出的已批准文件",
+                    "reason": "没有已通过正式人工验收的文件版本可导出（群内正文不代替附件）",
+                    "jump": {"panel": "artifacts"},
+                })
 
-            export_specs = []
+            from agentchat_evidence_review import review_list
+            ev_data = review_list(self.store, rid)
+            ev_items = ev_data.get("items") or []
+            linked_aids = set()
+            pending_by_aid = {}
+            for row in ev_items:
+                prev = row["previous"]
+                src_aid = (prev.get("replacement") or prev["source"]).get("artifactId")
+                tgt_aid = prev["target"]["artifactId"]
+                linked_aids.add(src_aid)
+                linked_aids.add(tgt_aid)
+                if row["status"] in ("review", "blocked"):
+                    pending_by_aid.setdefault(tgt_aid, []).append({
+                        "linkId": prev["id"],
+                        "field": prev["field"],
+                        "status": row["status"],
+                        "reasons": row["reasons"],
+                        "targetKey": prev["target"]["key"],
+                        "sourceKey": prev["source"]["key"],
+                    })
+
+            cached_work = {}
+            selected_aids = set()
             for vid in candidate_vids:
-                aid, did, rel_path, digest, suffix, size = self._version(rid, vid)
+                try:
+                    aid, did, rel_path, digest, suffix, size = self._version(rid, vid)
+                except ArtifactError as exc:
+                    blockers.append({
+                        "kind": "invalid_version",
+                        "versionId": vid,
+                        "title": f"无效版本：{vid}",
+                        "reason": str(exc),
+                        "jump": {"panel": "artifacts", "versionId": vid},
+                    })
+                    continue
+                selected_aids.add(aid)
                 if did == "@delivery":
-                    raise ArtifactError("正文留存不代替正式文件附件导出", 409)
+                    blockers.append({
+                        "kind": "delivery_body_not_file",
+                        "versionId": vid,
+                        "title": Path(rel_path).name,
+                        "reason": "正文留存不代替正式文件附件导出",
+                        "jump": {"panel": "artifacts", "versionId": vid},
+                    })
                 drow = c.execute(
                     "SELECT d.id, d.actor, d.text, d.created_at, COALESCE(wc.check_json,'') "
                     "FROM work_decisions d LEFT JOIN work_checks wc ON wc.decision_id=d.id "
@@ -839,14 +997,207 @@ class Artifacts:
                     (rid, vid),
                 ).fetchone()
                 dk = decision_kind_from_check(drow[4]) if drow else "none"
-                if not drow or dk != "approve":
-                    raise ArtifactError(f"版本 {vid}（{rel_path}）尚未获得当前有效批准决定（当前状态：{dk}），已阻止正式导出", 409)
-                export_specs.append({
-                    "artifactId": aid, "versionId": vid, "originalPath": rel_path,
-                    "sha256": digest, "suffix": suffix, "size": size,
-                    "decisionId": drow[0], "acceptedBy": drow[1],
-                    "decisionText": drow[2], "acceptedAt": drow[3],
+                cur_row = c.execute(
+                    "SELECT version_id FROM work_current_versions WHERE artifact_id=?", (aid,)
+                ).fetchone()
+                cur_vid = cur_row[0] if cur_row else ""
+                is_current = cur_vid == vid
+                ws = self.working_status(rid, vid, cached=cached_work)
+                pend_links = pending_by_aid.get(aid, [])
+
+                if dk != "approve":
+                    blockers.append({
+                        "kind": "unapproved_version",
+                        "artifactId": aid,
+                        "versionId": vid,
+                        "title": Path(rel_path).name,
+                        "reason": f"版本 {vid}（{rel_path}）尚未获得当前有效批准决定（当前状态：{dk}）",
+                        "jump": {"panel": "artifacts", "artifactId": aid, "versionId": vid},
+                    })
+                if not is_current:
+                    blockers.append({
+                        "kind": "stale_version",
+                        "artifactId": aid,
+                        "versionId": vid,
+                        "currentVersionId": cur_vid,
+                        "title": Path(rel_path).name,
+                        "reason": f"文件已有更新的当前留存版本（{cur_vid}），请核对并确认导出版本",
+                        "jump": {"panel": "artifacts", "artifactId": aid, "versionId": cur_vid},
+                    })
+                if ws.get("state") == "unreadable":
+                    blockers.append({
+                        "kind": "working_unreadable", "artifactId": aid, "versionId": vid,
+                        "title": Path(rel_path).name, "reason": "工作原件无法读取，请核对路径和授权后再导出",
+                        "jump": {"panel": "artifacts", "artifactId": aid, "versionId": vid},
+                    })
+                if ws.get("state") == "changed":
+                    blockers.append({
+                        "kind": "working_changed",
+                        "artifactId": aid,
+                        "versionId": vid,
+                        "title": Path(rel_path).name,
+                        "reason": "工作原件已改动，原批准仅适用于留存版，请先登记新版并复核",
+                        "jump": {"panel": "artifacts", "artifactId": aid, "versionId": vid},
+                    })
+                for pl in pend_links:
+                    blockers.append({
+                        "kind": "pending_evidence_review",
+                        "id": pl["linkId"],
+                        "artifactId": aid,
+                        "versionId": vid,
+                        "locationKey": pl["targetKey"],
+                        "title": f"{Path(rel_path).name} · {pl['field']}",
+                        "reason": "依据待复核，" + ("，".join(pl["reasons"]) or "请完成材料回查"),
+                        "jump": {"panel": "evidence", "linkId": pl["linkId"], "versionId": vid, "locationKey": pl["targetKey"]},
+                    })
+
+                files_out.append({
+                    "artifactId": aid,
+                    "versionId": vid,
+                    "currentVersionId": cur_vid,
+                    "isCurrent": is_current,
+                    "path": rel_path,
+                    "fileName": Path(rel_path).name,
+                    "sha256": digest,
+                    "size": size,
+                    "suffix": suffix,
+                    "required": vid in req_by_vid,
+                    "requiredTitles": req_by_vid.get(vid, []),
+                    "approvalStatus": dk,
+                    "decisionId": drow[0] if drow else "",
+                    "acceptedBy": drow[1] if drow else "",
+                    "acceptedAt": drow[3] if drow else 0,
+                    "working": ws,
+                    "pendingReviewPositions": pend_links,
+                    "hasEvidenceLinks": aid in linked_aids,
                 })
+
+            # Uncovered attachments registered in this room without any evidence link
+            uncovered = []
+            for aid, rel_path, cur_vid in c.execute("""
+                SELECT a.id, a.rel_path, c.version_id
+                  FROM work_artifacts a
+                  JOIN work_current_versions c ON c.artifact_id=a.id
+                 WHERE a.room_id=? AND a.dir_id<>'@delivery'
+                 ORDER BY c.registered_at DESC
+            """, (rid,)).fetchall():
+                if aid not in linked_aids:
+                    uncovered.append({
+                        "artifactId": aid,
+                        "versionId": cur_vid,
+                        "path": rel_path,
+                        "fileName": Path(rel_path).name,
+                        "selectedForExport": aid in selected_aids,
+                        "status": "uncovered",
+                        "label": "尚未核对（未建立依据关联）",
+                    })
+
+            # Follow only retained upstream positions used by the selected files.
+            from agentchat_evidence_review import _edge
+            upstream = {}
+            for row in ev_items:
+                src, dest = _edge(row["previous"])
+                upstream.setdefault(dest, []).append(src)
+            needed = set()
+            pending = [key for key in upstream if key[0] in selected_aids]
+            while pending:
+                point = pending.pop()
+                if point not in needed:
+                    needed.add(point)
+                    pending.extend(upstream.get(point, ()))
+            for iid, ino, status, aid, vid, loc, history in c.execute("""
+                    SELECT i.id,i.issue_no,i.status,v.artifact_id,i.version_id,i.location_key,i.history_json
+                      FROM remediation_issues i LEFT JOIN work_versions v ON v.id=i.version_id
+                     WHERE i.room_id=? AND i.status NOT IN ('waived','closed','confirmed')""", (rid,)):
+                positions = {(aid, loc)}
+                for event in json.loads(history or "[]"):
+                    ref = event.get("original")
+                    if ref:
+                        positions.add((ref.get("artifactId"), ref.get("key")))
+                if any(a in selected_aids for a, _ in positions) or positions.intersection(needed):
+                    blockers.append({
+                        "kind":"pending_remediation", "id":iid, "title":ino, "versionId":vid,
+                        "reason":f"整改项 {ino} 尚未确认解决或记录豁免，请先完成复核",
+                        "jump":{"panel":"remediation", "issueId":iid, "versionId":vid, "locationKey":loc},
+                    })
+
+            # Explicit waivers (from remediation_issues if table exists)
+            waivers = []
+            has_rem = c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='remediation_issues'"
+            ).fetchone()
+            if has_rem:
+                for iid, ino, req_txt, ver, loc, ce_json, upd in c.execute(
+                    "SELECT id, issue_no, requirement, version_id, location_key, close_evidence_json, updated_at "
+                    "FROM remediation_issues WHERE room_id=? AND status='waived' ORDER BY updated_at DESC",
+                    (rid,),
+                ).fetchall():
+                    ce = json.loads(ce_json or "{}")
+                    waivers.append({
+                        "issueId": iid,
+                        "issueNo": ino,
+                        "requirement": req_txt,
+                        "versionId": ver,
+                        "locationKey": loc,
+                        "reason": ce.get("reason") or "",
+                        "waivedBy": ce.get("waivedBy") or ce.get("reviewer") or "",
+                        "waivedAt": upd,
+                    })
+
+            if include_evidence and not any(r["status"] in ("confirmed", "retained") for r in ev_items
+                                           if r["previous"]["target"]["artifactId"] in selected_aids):
+                blockers.append({
+                    "kind": "no_confirmed_evidence",
+                    "id": "",
+                    "title": "尚无已确认的依据关联",
+                    "reason": "已勾选附带离线依据索引，但所选文件尚无已确认的依据关联",
+                    "jump": {"panel": "evidence"},
+                })
+
+            stamp = self._preflight_state_fingerprint(rid, candidate_vids, include_evidence)
+            return {
+                "roomId": rid,
+                "canExport": len(blockers) == 0,
+                "preflightStamp": stamp,
+                "files": files_out,
+                "blockers": blockers,
+                "blockerCount": len(blockers),
+                "waivers": waivers,
+                "uncoveredFiles": uncovered,
+                "formalPackageIsolation": {
+                    "containsInternalNotes": False,
+                    "containsMobileFeedback": False,
+                    "containsBlindTrialDetails": False,
+                    "note": "正式交付包仅包含获准交付文件与可选离线依据索引；内部查证记录、手机意见与盲评材料均与正式包隔离。",
+                },
+            }
+
+    def export_accepted(self, rid, target_dir, *, version_ids=None, interrupt_after=0,
+                        include_evidence=False, preflight_stamp=""):
+        """从已验收快照导出至新目录；缺件、损坏、尚有必答问题、预览后变动或中断时绝不产生成功记录。"""
+        import agentchat_files as files
+        dest_root = Path(str(target_dir or "").strip())
+        if not dest_root.is_absolute() or not files.local(dest_root):
+            raise ArtifactError("导出目标必须为有效的本机绝对目录路径")
+        with self.store.lock:
+            if not self.store.room(rid):
+                raise ArtifactError("空间不存在", 404)
+            c = self.store.conn
+            # A preview stamp detects changes. It is never a permission to export.
+            prepared = self.delivery_preflight(rid, version_ids=version_ids, include_evidence=include_evidence)
+            initial_stamp = prepared["preflightStamp"]
+            if preflight_stamp and preflight_stamp != initial_stamp:
+                raise ArtifactError("交付预检已失效，文件、附件、批准或整改状态已变化，请刷新并核对", 409)
+            if not prepared["canExport"]:
+                raise ArtifactError("已阻止正式导出，" + "；".join(
+                    row["reason"] for row in prepared["blockers"][:4]), 409)
+            export_specs = prepared["files"]
+            candidate_vids = [f["versionId"] for f in export_specs]
+            unverified_scope = []
+            optional = c.execute("SELECT COUNT(*) FROM work_delivery_items "
+                                 "WHERE room_id=? AND required=0 AND COALESCE(version_id,'')=''", (rid,)).fetchone()[0]
+            if optional:
+                unverified_scope.append(f"{optional} 项可选交付件未绑定文件")
 
         from agentchat_evidence_review import delivery_evidence, evidence_html
         evidence = delivery_evidence(self.store, rid, export_specs)
@@ -860,14 +1211,17 @@ class Artifacts:
             verified_sources.append((spec, src_path))
 
         # 4) 暂存目录复制 + 同名重命名 + 落盘后二次 SHA-256 校验，最后原子落盘成功清单
+        manifest_final = dest_root / "formal-delivery-manifest.json"
+        if os.path.lexists(manifest_final):
+            raise ArtifactError("该目录已有正式交付清单，请选择新目录，避免混入上次交付", 409)
         dest_root.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".export-staging-", dir=dest_root))
         exported_files = []
-        used_names = set()
+        used_names = {manifest_final.name.casefold()}
         copied_count = 0
         try:
             for spec, src_path in verified_sources:
-                base_name = Path(spec["originalPath"]).name
+                base_name = spec["fileName"]
                 stem, suf = Path(base_name).stem, Path(base_name).suffix
                 out_name = base_name
                 seq_n = 2
@@ -886,7 +1240,7 @@ class Artifacts:
                     raise ArtifactError(f"导出文件 {out_name} 校验不一致，已中止导出", 409)
                 exported_files.append({
                     "exportName": out_name,
-                    "originalPath": spec["originalPath"],
+                    "originalPath": spec["fileName"],
                     "artifactId": spec["artifactId"],
                     "versionId": spec["versionId"],
                     "sha256": actual_sha,
@@ -894,7 +1248,7 @@ class Artifacts:
                     "acceptedAt": spec["acceptedAt"],
                     "acceptedBy": spec["acceptedBy"],
                     "decisionId": spec["decisionId"],
-                    "decisionText": spec["decisionText"],
+                    "decisionKind": "approve",
                 })
 
             unverified_scope.append("外部编辑工具自行写入或未登记至本系统的工作副本不在本次正式验收范围内。")
@@ -909,7 +1263,7 @@ class Artifacts:
             if include_evidence:
                 name = "交付依据索引.html"
                 n = 1
-                while (dest_root / name).exists():
+                while name.casefold() in used_names or os.path.lexists(dest_root / name):
                     n += 1
                     name = f"交付依据索引 ({n}).html"
                 page = staging / name
@@ -921,6 +1275,8 @@ class Artifacts:
 
             # 全部校验通过后依次移入最终目录，最后放清单文件（清单存在才代表正式导出成功！）
             with self.store.write_transaction() as conn:
+                if self._preflight_state_fingerprint(rid, candidate_vids, include_evidence) != initial_stamp:
+                    raise ArtifactError("导出前检测到文件版本、附件、关联或批准状态发生变化，已中止混版导出，请刷新预检", 409)
                 if evidence != delivery_evidence(self.store, rid, export_specs):
                     raise ArtifactError("回查记录已更新，请刷新后重新导出", 409)
                 if conn.execute("SELECT 1 FROM task_decisions WHERE room_id=? AND answer='' LIMIT 1", (rid,)).fetchone():
@@ -931,12 +1287,11 @@ class Artifacts:
                 for spec in export_specs:
                     if conn.execute("SELECT 1 FROM work_decisions WHERE supersedes=?", (spec["decisionId"],)).fetchone():
                         raise ArtifactError("批准决定已变更，请刷新后重新导出", 409)
-                for ef in exported_files:
-                    os.replace(staging / ef["exportName"], dest_root / ef["exportName"])
+                outputs = [staging / item["exportName"] for item in exported_files]
                 if include_evidence:
-                    os.replace(page, dest_root / name)
-                manifest_final = dest_root / "formal-delivery-manifest.json"
-                os.replace(manifest_stage, manifest_final)
+                    outputs.append(page)
+                outputs.append(manifest_stage)
+                _publish_files(outputs, dest_root)
             return {"ok": True, "exportDir": str(dest_root), "manifestPath": str(manifest_final), "manifest": manifest}
         except Exception:
             # 中断或异常时清理暂存，绝不留下 formal-delivery-manifest.json 假成功记录

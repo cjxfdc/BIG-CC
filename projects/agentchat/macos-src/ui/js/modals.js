@@ -325,7 +325,7 @@ async function providerAction(btn) {
   btn.disabled = true;
   try {
     const resp = await api('/api/human/jobs/resume-provider', {method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({roomId:rid,agentId:h.agentId,attemptId:h.attemptId,queueStamp:h.queueStamp})});
+      body:JSON.stringify({roomId:rid,agentId:h.agentId,attemptId:h.attemptId,queueStamp:h.queueStamp,requestId:btn.dataset.requestId ||= crypto.randomUUID()})});
     await refresh();
     toast(resp.message);
   } catch (e) { toast(e.message); await refresh(); }

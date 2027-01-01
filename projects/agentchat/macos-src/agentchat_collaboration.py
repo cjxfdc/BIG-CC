@@ -88,6 +88,9 @@ def ensure_collaboration_schema(conn):
     ensure_planner_schema(conn)
     from agentchat_remediation import ensure_remediation_schema
     ensure_remediation_schema(conn)
+    from agentchat_project_review import ensure_project_review_schema, review_legacy_confirmations
+    ensure_project_review_schema(conn)
+    review_legacy_confirmations(conn)
     from agentchat_memory import ensure_memory_schema
     ensure_memory_schema(conn)
     from agentchat_templates import ensure_templates_schema
