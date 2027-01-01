@@ -25,11 +25,27 @@ jobs:
           mv AgentChat-3.3.0.0-android-release.apk app.apk
           echo 'b03eefd23998cdd4131623803ec1736e96060b6a102a85161cc550df9190f93e  app.apk' | sha256sum -c -
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          sdkmanager 'platform-tools' 'emulator' 'system-images;android-${{ matrix.api }};google_apis;x86_64' > sdk.log
-          echo 'no' | avdmanager create avd -n ac4 -k 'system-images;android-${{ matrix.api }};google_apis;x86_64'
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager 'platform-tools'  'emulator' 'system-images;android-${{ matrix.api }};google_apis;x86_64' > sdk.log
+          echo 'no' | avdmanager create avd --force -n ac4 --path "$ANDROID_AVD_HOME/ac4.avd" -k 'system-images;android-${{ matrix.api }};google_apis;x86_64'
+          avdmanager list avd
+          if [ ! -f "$ANDROID_AVD_HOME/ac4.ini" ]; then
+            test -s "$ANDROID_AVD_HOME/ac4.avd/config.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s/ac4.avd\ntarget=android-%s\n' "$ANDROID_AVD_HOME" "${{ matrix.api }}" > "$ANDROID_AVD_HOME/ac4.ini"
+          fi
+          emulator -list-avds | grep '^ac4$'
+          adb start-server
           sudo chown "$USER" /dev/kvm
-          emulator -avd ac4 -no-audio -no-window -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
-          timeout 260 adb wait-for-device
+          emulator -avd ac4 -no-audio -no-window -no-boot-anim -no-snapshot -gpu swiftshader > emulator.log 2>&1 &
+          pid=$!
+          for i in {1..90}; do
+            if ! kill -0 "$pid" 2>/dev/null; then tail -50 emulator.log; exit 1; fi
+            if adb devices | grep -q 'emulator-'; then break; fi
+            sleep 2
+          done
+          timeout 60 adb wait-for-device
           for i in {1..100}; do
             if [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then break; fi
             sleep 3
