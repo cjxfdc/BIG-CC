@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """Desktop update preferences, checking and orderly exit coordination."""
 
+import hashlib
+from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -46,6 +49,17 @@ class UpdateController:
         self.install_now_pending = False
         self.settings = installer.root / "preferences.json" if installer else None
         self.automatic = bool(self.settings and stored(self.settings).get("automatic"))
+        self._exe_sha256 = self._compute_exe_digest()
+
+    def _compute_exe_digest(self):
+        try:
+            target = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__).resolve()
+            if target.is_file():
+                with target.open("rb") as f:
+                    return hashlib.file_digest(f, "sha256").hexdigest()
+        except Exception:
+            pass
+        return ""
 
     def status(self):
         with self.lock:
@@ -54,8 +68,46 @@ class UpdateController:
                 pct = min(100, int(self.download_bytes * 100 / self.download_total))
             elif self.prepared:
                 pct = 100
+            identity = self.installer.runtime_identity(self.installed) if self.installer else {
+                "runningVersion": self.installed,
+                "installDir": "",
+                "installDirVersion": self.installed,
+                "pendingSwitch": False,
+                "versionMismatch": False,
+                "lastSwitchState": "",
+                "lastSwitchReason": "",
+                "lastSwitchPhase": "",
+                "lastSwitchTarget": "",
+                "lastSwitchAt": 0,
+            }
+            pending_switch = bool(
+                identity["pendingSwitch"] or self.apply or self.install_now_pending
+                or self.exit_status == "draining" or self.stage == "installing"
+            )
+            channel = "stable" if self.policy.environment == "production" else self.policy.environment
+            last_state = identity["lastSwitchState"]
+            last_reason = identity["lastSwitchReason"]
+            if self.exit_status == "deferred":
+                last_state = "deferred"
+                last_reason = "应用仍有在途任务或 B 待回传，更新已推迟，尚未安装切换"
+            elif self.exit_status == "draining" or self.stage == "installing":
+                last_state = "waiting"
+                last_reason = "正在等待在途任务收尾并切换版本，尚未安装完成"
             return {
-                "installed": self.installed, "environment": self.policy.environment,
+                "installed": self.installed,
+                "runningVersion": identity["runningVersion"],
+                "installDir": identity["installDir"],
+                "installDirVersion": identity["installDirVersion"],
+                "versionMismatch": identity["versionMismatch"],
+                "channel": channel,
+                "exeSha256": self._exe_sha256,
+                "pendingSwitch": pending_switch,
+                "lastSwitchState": last_state,
+                "lastSwitchReason": last_reason,
+                "lastSwitchPhase": identity["lastSwitchPhase"],
+                "lastSwitchTarget": identity["lastSwitchTarget"],
+                "lastSwitchAt": identity["lastSwitchAt"],
+                "environment": self.policy.environment,
                 "signedInstallAvailable": bool(self.policy.root and self.installer),
                 "automatic": self.automatic, "checking": self.checking, "prepared": bool(self.prepared),
                 "stage": self.stage,
@@ -275,6 +327,8 @@ class UpdateController:
                 self.server.cond.notify_all()
             message = "应用仍有在途任务或 B 待回传，更新已推迟"
             self.installer.log(message)
+            self.installer.record_status("deferred", message, old_version=self.installed,
+                                         target_version=(self.prepared or {}).get("version", ""), phase="deferred")
             on_deferred(message)
 
         threading.Thread(target=drain, daemon=True).start()

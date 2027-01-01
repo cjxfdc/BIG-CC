@@ -126,7 +126,9 @@ function openInbox() {
       ${i.correctionReason ? '<p>待更正 · ' + esc(i.correctionReason) + '</p>' : ''}
       ${i.question ? '<p>' + esc(i.question) + '</p>' : ''}</div>
       ${i.providerAttention ? wbBtn('进入空间处理','enter',i.roomId) : ''}
-      ${wbBtn(i.action, 'detail', i.jobId, i.roomId)}</section>`).join('') || '<p>所有空间都已处理完毕。</p>');
+      ${wbBtn(i.action, 'detail', i.jobId, i.roomId)}</section>`).join('') || '<p>当前没有任务提醒。材料变更和整改进度可按项目查看。</p>');
+  $('#wb-content').insertAdjacentHTML('afterbegin', `<nav class="wb-actions">
+    ${wbBtn('按项目查看','pr-inbox')}${currentRoom ? wbBtn('当前项目','pr-inbox',currentRoom) : ''}</nav>`);
   wbState.inboxSignature = JSON.stringify(items);
 }
 window.updateInbox = () => {
@@ -234,6 +236,7 @@ async function openWorkJob(rid, id) {
       <p id="wb-job-status" class="wb-${job.group}">${esc(wbJobStatus(job))}</p>
       <p class="wb-meta">派单 ${esc(job.jobId)}${job.attemptId ? ' · 尝试 ' + esc(job.attemptId) : ''} · 修订 ${esc(job.revision || '未核实')} · ${esc(wbWhen(job.updatedAt))}</p>
       ${renderTaskViewSummary(job)}
+      ${['failed','sent_unknown'].includes(job.status)?'<div id="pr-diagnosis" class="pr-card" role="status">正在核查尝试与已登记文件…</div>':''}
       <div id="wb-job-step" class="wb-text" ${job.step || job.reason ? '' : 'hidden'}>${esc(job.step || dispatchReason(job.reason) || '')}</div>
       ${runInfo(job)}
       ${renderVerification(job)}
@@ -250,6 +253,7 @@ async function openWorkJob(rid, id) {
       ${job.attempts.length ? `<details><summary>执行尝试（${job.attempts.length}）</summary><ul>
         ${job.attempts.map((a) => `<li class="wb-meta">${esc(wbAttemptLabels[a.status] || a.status)} · ${esc(wbWhen(a.createdAt))} · ${esc(a.id)}${a.reason ? ' · ' + esc(dispatchReason(a.reason)) : ''}</li>`).join('')}
       </ul></details>` : ''}`;
+    ProjectReview.diagnosis(job,$('#pr-diagnosis'));
     if (job.subState === 'awaiting_human_body') $('#wb-body').focus();
   } catch (err) {
     if (wb.open && generation === wbState.revision) $('#wb-content').textContent = err.message;
@@ -539,7 +543,7 @@ async function openArtifacts(rid = currentRoom, focusLink = '') {
       a.versions.filter(v=>v.decisions?.find(d=>!d.superseded && !d.requiresConfirmation)?.decisionKind==='approve')
         .map(v=>({id:v.id,path:a.path,hash:v.sha256,current:a.currentVersionId===v.id})));
     $('#wb-content').innerHTML = `<div class="wb-actions">${wbBtn('跨空间总览', 'board')}
-      ${fromDetail ? wbBtn('返回派单详情', 'detail', fromDetail.jobId, rid) : ''}${wbBtn('终稿与取消复核', 'final-audit', rid)}${wbBtn('刷新成果', 'artifacts', rid)}
+      ${fromDetail ? wbBtn('返回派单详情', 'detail', fromDetail.jobId, rid) : ''}${wbBtn('项目待办','pr-inbox',rid)}${wbBtn('项目用量','pr-usage',rid)}${wbBtn('终稿与取消复核', 'final-audit', rid)}${wbBtn('刷新成果', 'artifacts', rid)}
       ${artifacts.length ? wbBtn('导出成果及拍板清单', 'export-artifacts') : ''}</div>
       <p class="wb-meta">${esc(room?.name || rid)}${source ? ' · 已选来源 #' + source.seq : ''}</p>
       <section id="ev-review" aria-label="材料回查"></section>
@@ -884,16 +888,37 @@ async function openArtifacts(rid = currentRoom, focusLink = '') {
           result.textContent = '请至少勾选一个已批准的文件版本。';
           return;
         }
+        const targetDir=$('#wb-export-dir').value.trim(), includeEvidence=$('#wb-export-evidence').checked;
         submit.disabled = true;
-        result.textContent = '正在核对决定、必交项与关联依据…';
+        result.textContent = '正在核对决定、必交项、豁免与关联依据…';
         try {
-          const res = await wbPost('artifacts/export', {
-            roomId: rid, versionIds,
-            targetDir: $('#wb-export-dir').value.trim(),
-            includeEvidence: $('#wb-export-evidence').checked,
+          const pre = await wbGet('artifacts/preflight', {
+            room: rid,
+            versionIds: versionIds ? versionIds.join(',') : '',
+            includeEvidence: includeEvidence ? '1' : '0',
           });
           if (!result.isConnected) return;
-          result.textContent = `正式导出成功（${res.manifest?.fileCount || 0} 份${res.manifest?.evidenceIndex ? '，含离线依据索引' : ''}）　${res.manifestPath || ''}`;
+          const latest = scope.value==='selected' ? [...choices.querySelectorAll('input:checked')].map(x=>x.value) : undefined;
+          if (targetDir!==$('#wb-export-dir').value.trim() || includeEvidence!==$('#wb-export-evidence').checked ||
+              JSON.stringify(latest)!==JSON.stringify(versionIds)) {
+            result.textContent='导出范围或目录已改变，请重新核对。';
+            return;
+          }
+          if (!pre.canExport) {
+            const firstBlock = (pre.blockers || []).slice(0, 3).map(b => b.reason).join('；');
+            result.textContent = `导出预检发现 ${pre.blockerCount} 项阻塞：${firstBlock}`;
+            toast('交付预检未通过，请先处理阻塞项');
+            return;
+          }
+          const uncovNote = pre.uncoveredFiles?.length ? `（另提示 ${pre.uncoveredFiles.length} 份未关联附件尚未核对）` : '';
+          result.textContent = `预检通过${uncovNote}，正在原子导出正式交付包…`;
+          const res = await wbPost('artifacts/export', {
+            roomId: rid, versionIds,
+            targetDir, includeEvidence,
+            preflightStamp: pre.preflightStamp,
+          });
+          if (!result.isConnected) return;
+          result.textContent = `正式导出成功（${res.manifest?.fileCount || 0} 份${res.manifest?.evidenceIndex ? '，含离线依据索引' : ''}）${uncovNote}　${res.manifestPath || ''}`;
           toast('正式成果导出完成');
         } catch (err) {
           if (!result.isConnected) return;
@@ -1213,6 +1238,10 @@ wb.addEventListener('click', async (event) => {
     if (action === 'workflow-create') await createWorkflow(key);
     if (action === 'review-action') await reviewAction(key);
     if (action === 'inbox') openInbox();
+    if (action === 'pr-inbox') await ProjectReview.inbox(key);
+    if (action === 'pr-usage') await ProjectReview.usage(key);
+    if (action === 'pr-issue') await ProjectReview.issue(key,extra);
+    if (action === 'pr-convert') await ProjectReview.convert(key,extra);
     if (action === 'answer-source') await wbJump(wbState.job.roomId,key,Number(extra));
     if (action === 'answer') {
       const job = wbState.job;
@@ -1300,6 +1329,8 @@ function updateFollow(){
   if (onceEl) {
     if(opt && Object.keys(opt).length){
       const parts=[];
+      if(opt.historyMode==='focus')parts.push('精简旧回复');
+      if(opt.historyMode==='all')parts.push('全部历史');
       if(opt.effort)parts.push(effLbl[opt.effort]||opt.effort);
       if(opt.contextWindow)parts.push('窗口'+opt.contextWindow);
       else if(opt.context)parts.push(Math.round(opt.context/1000)+'k');
@@ -1472,7 +1503,7 @@ async function retryProviderJob(button) {
   if (!confirm(`已确认 #${j.triggerSeq} 未执行且已解决接入问题？\n将按原单配置重新排队，可能产生费用。请先确认没有生成文件或其他外部操作。`)) return;
   button.disabled = true;
   try {
-    const r = await wbPost('jobs/retry-provider',{roomId:j.roomId,jobId:j.jobId,attemptId:j.attemptId,confirmedNotExecuted:true});
+    const r = await wbPost('jobs/retry-provider',{roomId:j.roomId,jobId:j.jobId,attemptId:j.attemptId,confirmedNotExecuted:true,requestId:button.dataset.requestId ||= crypto.randomUUID()});
     toast(r.message);
     if (wb.open && wbState.job === j) await openWorkJob(j.roomId,j.jobId);
   } catch(e) { toast(e.message); }
@@ -1536,7 +1567,7 @@ async function openMemoryReview(job) {
       form.querySelectorAll('input').forEach(el=>el.disabled=true);
       try {
         const res = await wbPost('jobs/retry-memory', {...identity, attemptId:job.attemptId,
-          expectedStamp:pv.assemblyStamp, selectedIds});
+          expectedStamp:pv.assemblyStamp, selectedIds, requestId:crypto.randomUUID()});
         if (current()) {
           toast(res.message);
           await openWorkJob(job.roomId,job.jobId);

@@ -22,8 +22,8 @@ function initReviewTrials(root, room, artifacts) {
     if (!live() || generation!==ticket) return;
     if (!id) {
       current = null;
-      display(`<div class="wb-actions">${button('create','新建盲评')}<span class="wb-meta">比较已有答复，不调用助手或产生费用。</span></div>
-        ${data.trials.map(t=>`<article class="ev-top"><strong>${esc(t.prompt)}</strong><span class="wb-meta">${esc(wbWhen(t.createdAt))}</span>
+      display(`<div class="wb-actions">${button('create','新建盲评')}${button('stratified','分层统计与协作建议')}<span class="wb-meta">比较已有答复，不调用助手或产生费用。</span></div>
+        ${data.trials.map(t=>`<article class="ev-top"><strong>${esc(t.prompt)}</strong><span class="wb-meta">${t.taskCategory?esc(t.taskCategory)+' · ':''}${esc(t.rubricVersion||'v1')} · ${esc(wbWhen(t.createdAt))}</span>
         ${button('open',t.gradedAt?'查看对照':'导出或回收评分',t.id)}</article>`).join('')}`);
       return;
     }
@@ -58,6 +58,8 @@ function initReviewTrials(root, room, artifacts) {
         <label>任务要求<input name="prompt" maxlength="500" required placeholder="例如 核对概算并定位漏项"></label>
         <div class="ev-pair"><label>共同材料<select name="sourceVersionId" required>${options(files)}</select></label>
         <label>各组用时上限（分钟）<input type="number" name="limitMinutes" min="1" max="1440" required></label></div>
+        <div class="ev-pair"><label>任务类别（可选，用于分层统计）<select name="taskCategory"><option value="">未分类</option><option value="amount">金额核对</option><option value="contract">合同条款</option><option value="cross_table">跨表勾稽</option><option value="general">综合复核</option></select></label>
+        <label>评分规则版本<input name="rubricVersion" maxlength="40" value="v1" placeholder="v1"></label></div>
         <label>预设关键问题编号（可选，每行一项）<textarea name="critical" rows="3" maxlength="16200" placeholder="按共同编号规则填写，例如 工程费、预备费分两行填写"></textarea></label>
         <small>创建后锁定，评分前不展示清单。请事先约定编号规则，揭示后按编号精确核对共同漏项。清单外的有效发现仍单列计入。</small>
         <label>统一计费口径<input name="billing" maxlength="240" required placeholder="例如 仅本轮实际推理费用，含重试，不含人工"></label>
@@ -91,6 +93,8 @@ function initReviewTrials(root, room, artifacts) {
       try {
         const res = await wbPost(route,{roomId:room,action:'create',requestId,attested:true,submissions,
           critical:values.critical.split(/\r?\n/).map(v=>v.trim()).filter(Boolean),
+          taskCategory:(values.taskCategory||'').trim(),
+          rubricVersion:(values.rubricVersion||'').trim()||'v1',
           prompt:values.prompt,billing:values.billing,limitMinutes:Number(values.limitMinutes),sourceVersionId:values.sourceVersionId});
         if (form.isConnected) await load(res.id);
       } catch (err) {fail(err); save.disabled=false;}
@@ -112,7 +116,7 @@ function initReviewTrials(root, room, artifacts) {
       <div><strong>${g.valid} 项有效</strong> · ${g.repeats} 条重复 · ${g.invalid} 条无效</div>
       ${i ? `<p>新增 ${g.additional} 项 · 遗漏 ${g.missed} 项<br>净增 ${signed(g.net)} 项</p>
         <p class="wb-meta">${round(g.addedRounds)}有新增 · ${round(g.lostRounds)}有遗漏</p>`:'<p>单助手为比较基准</p>'}
-      ${report.critical ? `<p>关键漏项 ${g.criticalMissed} 项${i ? `<br>多发现 ${g.criticalAdditional} 项 · 少发现 ${g.criticalLost} 项`:''}</p>`:''}
+      ${report.critical ? `<p>按项命中 ${g.criticalFound}/${g.criticalDenominator}（${esc(g.criticalItemHitRate??'0.00')}%）<br>按轮平均 ${esc(g.criticalRoundAvgRate??'0.00')}% · 关键漏项 ${g.criticalMissed} 项${i ? `<br>多发现 ${g.criticalAdditional} 项 · 少发现 ${g.criticalLost} 项`:''}</p>`:''}
       <p>人工复核 ${g.seconds} 秒${i?` · 相差 ${signed(g.deltaSeconds)} 秒`:''}</p>
       ${i && g.additional ? `<p>每新增一项 · 相差 ${seconds(g.secondsPerAdditional)} 秒</p>`:''}
       <div class="trial-pricing"><b>${round(report.priced)}费用完整</b>
@@ -122,17 +126,17 @@ function initReviewTrials(root, room, artifacts) {
     </section>`).join('');
     display(`<section class="trial-series">
       <div class="ev-top"><strong>同条件对照</strong>${button('open','返回本轮',id)}${button('reuse','沿用要求新建',id)}</div>
-      <p>${esc(protocol.prompt)} · ${protocol.limitMinutes} 分钟 · ${esc(snapshot.analysis.billing)}</p>
-      <p><b>纳入 ${round(report.included)}材料</b> · ${report.matched} 轮已评分 · 合并 ${report.repeated} 轮重复 · ${round(report.priced)}费用完整</p>
-      ${missed?`<div class="wb-actions"><strong>三组共同漏掉 ${report.allMissed} 项预设关键问题</strong>
+      <p>${esc(protocol.prompt)} · ${protocol.limitMinutes} 分钟 · ${esc(snapshot.analysis.billing)}${report.taskCategory?' · 类别 '+esc(report.taskCategory):''} · 规则 ${esc(report.rubricVersion||'v1')}</p>
+      <p><b>纳入 ${round(report.included)}材料</b> · ${report.matched} 轮已评分 · 合并 ${report.repeated} 轮重复 · ${round(report.priced)}费用完整${report.pricingCoverage?`（计费覆盖率 ${esc(report.pricingCoverage.rate)}%）`:''}</p>
+      ${missed?`<div class="wb-actions"><strong>三组共同漏掉 ${report.allMissed} 项预设关键问题${report.criticalDenominator?`（总分母 ${report.criticalDenominator}）`:''}</strong>
         ${button("open","查看漏项所在轮次",missed.id)}</div>`:`<p class="trial-conclusion">${esc(report.guidance)}</p>`}
       <div class="trial-grid">${details}</div>
-      <div class="wb-meta">问题按每份材料分别去重。人工时间按全部纳入样本计算。费用只比较三组都完整的同一批材料，差额除以其中的新增项数。遗漏单列。不会自动调整派单。</div>
-      <details class="trial-text"><summary>查看样本和计算范围</summary>
-        <p>只选本空间要求、时限、计费口径相同，并且同样设有或未设关键清单的已评分试验。${report.truncated?'只统计最近 100 轮。':''}
+      <div class="wb-meta">按项命中率反映“总共找出多少关键问题”，按轮平均反映“平均每份材料做得怎样”。问题按每份材料分别去重。费用只比较三组都完整的同一批材料，不会自动调整派单。</div>
+      <details class="trial-text"><summary>查看样本、每轮分母与计算范围</summary>
+        <p>只选本空间要求、时限、计费口径、任务类别与评分规则版本相同，并且同样设有或未设关键清单的已评分试验。${report.truncated?'只统计最近 100 轮。':''}
         同一文件的不同修订或同一份提取正文合并处理，取其中最后评分的一轮。条件由组织人填写，结果仅供本批材料复盘。</p>
         ${report.rounds.map(r=>`<div class="ev-top"><span>${esc(wbWhen(r.gradedAt))} · #${esc(r.id.slice(-8))}</span>
-          <span>三组有效项 ${r.valid.map(Number).join(' / ')} · ${r.priced?'费用完整':'费用不全'}${r.allMissed?' · 共同漏项 '+r.allMissed:''}</span>${button('open','查看该轮',r.id)}</div>`).join('')}
+          <span>三组有效项 ${r.valid.map(Number).join(' / ')}${r.criticalCount?` · 关键项分母 ${r.criticalCount}（命中 ${(r.criticalFound||[]).join('/')}）`:''} · ${r.priced?'费用完整':'费用不全'}${r.allMissed?' · 共同漏项 '+r.allMissed:''}</span>${button('open','查看该轮',r.id)}</div>`).join('')}
       </details>
     </section>`);
   }
@@ -216,6 +220,24 @@ function initReviewTrials(root, room, artifacts) {
     try {
       switch (b.dataset.trial) {
         case 'create': create(); break;
+        case 'stratified': {
+          const gen = ++ticket;
+          status.textContent = '正在汇总分层盲评…';
+          const [stData, recData] = await Promise.all([
+            wbGet(route + '/stratified', {room}),
+            wbGet(route + '/recommend', {room}),
+          ]);
+          if (!live() || gen !== ticket) return;
+          display(`<div class="ev-top"><strong>按任务类型分层统计与协作建议</strong>${back}</div>
+            <p class="trial-conclusion">${esc(recData.reason)}（样本 ${recData.sampleCount} 份，计费覆盖率 ${esc(recData.pricingCoverage?.rate||'0.00')}%，不会自动派单）</p>
+            ${(recData.limitations||[]).map(x=>`<p class="wb-meta">• ${esc(x)}</p>`).join('')}
+            ${stData.strata.length ? stData.strata.map(s=>`<article class="ev-card">
+              <div class="ev-top"><strong>${esc(s.taskCategory||'未分类')} · 规则 ${esc(s.rubricVersion||'v1')}</strong>
+                <span class="wb-meta">纳入 ${s.included} 份 · 计费覆盖 ${s.pricingCoverage.priced}/${s.pricingCoverage.total}（${esc(s.pricingCoverage.rate)}%）</span></div>
+              <div class="trial-grid">${s.groups.map(g=>`<div class="trial-result"><b>${esc(g.name)}</b><p>有效 ${g.valid} · 净增 ${g.net}</p>${s.critical?`<p>按项 ${g.criticalFound}/${g.criticalDenominator}（${esc(g.criticalItemHitRate||'0.00')}%） · 按轮 ${esc(g.criticalRoundAvgRate||'0.00')}%</p>`:''}<p>耗时 ${g.seconds}s</p></div>`).join('')}</div>
+            </article>`).join('') : '<p class="wb-meta">暂无已评分盲评样本。</p>'}`);
+          break;
+        }
         case 'series': await series(b.dataset.id); break;
         case 'reuse':
           if (current?.analysis && current.packet.id===b.dataset.id) create(current);

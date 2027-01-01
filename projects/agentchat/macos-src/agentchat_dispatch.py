@@ -2301,6 +2301,10 @@ class DispatchEngine:
                 if action == "redispatch" and att["status"] == "cancelled" and att["invalidationReason"] == "human_redispatch":
                     return 200, {"ok": True, "idempotent": True, "action": action}
 
+                if action == "redispatch":
+                    from agentchat_recovery import _attempt_written_files
+                    if _attempt_written_files(c, rid, job_id, attempt_id):
+                        return 409, {"error": "已登记文件，先核实结果与原客户端记录，不能直接重派"}
                 if action != "cancel" and not self.store.collaboration.valid_job_inputs(rid, job_id):
                     return 409, {"error": "拍板或验收依据已缺失，请重新安排任务"}
                 if action in ("human_confirmed", "redispatch") and self._needs_correction(attempt_id):

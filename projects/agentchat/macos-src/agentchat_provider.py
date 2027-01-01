@@ -498,23 +498,50 @@ def queue_stamp(c, rid, aid, attempt):
     return h.hexdigest()
 
 
-def resume_in_tx(c, rid, aid, attempt, now, stamp=None):
-    """Release future work only. Leave original attempts and local guards intact."""
-    if stamp is not None and (not stamp or queue_stamp(c,rid,aid,attempt)!=stamp):
-        return 409, {"error":"暂存任务已变化，请刷新核对后再恢复。"}
+def resume_in_tx(c, rid, aid, attempt, now, stamp=None, *, request_id=""):
+    """Release future work only. Leave original attempts and local guards intact.
+
+    Supports idempotent request_id (AC-07) so simultaneous clicks across desktop
+    and mobile execute at most once while stale operations fail cleanly with 409.
+    """
+    from agentchat_recovery import ensure_recovery_ops_schema, _req_hash
+    op_id = str(request_id or "").strip()[:100]
+    req_sig = _req_hash({"action": "provider_resume", "roomId": rid, "agentId": aid,
+                         "attemptId": attempt, "stamp": stamp or ""}) if op_id else ""
+    if op_id:
+        ensure_recovery_ops_schema(c)
+        prev = c.execute(
+            "SELECT request_hash, result_json FROM recovery_operations WHERE room_id=? AND operation_id=?",
+            (rid, op_id),
+        ).fetchone()
+        if prev:
+            if prev[0] != req_sig:
+                return 409, {"error": "同一恢复操作编号已用于其他请求，请刷新后核对。"}
+            res = json.loads(prev[1])
+            res["idempotent"] = True
+            return 200, res
+    if stamp is not None and (not stamp or queue_stamp(c, rid, aid, attempt) != stamp):
+        return 409, {"error": "暂存任务已变化，请刷新核对后再恢复。"}
     changed = c.execute("""DELETE FROM provider_holds
         WHERE room_id=? AND agent_id=? AND attempt_id=? AND (until_at=0 OR until_at>?)
           AND EXISTS (SELECT 1 FROM room_members m WHERE m.room_id=provider_holds.room_id
             AND m.agent_id=provider_holds.agent_id AND m.member_config_ver=provider_holds.member_ver
             AND m.listen_mode='headless_cli')""", (rid, aid, attempt, now)).rowcount
     if not changed:
-        return 409, {"error":"该提醒已更新或已解除，请刷新后核对。"}
-    return 200, {"ok":True,"message":"已解除本次接入限制。待办按原规则领取，原单不会自动重发。"}
+        return 409, {"error": "该提醒已更新或已解除，请刷新后核对。"}
+    res = {"ok": True, "idempotent": False, "message": "已解除本次接入限制。待办按原规则领取，原单不会自动重发。"}
+    if op_id:
+        c.execute(
+            "INSERT INTO recovery_operations(room_id,operation_id,action,request_hash,result_json,created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (rid, op_id, "provider_resume", req_sig, json.dumps(res, ensure_ascii=False), now),
+        )
+    return 200, res
 
 
-def resume(store, rid, aid, attempt, now, stamp=None):
+def resume(store, rid, aid, attempt, now, stamp=None, *, request_id=""):
     with store.write_transaction() as c:
-        return resume_in_tx(c, rid, aid, attempt, now, stamp)
+        return resume_in_tx(c, rid, aid, attempt, now, stamp, request_id=request_id)
 
 
 def hold_notice(hold):

@@ -193,6 +193,7 @@
         <button type="button" class="ghost" id="onceOptions" data-ac-click="selectOnceSettings" data-tip="设置下一条派单的模型、思考强度、上下文窗口与材料预算"><svg class="ic sm"><use href="#i-sliders"/></svg><span>强度与上下文</span></button>
         <select id="as" aria-label="发言身份选择" data-tip="切换发言身份（默认以人类身份发言，也可模拟指定 Agent）"></select>
         <button type="button" class="ghost qatbtn" id="quickAtBtn" aria-label="展开快捷点名与协作工具" data-ac-click="toggleQuickAtPop">@ 协作</button>
+        <button type="button" class="ghost" id="pr-compare" data-tip="比较单人、双人和多人预计输入，仅在本机计算">用量预估</button>
         <span id="identityHint"></span>
         <button type="button" class="ghost" id="chatAttachBtn" data-ac-click="pickAttachments" data-ac-arg="chat" data-tip="附加图片或本地文件（也支持直接在输入框 Ctrl+V 粘贴截图或拖拽文件进来），文件会自动存入工作目录供所有 Agent 读取"><svg class="ic sm"><use href="#i-clip"/></svg><span>附件/图片</span></button>
         <button type="button" class="ghost" id="voiceBtn" data-ac-click="noopClick" data-tip="按住说话，松开自动识别上屏（微信输入法 Ctrl+Win）"><svg class="ic sm"><use href="#i-mic"/></svg>语音</button>
@@ -1308,6 +1309,7 @@
 <script src="/ui/js/actions.js"></script>
 <script src="/ui/js/live.js"></script>
 <script src="/ui/workbench.js"></script>
+<script src="/ui/project-review.js"></script>
 <script src="/ui/mobile-admin.js"></script>
 <script src="/ui/matrix.js"></script>
 <script src="/ui/verification.js"></script>

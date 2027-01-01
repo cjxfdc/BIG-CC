@@ -121,9 +121,11 @@ def ensure_templates_schema(conn):
 def scan_and_sanitize_template(body):
     """剥离原件、会话、答案、授权、路径、端点、密钥、运行标识，并标出疑似金额/人名/项目名。"""
     clean = copy.deepcopy(body if isinstance(body, dict) else {})
-    # 强制移除任何禁带字段（原件、答案、授权、会话、路径、凭据）
+    # 强制移除任何禁带字段（原件、答案、授权、会话、路径、凭据、旧批准、手机意见、私有记忆）
     for forbidden in ("answers", "firstAnswers", "files", "fileBytes", "auth", "token", "tokens",
-                      "credentials", "secrets", "roomId", "sourceRoomDirs", "messages", "history"):
+                      "credentials", "secrets", "roomId", "sourceRoomDirs", "messages", "history",
+                      "approvals", "decisions", "workDecisions", "mobileFeedback", "feedback",
+                      "privateMemory", "personalMemory", "fileAuthorizations", "dirAuthorizations"):
         clean.pop(forbidden, None)
 
     flagged = []
@@ -194,6 +196,28 @@ def scan_and_sanitize_template(body):
     clean["roles"] = roles_out
     clean["requiredMaterials"] = [_scrub_str(x, "requiredMaterials") for x in (clean.get("requiredMaterials") or [])[:20]]
     clean["optionalRoles"] = [_clean(x, 120) for x in (clean.get("optionalRoles") or [])[:20]]
+
+    # AC-31: 保留脱敏后的验收规则、必交清单结构与核查维度（不含旧批准、旧意见、私有记忆或文件授权）
+    raw_rules = clean.get("acceptanceRules") if isinstance(clean.get("acceptanceRules"), dict) else {}
+    if raw_rules:
+        clean["acceptanceRules"] = {
+            "requireExplicitApproval": bool(raw_rules.get("requireExplicitApproval", True)),
+            "requireEvidenceCheck": bool(raw_rules.get("requireEvidenceCheck", True)),
+            "checklistStructure": [
+                {
+                    "title": _scrub_str(it.get("title") or "", "acceptanceRules.checklistStructure"),
+                    "required": bool(it.get("required", True)),
+                }
+                for it in (raw_rules.get("checklistStructure") or [])[:30]
+                if isinstance(it, dict) and str(it.get("title") or "").strip()
+            ],
+            "reviewFields": [
+                _scrub_str(f, "acceptanceRules.reviewFields")
+                for f in (raw_rules.get("reviewFields") or [])[:40]
+                if isinstance(f, str) and f.strip()
+            ],
+            "defaultBudgetDispatches": max(0, min(int(raw_rules.get("defaultBudgetDispatches") or 0), 200)),
+        }
 
     unresolved_flags = [f for f in flagged if not f["autoRedacted"]]
     return {
@@ -588,6 +612,29 @@ def apply_template_to_room_in_tx(store, rid, body):
     }
     can_confirm = (len(missing_roles) == 0 and len(missing_materials) == 0 and all(t["agentId"] for t in draft_tasks))
 
+    # AC-31: 计算模板差异与必须重新绑定的清单（绝不沿用旧批准、意见、私有记忆或文件授权）
+    acc_rules = tpl.get("acceptanceRules") if isinstance(tpl.get("acceptanceRules"), dict) else {}
+    target_budget = body.get("budgetLimit")
+    tpl_budget = int(acc_rules.get("defaultBudgetDispatches") or 0)
+    rebind_required = {
+        "memberAuthorization": True,
+        "originalMaterials": True,
+        "budgetConfirmation": True,
+        "personalMemory": True,
+        "priorApprovalsStripped": True,
+        "feedbackStripped": True,
+        "fileAuthorizationsStripped": True,
+    }
+    template_diff = {
+        "missingRoles": list(missing_roles),
+        "missingMaterials": list(missing_materials),
+        "budgetChanged": bool(target_budget is not None and tpl_budget and int(target_budget) != tpl_budget),
+        "templateBudget": tpl_budget,
+        "targetBudget": target_budget,
+        "acceptanceRulesCarried": acc_rules,
+        "strippedCategories": ["prior_approvals", "review_opinions", "private_memory", "file_authorizations", "raw_files"],
+    }
+
     # 始终只保存草稿、绝不自动派单（确认后才执行）
     estimated_dispatches = sum(int(t.get("budget") or 1) for t in draft_tasks)
     return {
@@ -600,7 +647,158 @@ def apply_template_to_room_in_tx(store, rid, body):
         "permissionNotes": permission_notes,
         "estimatedDispatches": estimated_dispatches,
         "templateSnapshot": draft["templateSnapshot"],
+        "acceptanceRules": acc_rules,
+        "rebindRequired": rebind_required,
+        "templateDiff": template_diff,
         "draft": draft,
+    }
+
+
+def extract_acceptance_template_in_tx(store, rid, body):
+    """AC-31: Extract reusable workflow steps & acceptance rules from an accepted project room.
+
+    Carries ONLY sanitized steps, role slots, required checklist structure and review field names.
+    Never carries old approvals, mobile/review opinions, private memory, raw files, or directory grants.
+    """
+    conn = store.conn
+    if not store.room(rid):
+        raise LookupError("来源空间不存在")
+    ensure_templates_schema(conn)
+    ok_src, err_src, verified = _verify_template_source(
+        conn, rid,
+        source_batch_id=body.get("sourceBatchId") or "",
+        source_decision_id=body.get("sourceDecisionId") or "",
+        source_version_id=body.get("sourceVersionId") or "",
+    )
+    if not ok_src:
+        raise ValueError(f"来源空间尚未完成有效验收，无法抽取验收规则模板：{err_src}")
+
+    name = _clean(body.get("name"), 120) or f"项目验收模板 · {time.strftime('%m%d-%H%M')}"
+    desc = _clean(body.get("description"), 400) or "由已验收项目抽取的流程与验收规则模板（不含旧项目数据）"
+
+    # Extract checklist structure (titles & required flags only — NEVER version_id / artifact_id)
+    checklist_structure = [
+        {"title": r[0], "required": bool(r[1])}
+        for r in conn.execute(
+            "SELECT title, required FROM work_delivery_items WHERE room_id=? ORDER BY created_at ASC",
+            (rid,),
+        ).fetchall()
+    ]
+    # Extract distinct review field names from evidence links (field names only — NEVER quotes/files/feedback)
+    review_fields = []
+    has_ev = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_review_events'"
+    ).fetchone()
+    if has_ev:
+        for (raw_ev,) in conn.execute(
+            "SELECT data FROM evidence_review_events WHERE room_id=? AND action IN ('confirm','supplement') "
+            "ORDER BY seq DESC LIMIT 60",
+            (rid,),
+        ).fetchall():
+            try:
+                f = str(json.loads(raw_ev).get("field") or "").strip()
+                if f and f not in review_fields:
+                    review_fields.append(f)
+            except Exception:
+                pass
+
+    # Extract role slots from current room members (roles only — NEVER member IDs, tokens or authorizations)
+    roles = []
+    seen_slots = set()
+    for idx, m in enumerate(store.members(rid)):
+        role_name = str(m.get("role") or f"岗位{idx+1}").strip()[:40]
+        slot = f"role_{idx+1}"
+        if slot not in seen_slots:
+            seen_slots.add(slot)
+            roles.append({"slot": slot, "roleName": role_name, "required": idx < 2})
+    if not roles:
+        roles = [
+            {"slot": "drafter", "roleName": "主笔", "required": True},
+            {"slot": "reviewer", "roleName": "独立复核", "required": True},
+        ]
+
+    # Extract sanitized tasks from latest workflow_plan if any, otherwise default two-step acceptance flow
+    tasks = []
+    plan_row = conn.execute(
+        "SELECT batch_id FROM workflow_plans WHERE room_id=? ORDER BY rowid DESC LIMIT 1", (rid,)
+    ).fetchone()
+    if plan_row:
+        try:
+            plan = store.collaboration._workflow_plan(rid, plan_row[0]) or {}
+            for idx, t in enumerate(plan.get("tasks") or []):
+                slot = roles[idx % len(roles)]["slot"]
+                tasks.append({
+                    "id": _clean(t.get("id") or f"t{idx+1}", 40),
+                    "slot": slot,
+                    "prompt": _clean(t.get("prompt") or f"按验收规则完成第 {idx+1} 步交付", 400),
+                    "inputSlots": ["材料_原始依据"],
+                    "deliverable": _clean(t.get("deliverable") or "阶段成果", 120),
+                    "dependsOn": list(t.get("dependsOn") or []),
+                    "budget": max(1, min(int(t.get("budget") or 2), 20)),
+                    "maxRounds": max(1, min(int(t.get("maxRounds") or 2), 5)),
+                    "presetGates": [],
+                })
+        except Exception:
+            tasks = []
+    if not tasks:
+        tasks = [
+            {
+                "id": "t1", "slot": roles[0]["slot"],
+                "prompt": "依据 {{材料_原始依据}} 完成初稿与依据登记",
+                "inputSlots": ["材料_原始依据"],
+                "deliverable": checklist_structure[0]["title"] if checklist_structure else "主交付成果",
+                "dependsOn": [], "budget": 2, "maxRounds": 2, "presetGates": [],
+            },
+            {
+                "id": "t2", "slot": roles[-1]["slot"],
+                "prompt": "按验收规则核对 {{材料_原始依据}} 与交付成果，列出分歧交人工拍板",
+                "inputSlots": ["材料_原始依据"],
+                "deliverable": "独立复核意见",
+                "dependsOn": ["t1"], "budget": 2, "maxRounds": 2,
+                "presetGates": [{"question": "所有必交项与依据复核是否均已人工确认？", "options": ["确认放行", "退回整改"], "target": ""}],
+            },
+        ]
+
+    # Budget baseline (if configured)
+    budget_row = conn.execute(
+        "SELECT max_dispatches FROM room_budget_pools WHERE room_id=?", (rid,)
+    ).fetchone() if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_budget_pools'"
+    ).fetchone() else None
+    default_budget = int(budget_row[0]) if budget_row else sum(t["budget"] for t in tasks)
+
+    raw_body = {
+        "name": name,
+        "description": desc,
+        "roles": roles,
+        "tasks": tasks,
+        "requiredMaterials": ["材料_原始依据"],
+        "acceptanceRules": {
+            "requireExplicitApproval": True,
+            "requireEvidenceCheck": True,
+            "checklistStructure": checklist_structure,
+            "reviewFields": review_fields,
+            "defaultBudgetDispatches": default_budget,
+        },
+        # Explicitly exclude any project runtime artifacts/approvals/opinions/memory
+    }
+    scan = scan_and_sanitize_template(raw_body)
+    sanitized = scan["sanitized"]
+    tier = "recommended" if scan["readyToRecommend"] and body.get("tier") == "recommended" else "draft"
+    tid = "tpl_" + secrets.token_hex(8)
+    now = _now_ms()
+    conn.execute(
+        "INSERT INTO process_templates(id,name,tier,template_version,schema_version,source_room_id,"
+        "source_status,disabled,body_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (tid, sanitized["name"], tier, 1, 2, rid, "verified", 0, _jdump(sanitized), now, now),
+    )
+    tpl = _get_template_by_id(conn, tid)
+    return {
+        "ok": True,
+        "template": tpl,
+        "scan": scan,
+        "verifiedSource": verified,
+        "stripped": ["prior_approvals", "mobile_feedback", "private_memory", "raw_files", "directory_authorizations"],
     }
 
 

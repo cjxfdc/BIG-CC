@@ -107,12 +107,27 @@ def get_artifacts(self, server, store, p, q, body):
     if not store.room(rid):
         return self._send(404, {"error": "空间不存在"})
     try:
+        if p.endswith("/review-trials/stratified"):
+            from agentchat_trial_series import stratified_summary
+            return self._send(200, stratified_summary(store, rid, all_rooms=q.get("all", [""])[0] == "1"))
+        if p.endswith("/review-trials/recommend"):
+            from agentchat_trial_series import recommend_collaboration, list_overrides
+            cat = q.get("taskCategory", [""])[0]
+            rub = q.get("rubricVersion", [""])[0]
+            all_r = q.get("all", [""])[0] == "1"
+            res = recommend_collaboration(store, rid, cat, rubric_version=rub, all_rooms=all_r)
+            res["overrides"] = list_overrides(store, rid)
+            return self._send(200, res)
         if p.endswith("/review-trials"):
             from agentchat_review_trials import get
             if q.get("comparison") == ["1"]:
                 from agentchat_trial_series import compare
                 return self._send(200, compare(store, rid, q.get("id", [""])[0]))
             return self._send(200, get(store, rid, q.get("id", [""])[0]))
+        if p.endswith("/preflight"):
+            vids = [v.strip() for v in (q.get("versionIds", [""])[0] or "").split(",") if v.strip()]
+            return self._send(200, store.artifacts.delivery_preflight(
+                rid, version_ids=vids or None, include_evidence=q.get("includeEvidence", [""])[0] == "1"))
         if p.endswith("/review-links"):
             from agentchat_evidence_review import review_list, history
             from agentchat_mobile_review import unread, feedback_history
@@ -592,6 +607,11 @@ def post_templates_v2(self, server, store, p, q, body):
                     source_deleted=bool(body.get("sourceDeleted")),
                 )
             return self._send(200, res)
+        if p.endswith("/extract-acceptance"):
+            rid = str(body.get("roomId") or body.get("room") or "").strip()
+            with store.write_transaction():
+                res = tpl.extract_acceptance_template_in_tx(store, rid, body)
+            return self._send(200, res)
         if p.endswith("/apply"):
             rid = str(body.get("roomId") or body.get("room") or "").strip()
             with store.write_transaction():
@@ -697,7 +717,7 @@ def get_resilience(self, server, store, p, q, body):
     if p.endswith("/compat"):
         caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
         return self._send(200, res.evaluate_client_capabilities(
-            q.get("hostVersion", ["3.0.0.4"])[0],
+            q.get("hostVersion", ["3.3.0.0"])[0],
             q.get("clientKind", ["mobile"])[0],
             q.get("clientVersion", [""])[0],
             declared_caps=caps,
@@ -920,6 +940,9 @@ def post_artifacts_register(self, server, store, p, q, body):
                     job_id=str(body.get("jobId") or ""),
                     version_id=str(body.get("versionId") or ""),
                 )
+        elif p.endswith("/review-trials/override"):
+            from agentchat_trial_series import record_override
+            result = record_override(store, rid, body)
         elif p.endswith("/review-trials"):
             from agentchat_review_trials import apply
             result = apply(store, rid, body)
@@ -938,6 +961,7 @@ def post_artifacts_register(self, server, store, p, q, body):
                 rid, str(body.get("targetDir") or ""),
                 version_ids=body.get("versionIds") if isinstance(body.get("versionIds"), list) else None,
                 include_evidence=body.get("includeEvidence") is True,
+                preflight_stamp=str(body.get("preflightStamp") or "").strip(),
             )
         elif p.endswith("/cross-compare"):
             import agentchat_resilience as _res_sw
@@ -1361,8 +1385,9 @@ def post_memory_retry(self, server, store, p, q, body):
     if not all(isinstance(body.get(k), str) and body[k].strip() for k in keys):
         return self._send(400, {"error": "请先核对派单、当前尝试和适用记忆。"})
     rid = body["roomId"]
-    code, result = retry_memory_job(store, rid, body["jobId"], body["attemptId"], now_ms(), body)
-    if code == 200:
+    code, result = retry_memory_job(store, rid, body["jobId"], body["attemptId"], now_ms(), body,
+                                    request_id=str(body.get("requestId") or ""))
+    if code == 200 and not result.get("idempotent"):
         server.notify_queue_resumed(rid)
         server_notify_refresh(server, rid)
     return self._send(code, result)
@@ -1374,8 +1399,8 @@ def post_provider_retry(self, server, store, p, q, body):
     if body.get("confirmedNotExecuted") is not True or not all(isinstance(body.get(x),str) and body[x] for x in keys):
         return self._send(400,{"error":"请先核实原任务未执行，避免重复操作。"})
     rid,job,attempt=(body[x] for x in keys)
-    code,result=retry_provider_job(store,rid,job,attempt,now_ms())
-    if code==200:
+    code,result=retry_provider_job(store,rid,job,attempt,now_ms(),request_id=str(body.get("requestId") or ""))
+    if code==200 and not result.get("idempotent"):
         server.notify_queue_resumed(rid)
         server_notify_refresh(server,rid)
     return self._send(code,result)
@@ -1387,11 +1412,64 @@ def post_provider_resume(self, server, store, p, q, body):
     if not all(isinstance(body.get(x),str) and body[x].strip() for x in keys):
         return self._send(400, {"error":"请刷新后核对当前成员和任务。"})
     rid,aid,attempt=(body[x] for x in keys)
-    code,result=resume(store,rid,aid,attempt,now_ms(),body.get("queueStamp"))
-    if code==200:
+    code,result=resume(store,rid,aid,attempt,now_ms(),body.get("queueStamp"),
+                       request_id=str(body.get("requestId") or ""))
+    if code==200 and not result.get("idempotent"):
         server.notify_queue_resumed(rid)
         server_notify_refresh(server,rid)
     return self._send(code,result)
+
+
+def get_project_review(self, server, store, p, q, body):
+    import agentchat_project_review as pr
+    from agentchat_meter import project_usage
+    from agentchat_recovery import diagnose_job_recovery
+    rid = (q.get("room", [""])[0] or "").strip()
+    try:
+        if p.endswith("/project/inbox"):
+            if rid and not store.room(rid):
+                return self._send(404, {"error": "空间不存在"})
+            return self._send(200, pr.project_inbox(store, rid))
+        if not rid or not store.room(rid):
+            return self._send(404, {"error": "空间不存在"})
+        if p.endswith("/project/impact"):
+            return self._send(200, pr.impact_inventory(store, rid))
+        if p.endswith("/project/suggestions"):
+            return self._send(200, pr.suggest_evidence_links(store, rid))
+        if p.endswith("/project/usage"):
+            return self._send(200, project_usage(store, rid))
+        if p.endswith("/jobs/recovery-diagnosis"):
+            return self._send(200, diagnose_job_recovery(store, rid, (q.get("jobId", [""])[0] or "").strip()))
+        return self._send(404, {"error": "未知项目复核接口"})
+    except ArtifactError as exc:
+        return self._send(exc.status, {"error": str(exc)})
+
+
+def post_project_review(self, server, store, p, q, body):
+    import agentchat_project_review as pr
+    rid = str(body.get("roomId") or body.get("room") or "").strip()
+    if not rid or not store.room(rid):
+        return self._send(404, {"error": "空间不存在"})
+    try:
+        if p.endswith("/project/feedback-to-issue"):
+            res = pr.convert_feedback_to_issue(store, rid, body)
+            if not res.get("idempotent"):
+                server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if p.endswith("/project/remediation-review"):
+            res = pr.review_remediation_issue(store, rid, body)
+            server_notify_refresh(server, rid)
+            return self._send(200, res)
+        if p.endswith("/project/suggestions/reject"):
+            res = pr.reject_evidence_suggestion(store, rid, body)
+            return self._send(200, res)
+        if p.endswith("/dispatch/compare-plans"):
+            return self._send(200, pr.compare_dispatch_plans(store, rid, body))
+        return self._send(404, {"error": "未知项目复核操作"})
+    except ArtifactError as exc:
+        return self._send(exc.status, {"error": str(exc)})
+    except ValueError as exc:
+        return self._send(400, {"error": str(exc)})
 
 
 def post_jobs_fix_model_retry(self, server, store, p, q, body):
@@ -2663,7 +2741,15 @@ GET = {
     '/api/human/artifacts/inspect': get_artifacts,
     '/api/human/artifacts/review-links': get_artifacts,
     '/api/human/artifacts/review-trials': get_artifacts,
+    '/api/human/artifacts/review-trials/stratified': get_artifacts,
+    '/api/human/artifacts/review-trials/recommend': get_artifacts,
+    '/api/human/artifacts/preflight': get_artifacts,
     '/api/human/artifacts/checklist': get_artifacts,
+    '/api/human/project/inbox': get_project_review,
+    '/api/human/project/impact': get_project_review,
+    '/api/human/project/suggestions': get_project_review,
+    '/api/human/project/usage': get_project_review,
+    '/api/human/jobs/recovery-diagnosis': get_project_review,
     '/api/human/final-delivery/preview': get_final_delivery_preview,
     '/api/human/final-delivery/audit': get_final_delivery_preview,
     '/api/human/mobile': get_mobile,
@@ -2708,8 +2794,13 @@ POST = {
     '/api/human/artifacts/decide': post_artifacts_register,
     '/api/human/artifacts/review-links': post_artifacts_register,
     '/api/human/artifacts/review-trials': post_artifacts_register,
+    '/api/human/artifacts/review-trials/override': post_artifacts_register,
     '/api/human/artifacts/checklist': post_artifacts_register,
     '/api/human/artifacts/export': post_artifacts_register,
+    '/api/human/project/feedback-to-issue': post_project_review,
+    '/api/human/project/remediation-review': post_project_review,
+    '/api/human/project/suggestions/reject': post_project_review,
+    '/api/human/dispatch/compare-plans': post_project_review,
     '/api/human/artifacts/cross-compare': post_artifacts_register,
     '/api/human/artifacts/safe-write': post_artifacts_register,
     '/api/human/prompts/hit': post_prompts_hit,
@@ -2750,6 +2841,7 @@ POST = {
     '/api/human/templates/upgrade': post_templates_v2,
     '/api/human/templates/disable': post_templates_v2,
     '/api/human/templates/apply': post_templates_v2,
+    '/api/human/templates/extract-acceptance': post_templates_v2,
     '/api/human/scheduler/config': post_scheduler,
     '/api/human/scheduler/tick': post_scheduler,
     '/api/human/scheduler/lease/acquire': post_scheduler,

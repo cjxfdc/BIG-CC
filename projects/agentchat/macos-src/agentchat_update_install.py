@@ -130,7 +130,74 @@ class Installer:
         self.install = Path(install).absolute()
         self.root = update_root(self.install)
         self.journal = self.root / "transaction.json"
+        self.status_file = self.root / "last_status.json"
         self.lease = InstallLease(self.root)
+
+    def record_status(self, state, reason="", *, old_version="", target_version="", phase=""):
+        """Persist explicit switch outcome so waiting/timeout/failure is never reported as success."""
+        payload = {
+            "state": str(state or "idle"),
+            "reason": str(reason or ""),
+            "oldVersion": str(old_version or ""),
+            "targetVersion": str(target_version or ""),
+            "phase": str(phase or ""),
+            "updatedAt": int(time.time() * 1000),
+            "atText": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        try:
+            json_write(self.status_file, payload)
+        except OSError:
+            pass
+        return payload
+
+    def runtime_identity(self, running_version):
+        """Report running version, on-disk install version, pending switch and last switch outcome."""
+        disk_version = ""
+        try:
+            internal = self.install / "_internal"
+            if (internal / "version_info.txt").is_file():
+                disk_version = app_version(internal)
+        except Exception:
+            disk_version = ""
+        journal = {}
+        try:
+            journal = stored(self.journal)
+        except Exception:
+            journal = {}
+        last = {}
+        try:
+            last = stored(self.status_file)
+        except Exception:
+            last = {}
+        apply_pending = (self.root / "apply.json").is_file()
+        in_transition = journal.get("phase") in ("preparing", "backed-up", "switching", "old-moved", "candidate-moved", "preserving")
+        mismatch = bool(disk_version and running_version and disk_version != running_version)
+        pending_switch = bool(apply_pending or in_transition or mismatch)
+        switch_state = last.get("state") or ""
+        switch_reason = last.get("reason") or ""
+        if not switch_state and journal.get("phase"):
+            ph = journal["phase"]
+            switch_state = {
+                "confirmed": "confirmed",
+                "automatically-restored": "rolled_back",
+                "manual-restored": "manual_restored",
+            }.get(ph, "pending")
+        # Waiting or timeout must never be represented as confirmed success.
+        if switch_state == "confirmed" and pending_switch and mismatch:
+            switch_state = "pending_restart"
+            switch_reason = f"磁盘已切换至 {disk_version}，当前进程仍在运行 {running_version}，请重启生效"
+        return {
+            "runningVersion": str(running_version or ""),
+            "installDir": str(self.install),
+            "installDirVersion": disk_version,
+            "pendingSwitch": pending_switch,
+            "versionMismatch": mismatch,
+            "lastSwitchState": switch_state,
+            "lastSwitchReason": switch_reason,
+            "lastSwitchPhase": journal.get("phase", ""),
+            "lastSwitchTarget": last.get("targetVersion") or journal.get("version", ""),
+            "lastSwitchAt": last.get("updatedAt") or 0,
+        }
 
     def log(self, message):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -268,6 +335,8 @@ class Installer:
         if fault == "candidate-moved":
             os._exit(84)
         self.phase(record, "confirmed")
+        self.record_status("confirmed", f"已切换至 {manifest['version']}",
+                           old_version=record["oldVersion"], target_version=manifest["version"], phase="confirmed")
         _step(100, f"已升级至 v{manifest['version']}，正在启动新版 AgentChat…")
 
     def apply_requested(self, *, progress=None):
@@ -392,6 +461,8 @@ def maintain(here, args):
     ui = _UpdateProgressWindow(enabled=relaunch and (args.update_apply or args.update_recover))
     if installer.root != root or not installer.lease.acquire(25 if args.update_apply or args.update_recover else 0):
         ui.close()
+        installer.record_status("timeout", "旧版 AgentChat 尚未完全退出（等待超时），本次未安装切换", phase="lease_timeout")
+        installer.log("等待旧版退出超时，未执行安装切换")
         if relaunch:
             _show_win_notice("AgentChat 更新提示", "旧版 AgentChat 尚未完全退出，更新已暂停。请彻底退出后重新打开重试。", error=True)
         raise UpdateError("AgentChat 尚在运行或恢复入口与安装目录不匹配")
@@ -399,10 +470,12 @@ def maintain(here, args):
     try:
         if args.update_rollback:
             installer.recover(manual=True)
+            installer.record_status("manual_restored", "已手动回退至原版本并保留新版数据", phase="manual-restored")
         else:
             restored = installer.recover()
             if restored or args.update_recover:
                 (installer.root / "apply.json").unlink(missing_ok=True)
+                installer.record_status("rolled_back", "已自动恢复原版本", phase="automatically-restored")
                 ui.update(100, "已自动恢复原版本，正在重新启动 AgentChat…")
                 applied = True
             elif args.update_apply:
@@ -410,6 +483,7 @@ def maintain(here, args):
     except (UpdateError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
         installer.log(f"更新停止：{exc}")
         installer.recover()
+        installer.record_status("failed", f"安装未完成并已回滚：{exc}", phase="failed")
         ui.close()
         if relaunch:
             _show_win_notice(

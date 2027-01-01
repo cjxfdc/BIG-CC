@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -69,8 +70,19 @@ def main():
             base = f"http://127.0.0.1:{port}"
 
             # 1. Verify UI HTML serves cleanly & ping works
-            with opener.open(base + "/api/desktop/ping", timeout=5) as r:
-                assert r.status == 200
+            # session.token can precede the first HTTP response on a cold, mounted image.
+            ready_by = time.monotonic() + 30
+            while True:
+                try:
+                    with opener.open(base + "/api/desktop/ping", timeout=5) as r:
+                        assert r.status == 200
+                    break
+                except urllib.error.HTTPError:
+                    raise
+                except (urllib.error.URLError, TimeoutError, ConnectionError):
+                    if proc.poll() is not None or time.monotonic() >= ready_by:
+                        raise
+                    time.sleep(0.25)
             with opener.open(base + "/", timeout=5) as r:
                 html = r.read().decode("utf-8")
                 assert "AgentChat" in html
@@ -95,27 +107,51 @@ def main():
             assert st == 200 and outs["found"] == 1 and outs["files"][0]["displayPath"] == "Mac测试报告.txt", outs
             print("PASS [3] Deliverables folder discovery OK")
 
+            # Verify the packaged UI and real project/estimate endpoints on each native target.
+            import re
+            version_file = Path(__file__).with_name("version_info.txt")
+            version = re.search(r"StringStruct\('ProductVersion', '([^']+)'\)",
+                                version_file.read_text("utf8")).group(1)
+            _, identity = api(opener, base, "/api/human/update/status", token, {})
+            assert identity["runningVersion"] == version, identity.get("runningVersion")
+            assert "/ui/project-review.js" in html
+            with opener.open(base + "/ui/project-review.js", timeout=8) as asset:
+                assert b"dispatch/compare-plans" in asset.read()
+            _, plan = api(opener, base, "/api/human/dispatch/compare-plans", token,
+                          {"roomId": rid, "text": "请核实总投资并最终验收", "historyMode": "compact"})
+            assert plan["recommendFullHistory"] and len(plan["plans"]) == 3 and not plan["autoDispatched"]
+            _, usage = api(opener, base, f"/api/human/project/usage?room={rid}", token)
+            assert usage["calls"] == usage["jobCount"] == 0
+            _, pending = api(opener, base, f"/api/human/project/inbox?room={rid}", token)
+            assert pending["roomId"] == rid and pending["totalPending"] == 0
+            print("PASS [project] version, dashboard, usage and zero-dispatch preview", version)
+
             # 4. Verify per-room Fernet credential protection (non-DPAPI path on macOS)
             st, inv = api(opener, base, "/api/human/invite", token, {
                 "roomId": rid,
                 "name": "测试员",
                 "listenMode": "long_poll",
             })
-            assert st == 200 and inv.get("token"), inv
+            assert st == 200 and inv.get("token")
             if sys.platform != "win32":
                 assert (data_dir / "agentchat.room-key").is_file(), "macOS Fernet room-key missing"
             print("PASS [4] Credential sealing OK")
 
-            # 5. Verify remote mobile control gateway enable + health + autoStart default
+            # 5. Verify remote mobile control gateway consent, health and explicit auto-start settings
             st, mob_state = api(opener, base, "/api/human/mobile", token)
-            assert st == 200 and mob_state.get("autoStart") is True, mob_state
+            assert st == 200 and mob_state.get("autoStart") is False and mob_state.get("enabled") is False
             st, en = api(opener, base, "/api/human/mobile/enable", token, {
                 "origin": "https://mac-smoke.tail.ts.net",
                 "port": mob_port,
                 "channel": "tailscale",
             })
-            assert st == 200 and en.get("enabled") is True, en
-            with opener.open(f"http://127.0.0.1:{mob_port}/api/mobile/v1/health", timeout=5) as r:
+            assert st == 200 and en.get("enabled") is True and en.get("autoStart") is False
+            for allowed in (True, False):
+                st, pref = api(opener, base, "/api/human/mobile/auto-start", token, {"enabled": allowed})
+                assert st == 200 and pref.get("autoStart") is allowed
+            req = urllib.request.Request(f"http://127.0.0.1:{mob_port}/api/mobile/v1/health",
+                                         headers={"Host":"mac-smoke.tail.ts.net", "Origin":"https://mac-smoke.tail.ts.net"})
+            with opener.open(req, timeout=5) as r:
                 health = json.loads(r.read().decode("utf-8"))
                 assert r.status == 200 and health.get("ok") is True, health
             print("PASS [5] Remote mobile control gateway & health probe OK")

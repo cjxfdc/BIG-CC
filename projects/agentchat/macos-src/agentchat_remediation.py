@@ -176,6 +176,8 @@ def migrate_issue_in_tx(store, rid, issue_id, new_version_id, *, relocated_key="
     """问题随新版本迁移：保留历史版本与原定位，位置不明时标记 needsRelocation=True 须人工重定位。"""
     conn = store.conn
     cur = _read_issue(conn, rid, issue_id)
+    if cur["status"] not in ("open", "returned"):
+        raise ValueError("已提交复核或已结项，不能迁移定位")
     new_path = store.artifacts.file(rid, new_version_id)
     items, _, _ = extract(new_path)
 
@@ -221,11 +223,34 @@ def _change_target(requirement, orig_quote, original="", label=""):
     req = normalize(requirement)
     # A direction to retire the old value is distinct from a negated proposed change.
     req = re.sub(r"[,，;；。]\s*不得再?沿用原(?:数值|数|值|金额)\s*[。！!]?$", "", req)
+    # A tracking identifier does not supply a target amount. Keep any adjacent unit and
+    # every actual numeric expression available to the conservative amount parser.
+    req = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z]+(?:_[A-Za-z]+)+_\d+(?=$|[\s，,。；;])", "", req)
     values = list(tokens(req))
     vague = {"reason": "无法唯一确定目标数值、单位或口径，请拆分要求并人工复核"}
     if not values:
         if re.search(r"\d|[零〇一二三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+(?:元|圆|%|吨|天|件)", _PHASE.sub("", req)):
             return vague
+        # A change to tax basis can legitimately leave the number unchanged. It
+        # still has to match the original subject, phase, unit and the new basis.
+        requested = subject(req)
+        if requested.tax and original and orig_quote and orig_quote in original:
+            start = original.index(orig_quote)
+            rows = [r for r in amounts(original, label) if not r.old and not r.reason
+                    and start <= r.start < r.end <= start + len(orig_quote)
+                    and (not requested.name or requested.name == r.owner.name)]
+            if len(rows) != 1 or requested.tax == "?" or re.search(r"不要|不得|不应|禁止|取消|尚未|是否|[？?]", req):
+                return vague
+            row = rows[0]
+            if row.owner.tax and requested.tax != row.owner.tax:
+                from agentchat_amount_context import Subject
+                wanted = Subject(row.owner.name, requested.tax, row.owner.phase, row.owner.period)
+                if not wanted.name or not requested.accepts(wanted):
+                    return vague
+                parsed = row.parsed
+                return {"raw": parsed["rawToken"], "value": parsed["value"], "unit": parsed["unit"],
+                        "currency": numeric_key(parsed)[2], "subject": wanted.label(), "scope": wanted.name,
+                        "tax": wanted.tax, "phase": wanted.phase, "period": wanted.period, "key": numeric_key(parsed)}
         return {}
     if (len(values) > 2 or any(t.reason for t in values)
             or re.search(r"不得|不应|并非|不要|禁止|至少|至多|上限|下限|不低于|不超过|以上|以下|左右|约为|大约|或者|[~～±]|"
@@ -288,18 +313,42 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
     cur = _read_issue(conn, rid, issue_id)
     if cur["status"] != "open":
         raise ValueError("问题已处理，请刷新查看已留存的决定")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_remediation_links'").fetchone() and conn.execute(
+            "SELECT 1 FROM feedback_remediation_links WHERE room_id=? AND issue_id=?", (rid, issue_id)).fetchone():
+        raise ValueError("该项关联了手机意见，请在项目复核中提交并核对全部意见")
+    checked = verify_issue_revision(store, rid, cur, body)
+    now = _now_ms()
+    close_ev = dict(checked, reviewer=actor, closedAt=now)
+    hist = list(cur["history"])
+    hist.append({"at": now, "action": "closed", "reviewer": actor, "verifiedVersionId": checked["verifiedVersionId"],
+                 "verifiedLocationKey": checked["verifiedLocationKey"]})
+    conn.execute(
+        "UPDATE remediation_issues SET status='closed', close_evidence_json=?, history_json=?, updated_at=? "
+        "WHERE room_id=? AND id=?",
+        (_jdump(close_ev), _jdump(hist), now, rid, issue_id),
+    )
+    return _read_issue(conn, rid, issue_id)
+
+
+def verify_issue_revision(store, rid, cur, body, *, read_location=False):
+    """Validate a retained revision without changing the decision or the audit history."""
+    conn = store.conn
     if cur["needsRelocation"]:
         raise ValueError("问题位置在新版中尚未人工重定位，禁止关闭")
     ev_vid = _clean(body.get("verifiedVersionId"), 80)
     ev_loc = _clean(body.get("verifiedLocationKey"), 80)
     ev_quote = _clean(body.get("verifiedQuote"), 1000)
     explanation = _clean(body.get("explanation"), 1000)
-    if not ev_vid or not ev_loc or not ev_quote:
+    if not ev_vid or not ev_loc or (not ev_quote and not read_location):
         raise ValueError("整改说明不能代替关闭证据，必须提供经核验的新版文件版本、定位及原文证据")
     # 校验关闭证据真实存在于对应留存快照的对应位置
     v_path = store.artifacts.file(rid, ev_vid)
     items, _, warnings = extract(v_path)
-    if ev_loc not in items or ev_quote not in items[ev_loc][1]:
+    if read_location and not ev_quote and ev_loc in items:
+        ev_quote = items[ev_loc][1].strip()
+        if len(ev_quote) > 4000:
+            raise ValueError("原文过长，请明确选择核对位置与引文")
+    if not ev_quote or ev_loc not in items or ev_quote not in items[ev_loc][1]:
         raise ValueError("所提供的关闭证据与留存版本原文不符，已拒绝关闭")
 
     # R03: 与问题创建时的整改前原句、原版本及所属成果文件比对
@@ -368,20 +417,11 @@ def close_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
         if not ok:
             raise ValueError(f"要求{wanted.label()}改为{target['raw']}。{reason}，问题保持待处理")
 
-    now = _now_ms()
-    close_ev = {
+    return {
         "verifiedVersionId": ev_vid, "verifiedLocationKey": ev_loc,
         "verifiedQuote": ev_quote, "explanation": explanation, "target": _target_record(target),
-        "reviewer": actor, "closedAt": now, "revisionSeq": seq, "originalRevisionSeq": start,
+        "revisionSeq": seq, "originalRevisionSeq": start,
     }
-    hist = list(cur["history"])
-    hist.append({"at": now, "action": "closed", "reviewer": actor, "verifiedVersionId": ev_vid, "verifiedLocationKey": ev_loc})
-    conn.execute(
-        "UPDATE remediation_issues SET status='closed', close_evidence_json=?, history_json=?, updated_at=? "
-        "WHERE room_id=? AND id=?",
-        (_jdump(close_ev), _jdump(hist), now, rid, issue_id),
-    )
-    return _read_issue(conn, rid, issue_id)
 
 
 def waive_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=True):
@@ -394,6 +434,8 @@ def waive_issue_in_tx(store, rid, issue_id, body, *, actor="我", authorized=Tru
     conn = store.conn
     cur = _read_issue(conn, rid, issue_id)
     now = _now_ms()
+    if cur["status"] in ("closed", "confirmed", "waived"):
+        raise ValueError("该问题已有结论，无法用豁免覆盖")
     waiver_ev = {
         "waived": True,
         "reason": reason,

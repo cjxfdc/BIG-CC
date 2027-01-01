@@ -15,7 +15,7 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
   let data, rows = [], filter = 'pending', serial = 0;
   const live = () => root.isConnected && wbState.artifactRoom === room;
   root.innerHTML = `<div class="ev-top"><strong>材料回查</strong><span role="status" class="wb-meta">正在核对已关联的依据…</span>
-    ${btn('new','新增依据')}${btn('swap','补充材料')}${btn('reload','刷新')}</div><div class="ev-editor"></div><div class="ev-list"></div>`;
+    ${btn('new','新增依据')}${btn('suggest','依据推荐')}${btn('impact','影响与未覆盖')}${btn('swap','补充材料')}${btn('reload','刷新')}</div><div class="ev-editor"></div><div class="ev-list"></div>`;
   const status = find('[role=status]');
   const editor = find('.ev-editor');
   const list = find('.ev-list');
@@ -71,7 +71,10 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
           ${r.reasons?.length ? `<p class="ev-reason">${esc(r.reasons.join('，'))}</p>` : ''}
           ${r.feedback?`<div class="ev-feedback"><b>手机复核意见 #${Number(r.feedback.seq)}</b> · ${esc(wbWhen(r.feedback.at))}
             ${r.feedback.current?'':' · 材料或关联已更新，仅作历史参考'}<p>${esc(r.feedback.note)}</p>
-            ${r.feedback.readAt?'已阅':wbBtn('查看未读意见','read-notes',room)}</div>`:''}
+            ${r.feedback.resolution?`<div class="wb-meta">整改追踪：<strong>${esc(r.feedback.resolution.issueNo)} · ${esc(r.feedback.resolution.statusLabel)}</strong> · ${esc(r.feedback.resolution.conclusion)}${r.feedback.resolution.evidenceVersionId?' · 证据版本 '+esc(r.feedback.resolution.evidenceVersionId.slice(-8)):''}</div>`:''}
+            <div class="wb-actions">${r.feedback.readAt?'<span>已阅</span>':wbBtn('查看未读意见','read-notes',room)}
+              <button type="button" data-review="to-issue" data-index="${i}" data-fb-seq="${Number(r.feedback.seq)}">${r.feedback.resolution?'查看整改项':'转为整改项'}</button>
+            </div></div>`:''}
           ${dependencies(r)}${changedFields(r)}
           ${pair(archived?p:r.current)}
           <div class="wb-actions">
@@ -270,6 +273,43 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
       }
       if (op === 'reload') await openArtifacts(room);
       if (op === 'new') edit();
+      if (op === 'suggest') {
+        editor.innerHTML = '<p class="wb-meta">正在扫描已登记材料并生成候选依据推荐…</p>';
+        const res = await wbGet('project/suggestions', {room});
+        if (!live()) return;
+        editor.innerHTML = `<div class="wb-form"><div class="ev-top"><strong>依据关联推荐（${res.suggestionCount} 条候选，不静默绑定）</strong>${btn('cancel','关闭')}</div>
+          ${res.suggestions.length ? res.suggestions.map(s=>`<article class="ev-card">
+            <div class="ev-top"><strong>${esc(s.field)}</strong><span class="ev-status">${s.ambiguous?'多候选/冲突需人工选择':'推荐确认'}</span></div>
+            <p class="wb-meta">依据：${esc(s.source.file)} · ${esc(s.source.key)}（${esc(s.source.value)} ${esc(s.source.unit)}） → 成果：${esc(s.target.file)} · ${esc(s.target.key)}</p>
+            <p class="wb-meta">匹配理由：${esc(s.matchReasons.join('；'))}</p>
+            ${s.conflicts.length?`<p class="ev-reason">口径提示：${esc(s.conflicts.join('；'))}</p>`:''}
+            <div class="wb-actions"><button type="button" data-review="reject-sug" data-sa="${esc(s.source.artifactId)}" data-sk="${esc(s.source.key)}" data-ta="${esc(s.target.artifactId)}" data-tk="${esc(s.target.key)}">暂不采用（仍可手动关联）</button></div>
+          </article>`).join('') : '<p class="wb-meta">暂无新的候选依据推荐。</p>'}</div>`;
+      }
+      if (op === 'reject-sug') {
+        await wbPost('project/suggestions/reject', {
+          roomId: room, sourceArtifactId: button.dataset.sa, sourceKey: button.dataset.sk,
+          targetArtifactId: button.dataset.ta, targetKey: button.dataset.tk, reason: '人工暂不采用',
+        });
+        toast('已忽略该推荐，仍可随时手动关联');
+        button.closest('article')?.remove();
+      }
+      if (op === 'impact') {
+        editor.innerHTML = '<p class="wb-meta">正在统计受影响路径、未覆盖附件与缺来源项…</p>';
+        const res = await wbGet('project/impact', {room});
+        if (!live()) return;
+        editor.innerHTML = `<div class="wb-form"><div class="ev-top"><strong>影响清单与未覆盖提示</strong>${btn('cancel','关闭')}</div>
+          <p class="wb-meta">总文件 ${res.summary.totalFiles} · 已关联 ${res.summary.linkedCount}（待复核 ${res.summary.pendingReviewCount}） · 未覆盖附件 ${res.summary.uncoveredCount} · 缺来源/不可读 ${res.summary.unreadableOrMissingCount}</p>
+          ${res.affectedPaths.length ? `<h4>影响路径</h4>${res.affectedPaths.map(p=>`<p class="ev-reason">${p.hops.map(h=>`${esc(h.sourceFile)}(${esc(h.sourceKey)}) → ${esc(h.targetFile)}(${esc(h.targetKey)})`).join(' → ')}</p>`).join('')}` : ''}
+          ${res.uncovered.length ? `<h4>未覆盖附件（尚未核对）</h4>${res.uncovered.map(u=>`<p class="wb-meta">• ${esc(u.file)} — ${esc(u.label)}</p>`).join('')}` : '<p class="wb-meta">当前无未覆盖附件。</p>'}
+          ${res.unreadableOrMissing.length ? `<h4>缺来源 / 不可读（绝不判为无变化）</h4>${res.unreadableOrMissing.map(m=>`<p class="ev-reason">• ${esc(m.field||m.file)}：${esc((m.reasons||[]).join('，'))}</p>`).join('')}` : ''}</div>`;
+      }
+      if (op === 'to-issue') {
+        const fbSeq = Number(button.dataset.fbSeq);
+        const res = await wbPost('project/feedback-to-issue', {roomId: room, feedbackSeq: fbSeq});
+        toast(res.idempotent ? `已关联至整改项 ${res.issue.issueNo}（未重复建单）` : `已转为整改项 ${res.issue.issueNo}`);
+        if (live()) await ProjectReview.issue(room,res.issue.id);
+      }
       if (op === 'swap') swap();
       if (op === 'cancel') editor.replaceChildren();
       if (op === 'edit') edit(p);

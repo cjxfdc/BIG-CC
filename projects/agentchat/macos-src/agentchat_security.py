@@ -1,6 +1,7 @@
 """Local, owner-managed channel controls. No paths, request text or secrets in the event feed."""
 from collections import deque
 from http.server import ThreadingHTTPServer
+from socketserver import TCPServer
 import json
 import secrets
 import sqlite3
@@ -34,6 +35,14 @@ class LocalServer(ThreadingHTTPServer):
     def __init__(self, address, handler, *, capacity=192):
         self.capacity = threading.BoundedSemaphore(capacity)
         super().__init__(address, handler)
+
+    def server_bind(self):
+        # HTTPServer normally blocks on getfqdn() after binding and before listen().
+        # Desktop and mobile use only the numeric IPv4 loopback address.
+        if self.server_address[0] != "127.0.0.1":
+            return super().server_bind()
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, address):
         if not self.capacity.acquire(blocking=False):
