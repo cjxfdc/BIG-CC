@@ -1,12 +1,8 @@
-# AgentChat（桌面版 + 手机独立 App）
+# AgentChat
 
-AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手机控制台，支持在同一协作空间内把讨论澄清、起草、独立核对、独立审计和汇总定稿分派给不同成员（覆盖 **A 后台 CLI、B 桌面窗口、C 长轮询** 三模式），统一追踪派单进度、结构化拍板、版本对比与成果归档，并通过手机端实现 4G/5G 远程全权协作、在线看稿、WPS 打开原件与结构化拍板。
+AgentChat 把不同 AI 工具放进同一个项目空间。你可以指定主笔和复核人，先比较任务用量，再核对原文、处理反馈和导出正文与附件。
 
-- **当前稳定版**：`v3.0.0.1`（2026-12-29）
-- **当前预发布版** [v3.0.0.4](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.0.0.4)（2026-12-31），手动下载体验额度提醒、用量回执和手机复核。
-- **快捷入口**：[下载源码归档 v3.0.0.1](https://github.com/cjxfdc/BIG-CC/archive/refs/tags/v3.0.0.1.zip) · [Release 与桌面/Android 正式签名安装包](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.0.0.1) · [使用指南](docs/USER_GUIDE.md) · [专门操作指南（SOP）](docs/OPERATION_GUIDE.md) · [版本更新记录](CHANGELOG.md)
-
-[设置与通道安全指南](docs/SECURITY-CHANNELS.md)
+[下载 3.3.0.0 正式版](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.3.0.0) · [官方网站](https://agentchat-cn.pages.dev/) · [设置与通道安全指南](docs/SECURITY-CHANNELS.md)
 
 ## 文档导航
 
@@ -15,8 +11,8 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手
 | **[AgentChat 使用指南](docs/USER_GUIDE.md)** | 全面了解产品定位、界面分区、A/B/C 三模式原理与选型、核心协作机制、高阶能力、快捷键与术语 |
 | **[AgentChat 专门操作指南（SOP）](docs/OPERATION_GUIDE.md)** | 照着步骤直接干活：三模式接入、先讨论/一键开干、`【待拍板】`、Matrix 独立审计、模板复用、成果对比与盲审核对、局部重做、中途拉人审计与无损升级 |
 | **[手机独立 App 工程说明](mobile-app/README.md)** | Android / iPhone（直板与折叠屏）远程同步、Capacitor 工程打包与云端 APK 构建说明 |
-| **[原生 macOS 版安装与使用说明](macos/README.md)** | Apple Silicon / Intel Mac 原生 `AgentChat.app` 安装、首次放行、数据目录与 Tailscale 远程操控说明（按需发布，不随日常 Windows/Android 更新） |
-| **[版本更新记录](CHANGELOG.md)** | 查看 `3.0.0.1` 及历史各版本的逐版详细变更清单 |
+| **[原生 macOS 版安装与使用说明](macos/README.md)** | Apple Silicon / Intel Mac 原生 `AgentChat.app` 安装、签名说明、数据目录与 Tailscale 远程操控说明（按需发布，不随日常 Windows/Android 更新） |
+| **[版本更新记录](CHANGELOG.md)** | 查看 `3.3.0.0` 及历史各版本的逐版详细变更清单 |
 
 ## 目录结构
 
@@ -28,17 +24,26 @@ AgentChat 是 Windows 上的多 Agent 协作桌面应用与配套私有网络手
 | `docs/` | 产品使用指南（`USER_GUIDE.md`）与专门操作 SOP（`OPERATION_GUIDE.md`） |
 | `CHANGELOG.md` | 各版本详细变更记录 |
 
-## 安装与升级说明
+## 安装与升级
 
-- **Windows 桌面版**：
-  - **已安装旧版（`v2.6.20.0 – v3.0.0.0`）直接应用内升级**：打开桌面端「设置 → 更新」，点击 **检查更新** 后可直接点击 **「立即下载并重启安装」**（实时显示下载进度条，退出后自动弹出安装进度窗、无损保留 `app-data/` 并在完成后自动重新启动新版）。
-  - **全新安装或手动升级**：前往 [Release v3.0.0.1](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.0.0.1) 下载 `AgentChat-3.0.0.1-Windows-x64.zip` 解压后直接双击 `AgentChat.exe` 运行；手动覆盖升级请先关闭 `AgentChat.exe`（含托盘退出），保留 `app-data/` 目录。
-- **Android 手机端**：前往 [Releases](https://github.com/cjxfdc/BIG-CC/releases) 下载 `AgentChat-3.0.0.1-android-release.apk`（永久密钥签名，可直接覆盖升级 `v2.6.31.0+` 保留登录态），或在手机端「我 → 检查应用更新」中经电脑私网代理一键更新。
-- **macOS 原生版（按需发布）**：前往 [Release v2.6.33.0](https://github.com/cjxfdc/BIG-CC/releases/tag/v2.6.33.0) 下载对应芯片架构的 `.dmg`（Apple Silicon 选 `arm64`，Intel 选 `x86_64`），详见 [原生 macOS 版说明](macos/README.md)。日常迭代仅更新 Windows 版与 Android APK，macOS 版按需单独更新。
-
----
+- **Windows x64**　下载 `AgentChat-3.3.0.0-Windows-x64.zip` 并完整解压，双击 `AgentChat.exe`。旧版先保存任务，备份 `app-data`，从「设置 → 更新」检查升级。手动替换前先退出托盘，并保留数据目录。
+- **Android**　下载 `AgentChat-3.3.0.0-android-release.apk`，或通过「我 → 检查应用更新」安装。签名必须与原安装一致。
+- **macOS**　M 系列选 `arm64.dmg`，Intel 选 `x86_64.dmg`。详见[签名和安装说明](macos/README.md)。
+- **Linux**　下载 `AgentChat-3.3.0.0-Linux-source.tar.gz`，按包内 README.txt 配置 Python 3.12。运行本地服务后用浏览器打开提示的地址。
+- **iPhone 和 iPad**　用 Safari 打开电脑提供的私网地址，在电脑上确认配对。此版本没有提供原生安装包。
 
 ## 版本演进脉络
+
+### 3.3.0.0 正式版（2027-01-01） · 先看用量再派单，交付前核对每份材料
+
+- **项目**　项目待办集中展示待复核事项和反馈，可沿着文件、版本和原文查找依据。
+- **整改**　提交和确认时都要核对新版原文。旧稿、错误金额和含税口径不符的材料会留待处理。
+- **交付**　正式导出前复核必交附件、批准决定和未结问题。预检后内容有变动会提示重新核对。
+- **用量**　发送前比较单人、复核和并行方案的预计输入。可查看精简范围和预计节省量，预览不会派单。
+- **报错**　区分额度用尽、限流、登录失效和模型不可用。执行结果不明时先核对已有输出，避免重复派单。
+- **启动**　本机服务无需等待主机名解析，避免网络不佳时启动超时。
+
+Windows 和 Android 可通过应用内更新或手动下载升级。Windows 请先保存任务，退出托盘并备份 app-data。macOS 请按芯片选择 DMG，本地签名，未经 Apple 公证。Linux 提供 Python 3.12 源码包。iPhone 和 iPad 可使用 Safari 打开电脑生成的私网地址，本次不提供 iOS 原生安装包。
 
 ### 3.0.0.4 预发布
 
