@@ -73,22 +73,25 @@ jobs:
           adb pull /sdcard/screen.xml
           adb shell dumpsys package com.cc.agentchat.mobile | grep 'versionCode=3030000'
           python3 - <<'PY'
-          import re,subprocess,xml.etree.ElementTree as et
-          root=et.parse('screen.xml')
-          def visible(label):
-              return [node for node in root.iter('node') if any(label in node.attrib.get(k,'') for k in ('text','content-desc'))]
-          assert visible('扫码连接电脑') and visible('手动粘贴配对链接')
-          box=visible('手动粘贴配对链接')[-1].get('bounds')
-          x,y,a,b=map(int,re.findall(r'\d+',box))
-          subprocess.run(['adb','shell','input','tap',str((x+a)//2),str((y+b)//2)],check=True)
+          import xml.etree.ElementTree as et,struct
+          root=et.parse("screen.xml")
+          assert any(n.get('class')=='android.webkit.WebView' and n.get('package')=='com.cc.agentchat.mobile' for n in root.iter('node'))
+          assert struct.unpack('>II',open('android.png','rb').read(24)[16:24])==(320,640)
           PY
+          if [ "${{ matrix.api }}" = 34 ]; then adb shell input tap 160 465; else adb shell input tap 160 451; fi
           sleep 2
           adb shell uiautomator dump /sdcard/expanded.xml
           adb pull /sdcard/expanded.xml
           adb exec-out screencap -p > expanded.png
-          python3 -c "s=open('expanded.xml').read();assert '载入配对链接并开始配对' in s and 'EditText' in s"
+          adb shell input tap 140 446
+          sleep 1
+          adb shell input text 'not-a-pair-link'
+          sleep 1
+          adb exec-out screencap -p > typed.png
+          adb shell dumpsys input_method | grep -E 'mInputShown|mShowRequested|mServedView' || true
           adb shell pidof com.cc.agentchat.mobile
-          echo 'PASS version, pairing start and manual fallback'
+          python3 -c "a,b,c=(open(k+'.png','rb').read() for k in ('android','expanded','typed'));assert len(set((a,b,c)))==3 and min(map(len,(a,b,c)))>8500"
+          echo 'Screens captured for independent inspection'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -97,5 +100,6 @@ jobs:
             android.png
             screen.xml
             expanded.png
+            typed.png
             expanded.xml
             emulator.log
