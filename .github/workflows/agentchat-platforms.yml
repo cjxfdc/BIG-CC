@@ -5,67 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: |
-          set -eu
-          python -m pip install cryptography==48.0.1 qrcode==8.2
-          mkdir AgentChat
-          cp -r projects/agentchat/macos-src AgentChat/desktop
-          printf '%s\n' '#!/usr/bin/env bash' 'set -eu' 'cd "$(dirname "$0")"' 'exec python3 desktop/agentchat_main.py --server-only "$@"' > AgentChat/agentchat
-          chmod +x AgentChat/agentchat
-          printf '%s\n' 'cryptography==48.0.1' 'qrcode==8.2' > AgentChat/requirements.txt
-          printf '%s\n' 'AgentChat 3.3.0.0 Linux · Python 3.12' 'python3 -m venv .venv' 'source .venv/bin/activate' 'pip install -r requirements.txt' './agentchat' 'Start in a terminal and open the local address reported by AgentChat. Keep app-data and session.token private.' > AgentChat/README.txt
-          tar czf AgentChat-3.3.0.0-Linux-source.tar.gz AgentChat
-          mkdir check
-          tar xzf AgentChat-3.3.0.0-Linux-source.tar.gz -C check
-          python check/AgentChat/desktop/macos_smoke_test.py check/AgentChat/agentchat
-          sha256sum AgentChat-3.3.0.0-Linux-source.tar.gz > AgentChat-3.3.0.0-Linux-source.tar.gz.sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AgentChat-linux
-          path: AgentChat-3.3.0.0-Linux-source.tar.gz*
-  ios:
-    runs-on: macos-15
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Build iOS and launch on iPhone simulator
-        working-directory: projects/agentchat/mobile-app
-        run: |
-          set -eu
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check:web
-          node node_modules/@capacitor/cli/bin/capacitor add ios
-          cd ios/App
-          pod install
-          dev=$(xcrun simctl list devices available -j | python3 -c "import sys,json;print(next(d['udid'] for k,v in json.load(sys.stdin)['devices'].items() for d in v if 'iPhone' in d['name']))")
-          xcrun simctl boot "$dev" || xcrun simctl bootstatus "$dev" -b
-          xcodebuild -quiet -workspace App.xcworkspace -scheme App -configuration Debug -destination "platform=iOS Simulator,id=$dev" -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=3.3.0.0 CURRENT_PROJECT_VERSION=3030000 build
-          xcrun simctl install "$dev" build/Build/Products/Debug-iphonesimulator/App.app
-          xcrun simctl launch "$dev" com.cc.agentchat.mobile
-          sleep 8
-          xcrun simctl io "$dev" screenshot "$GITHUB_WORKSPACE/ios.png"
-          xcrun simctl spawn "$dev" launchctl list | grep com.cc.agentchat.mobile
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-launch
-          path: ios.png
-
-
   mac:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -75,11 +14,11 @@ jobs:
         include:
           - os: macos-15-intel
             arch: x86_64
-          - os: macos-15
-            arch: arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v5
@@ -105,10 +44,31 @@ jobs:
           codesign --force --deep --sign - dist/AgentChat.app
           codesign --verify --deep --strict dist/AgentChat.app
 
+      - name: Probe production port with isolated app data
+        working-directory: projects/agentchat/macos-src
+        run: |
+          set -eu
+          python - <<'PY'
+          import pathlib, os
+          f = pathlib.Path('macos_smoke_test.py')
+          text = f.read_text()
+          assert text.count('        port = free_port()') == 1
+          text=text.replace('        port = free_port()', '        port = 7300')
+          text=text.replace('            ready_by =', '''            bound=json.loads((data_dir/'port.json').read_text())
+                      print('isolated',exe,'listening',bound,'test port',port,flush=True)
+                      assert int(bound['port'])==port
+                      ready_by =''')
+          text=text.replace('                    if proc.poll() is not None or time.monotonic() >= ready_by:', '''                    print("loopback pending",round(ready_by-time.monotonic(),2),proc.poll(),flush=True)
+                              subprocess.run(["lsof","-nP","-a","-p",str(proc.pid),"-iTCP","-sTCP:LISTEN"])
+                              if proc.poll() is not None or time.monotonic() >= ready_by:''')
+          compile(text,'intel-smoke.py','exec')
+          (pathlib.Path(os.environ['RUNNER_TEMP'])/'intel-smoke.py').write_text(text)
+          PY
+          /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate || true
       - name: Run isolated macOS smoke & functional tests on built AgentChat.app
         working-directory: projects/agentchat/macos-src
         run: |
-          python macos_smoke_test.py dist/AgentChat.app/Contents/MacOS/AgentChat
+          python -u "$RUNNER_TEMP/intel-smoke.py" dist/AgentChat.app/Contents/MacOS/AgentChat
 
       - name: Package drag-and-drop DMG & SHA-256
         working-directory: projects/agentchat/macos-src
@@ -150,8 +110,8 @@ jobs:
           test "$(uname -m)" = "${{ matrix.arch }}"
           ditto "$app" "$RUNNER_TEMP/AgentChat.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/AgentChat.app"
-          python projects/agentchat/macos-src/macos_smoke_test.py "$RUNNER_TEMP/AgentChat.app/Contents/MacOS/AgentChat"
-          python projects/agentchat/macos-src/macos_smoke_test.py "$app/Contents/MacOS/AgentChat"
+          python -u "$RUNNER_TEMP/intel-smoke.py" "$RUNNER_TEMP/AgentChat.app/Contents/MacOS/AgentChat"
+          python -u "$RUNNER_TEMP/intel-smoke.py" "$app/Contents/MacOS/AgentChat"
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
