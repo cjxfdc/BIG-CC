@@ -64,7 +64,7 @@ jobs:
           compile(text,'intel-smoke.py','exec')
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'intel-smoke.py').write_text(text)
           PY
-          /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate || true
+          cp version_info.txt "$RUNNER_TEMP/version_info.txt"
       - name: Run isolated macOS smoke & functional tests on built AgentChat.app
         working-directory: projects/agentchat/macos-src
         run: |
