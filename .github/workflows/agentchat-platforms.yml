@@ -59,11 +59,18 @@ jobs:
                       assert int(bound['port'])==port
                       ready_by =''')
           text=text.replace('                    if proc.poll() is not None or time.monotonic() >= ready_by:', '''                    print("loopback pending",round(ready_by-time.monotonic(),2),proc.poll(),flush=True)
-                              subprocess.run(["lsof","-nP","-a","-p",str(proc.pid),"-iTCP","-sTCP:LISTEN"])
+                              subprocess.run(["lsof","-nP","-a","-p",str(proc.pid),"-iTCP"])
+                              log=os.path.join(os.environ['RUNNER_TEMP'],"stack.txt")
+                              if not os.path.exists(log):
+                                  subprocess.run(["sample",str(proc.pid),"1","-file",log])
+                                  if os.path.exists(log):
+                                      print(open(log).read().split('Call graph:')[-1][:4300])
                               if proc.poll() is not None or time.monotonic() >= ready_by:''')
           compile(text,'intel-smoke.py','exec')
           (pathlib.Path(os.environ['RUNNER_TEMP'])/'intel-smoke.py').write_text(text)
           PY
+          /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate || true
+          python -c "import socket,time;t=time.monotonic();print(socket.getfqdn('127.0.0.1'),time.monotonic()-t)"
           cp version_info.txt "$RUNNER_TEMP/version_info.txt"
       - name: Run isolated macOS smoke & functional tests on built AgentChat.app
         working-directory: projects/agentchat/macos-src
