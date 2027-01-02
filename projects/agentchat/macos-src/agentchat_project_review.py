@@ -8,21 +8,21 @@ Strictly enforces the three guardrails:
 """
 from collections import defaultdict, deque
 from decimal import Decimal
-import hashlib
 import json
 from pathlib import Path
 import re
 import secrets
 import time
 
-from agentchat_artifacts import ArtifactError, revision_of
-from agentchat_evidence_review import (
-    Documents, _active, _conflicts, _edge, _enabled, _hash, _latest, _source, review_list,
-)
+from agentchat_artifacts import ArtifactError
+from agentchat_evidence_review import _edge, review_list
 from agentchat_recovery import diagnose_job_recovery
+from agentchat_suggestions import suggest_evidence_links, reject_evidence_suggestion
 
 
 def ensure_project_review_schema(conn):
+    from agentchat_review360 import schema
+    schema(conn)
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS feedback_review_targets(
           room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -46,8 +46,11 @@ def ensure_project_review_schema(conn):
           target_key TEXT NOT NULL,
           reason TEXT NOT NULL DEFAULT '',
           created_at INTEGER NOT NULL,
+          revision_pair TEXT NOT NULL DEFAULT '',
           PRIMARY KEY(room_id, source_aid, source_key, target_aid, target_key));
     """)
+    if "revision_pair" not in {row[1] for row in conn.execute("PRAGMA table_info(evidence_suggestion_rejections)")}:
+        conn.execute("ALTER TABLE evidence_suggestion_rejections ADD COLUMN revision_pair TEXT NOT NULL DEFAULT ''")
 
 
 _STATUS_LABELS = {
@@ -595,11 +598,13 @@ def project_inbox(store, room_id=""):
             for did, q, jid in td_rows
         ]
 
-        total_pending = len(changes) + len(feedbacks) + len(active_issues) + len(anomalies) + len(decisions)
+        from agentchat_inspections import reminders
+        checks = reminders(store,rid)
+        total_pending = len(checks) + len(changes) + len(feedbacks) + len(active_issues) + len(anomalies) + len(decisions)
         if not room_id and total_pending == 0:
             continue
 
-        blocker_reasons = []
+        blocker_reasons = [f"{len(checks)} 项巡检或逾期提醒"] if checks else []
         if changes:
             blocker_reasons.append(f"{len(changes)} 处材料依据待复核")
         if feedbacks:
@@ -652,6 +657,7 @@ def project_inbox(store, room_id=""):
             "remediationIssues": active_issues,
             "jobAnomalies": anomalies,
             "pendingDecisions": decisions,
+            "inspectionAlerts": checks,
         })
 
     projects.sort(key=lambda p: (-p["totalPending"], -p["lastUpdatedAt"]))
@@ -662,239 +668,6 @@ def project_inbox(store, room_id=""):
         "totalPending": sum(p["totalPending"] for p in projects),
         "projects": projects,
     }
-
-
-# ==================== AC-21: 推荐依据关联（永不静默绑定） ====================
-def _extract_candidate_points(docs, vid, max_items=120):
-    """Extract normalized amount/subject/location candidates from a registered document."""
-    from agentchat_amount_context import amounts, numeric_key, subject
-    from agentchat_office_evidence import infer_unit_from_text_or_fmt, parse_number_and_unit
-
-    meta, items, cells = docs.load(vid)
-    points = []
-    for key, (label, text) in list(items.items())[:max_items]:
-        txt = (text or "").strip()
-        if not txt or len(txt) > 2000:
-            continue
-        cell = cells.get(key)
-        header = row_label = ""
-        owner = subject(label if cell or key.startswith("T") else txt)
-        number = None
-        if cell:
-            if cell.get("unverifiedReason"):
-                continue
-            col = re.match("[A-Z]+", cell["coord"])[0]
-            prefix = "S:" + cell["sheet"] + "!"
-            row = cell["row"]
-            heading, subj_col = 1, "A"
-            if cell["col"] >= 2:
-                for i in range(min(12, row - 1), 0, -1):
-                    first = re.sub(r"\s+", "", cells.get(prefix + f"A{i}", {}).get("raw", ""))
-                    if first in ("序号", "编号", "序", "项次", "编码", "项目编码", "行次"):
-                        heading, subj_col = i, "B"
-                        break
-            header = cells.get(prefix + col + str(heading), {}).get("raw", "") if row != heading else ""
-            row_label = cells.get(prefix + subj_col + str(row), {}).get("raw", "") if col != subj_col else ""
-            unit, currency = infer_unit_from_text_or_fmt(cell.get("numFmt", ""), header + " " + row_label)
-            number = parse_number_and_unit(cell["raw"], unit or cell.get("unit", ""), currency or cell.get("currency", ""))
-            if number and number["rawToken"] != cell["raw"].strip():
-                number = None
-            owner = subject(" ".join(x for x in (row_label, header, label) if x))
-        else:
-            if key.startswith("T"):
-                m = re.fullmatch(r"(T\d+)R(\d+)C(\d+)", key)
-                if m:
-                    t, r, col = m.groups()
-                    header = items.get(t + "R1C" + col, ("", ""))[1] if r != "1" else ""
-                    row_label = items.get(t + "R" + r + "C1", ("", ""))[1] if col != "1" else ""
-            found = [a for a in amounts(txt, label) if not a.old]
-            if len(found) == 1:
-                owner = found[0].owner
-                number = found[0].parsed
-            elif header or row_label:
-                unit, currency = infer_unit_from_text_or_fmt("", header + " " + row_label)
-                number = parse_number_and_unit(txt, unit, currency)
-                if number and number["rawToken"] != txt:
-                    number = None
-        if not number:
-            continue
-        nk = [str(x) for x in numeric_key(number)]
-        points.append({
-            "artifactId": meta["artifactId"],
-            "versionId": meta["versionId"],
-            "file": meta["file"],
-            "revision": meta["revision"],
-            "key": key,
-            "location": label,
-            "quote": txt[:300],
-            "header": header,
-            "rowLabel": row_label,
-            "value": number["value"],
-            "unit": number["unit"],
-            "currency": number["currency"],
-            "numeric": nk,
-            "axis": list(owner.parts()),
-            "subjectName": owner.name or "",
-            "scope": owner.label(),
-        })
-    return points
-
-
-def suggest_evidence_links(store, rid):
-    """AC-21: Suggest candidate evidence links with match reasons and ambiguity/conflict flags.
-
-    Never binds silently; requires explicit user confirmation.
-    """
-    with store.lock:
-        if not store.room(rid):
-            raise ArtifactError("空间不存在", 404)
-        _enabled(store)
-        ensure_project_review_schema(store.conn)
-        c = store.conn
-        saved = _latest(store, rid)
-        existing_edges = {_edge(s) for s in saved if _active(s)}
-        rejected = {
-            (r[0], r[1], r[2], r[3])
-            for r in c.execute(
-                "SELECT source_aid, source_key, target_aid, target_key FROM evidence_suggestion_rejections WHERE room_id=?",
-                (rid,),
-            ).fetchall()
-        }
-        cur_docs = c.execute("""
-            SELECT a.id, c.version_id, a.rel_path, v.suffix
-              FROM work_artifacts a
-              JOIN work_current_versions c ON c.artifact_id=a.id
-              JOIN work_versions v ON v.id=c.version_id
-             WHERE a.room_id=? AND a.dir_id<>'@delivery'
-               AND v.suffix IN ('.xlsx','.docx','.md','.txt')
-             ORDER BY c.registered_at ASC
-        """, (rid,)).fetchall()
-
-        docs = Documents(store, rid)
-        all_points = []
-        skipped_files = []
-        for aid, vid, rel_path, suffix in cur_docs:
-            try:
-                pts = _extract_candidate_points(docs, vid)
-                all_points.extend(pts)
-            except (ArtifactError, OSError) as exc:
-                skipped_files.append({"artifactId": aid, "versionId": vid, "file": Path(rel_path).name, "reason": str(exc)})
-
-    # Prefer spreadsheet / earlier registered doc as source -> document/report as target.
-    def _rank(pt):
-        ext = Path(pt["file"]).suffix.lower()
-        return (0 if ext == ".xlsx" else 1, pt["revision"], pt["file"], pt["key"])
-
-    by_amount = defaultdict(list)
-    for pt in all_points:
-        by_amount[Decimal(pt["numeric"][0])].append(pt)
-
-    raw_candidates = []
-    seen_pairs = set()
-    for val, pts in by_amount.items():
-        if len(pts) < 2:
-            continue
-        pts_sorted = sorted(pts, key=_rank)
-        for i in range(len(pts_sorted)):
-            for j in range(i + 1, len(pts_sorted)):
-                src, tgt = pts_sorted[i], pts_sorted[j]
-                if src["artifactId"] == tgt["artifactId"]:
-                    continue
-                edge_key = ((src["artifactId"], src["key"]), (tgt["artifactId"], tgt["key"]))
-                rev_edge = ((tgt["artifactId"], tgt["key"]), (src["artifactId"], src["key"]))
-                if edge_key in existing_edges or rev_edge in existing_edges:
-                    continue
-                rej_key = (src["artifactId"], src["key"], tgt["artifactId"], tgt["key"])
-                if rej_key in rejected:
-                    continue
-                if edge_key in seen_pairs:
-                    continue
-                seen_pairs.add(edge_key)
-
-                reasons = [f"数值一致（{src['value']} {src['unit'] or ''}）".strip()]
-                conflicts = []
-                score = 1
-                if src["numeric"][1:] == tgt["numeric"][1:]:
-                    reasons.append(f"单位与币种一致（{src['unit'] or '同口径'}）")
-                    score += 2
-                else:
-                    conflicts.append(f"单位或币种不同（{src['unit'] or '空'} vs {tgt['unit'] or '空'}）")
-
-                # Compare axis: (subject, tax_scope, phase, timepoint)
-                axis_labels = ("科目", "税额口径", "分期", "时点")
-                for idx_a, (alabel, sa, ta) in enumerate(zip(axis_labels, src["axis"], tgt["axis"])):
-                    if sa and ta:
-                        if sa == ta:
-                            reasons.append(f"{alabel}一致（{sa}）")
-                            score += 3 if idx_a == 0 else 2
-                        else:
-                            conflicts.append(f"{alabel}不同（{sa} vs {ta}）")
-                    elif sa or ta:
-                        reasons.append(f"仅单侧标明{alabel}（{sa or ta}），须人工确认口径")
-
-                if src["header"] and tgt["header"] and src["header"] != tgt["header"]:
-                    conflicts.append(f"表头不同（{src['header']} vs {tgt['header']}）")
-
-                raw_candidates.append({
-                    "id": "sug_" + _hash([src["artifactId"], src["key"], tgt["artifactId"], tgt["key"]])[:12],
-                    "score": score,
-                    "field": src["subjectName"] or tgt["subjectName"] or src["rowLabel"] or tgt["rowLabel"] or f"金额项 {src['value']}",
-                    "source": src,
-                    "target": tgt,
-                    "matchReasons": reasons,
-                    "conflicts": conflicts,
-                    "autoBound": False,
-                    "requiresConfirmation": True,
-                })
-
-    # Detect multi-candidate ambiguity (same target position matched to >1 sources, or same source to >1 targets)
-    target_hits = defaultdict(int)
-    source_hits = defaultdict(int)
-    for c_item in raw_candidates:
-        target_hits[(c_item["target"]["artifactId"], c_item["target"]["key"])] += 1
-        source_hits[(c_item["source"]["artifactId"], c_item["source"]["key"])] += 1
-
-    for c_item in raw_candidates:
-        t_cnt = target_hits[(c_item["target"]["artifactId"], c_item["target"]["key"])]
-        s_cnt = source_hits[(c_item["source"]["artifactId"], c_item["source"]["key"])]
-        multi = t_cnt > 1 or s_cnt > 1
-        c_item["multiCandidate"] = multi
-        c_item["candidateCountForTarget"] = t_cnt
-        c_item["ambiguous"] = bool(multi or c_item["conflicts"])
-        if multi:
-            c_item["matchReasons"].append(f"存在多个候选匹配（目标位置命中 {t_cnt} 处候选），须人工择一确认")
-        c_item["status"] = "needs_selection" if c_item["ambiguous"] else "suggested"
-
-    raw_candidates.sort(key=lambda x: (bool(x["conflicts"]), -x["score"], x["source"]["file"], x["source"]["key"]))
-    return {
-        "roomId": rid,
-        "suggestions": raw_candidates[:80],
-        "suggestionCount": len(raw_candidates[:80]),
-        "ambiguousCount": sum(1 for s in raw_candidates[:80] if s["ambiguous"]),
-        "skippedFiles": skipped_files,
-        "autoBound": False,
-    }
-
-
-def reject_evidence_suggestion(store, rid, body):
-    """Record user rejection of a suggested link; manual linking remains available anytime."""
-    s_aid = str(body.get("sourceArtifactId") or "").strip()
-    s_key = str(body.get("sourceKey") or "").strip()
-    t_aid = str(body.get("targetArtifactId") or "").strip()
-    t_key = str(body.get("targetKey") or "").strip()
-    reason = str(body.get("reason") or "").strip()[:300]
-    if not (s_aid and s_key and t_aid and t_key):
-        raise ArtifactError("请提供完整的来源与目标位置标识")
-    with store.write_transaction() as conn:
-        if not store.room(rid):
-            raise ArtifactError("空间不存在", 404)
-        ensure_project_review_schema(conn)
-        conn.execute(
-            "INSERT OR REPLACE INTO evidence_suggestion_rejections"
-            "(room_id,source_aid,source_key,target_aid,target_key,reason,created_at) VALUES(?,?,?,?,?,?,?)",
-            (rid, s_aid, s_key, t_aid, t_key, reason, _now_ms()),
-        )
-    return {"ok": True, "manualLinkAllowed": True}
 
 
 # ==================== AC-22: 影响清单与未覆盖提示（已关联 / 未关联 / 不可读缺来源） ====================

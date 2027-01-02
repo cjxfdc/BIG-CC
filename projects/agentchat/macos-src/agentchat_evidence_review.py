@@ -84,8 +84,9 @@ class Documents:
         if _current(self.store, self.room, aid) != vid:
             raise ArtifactError("材料已换版，请刷新成果并选择当前留存稿", 409)
         path = art.file(self.room, vid)
-        if art.working_status(self.room, vid)["state"] != "same":
-            raise ArtifactError(f"{Path(rel).name} 工作稿与留存稿不一致或无法读取，请先核对并登记", 409)
+        working = art.working_status(self.room, vid)
+        if working["state"] != "same":
+            raise ArtifactError(f"{Path(rel).name} {working['label']}", 409)
         if suffix == ".xlsx":
             workbook = extract_xlsx_evidence(path, version_id=vid)
             items, cells = workbook["items"], workbook["cells"]
@@ -102,7 +103,7 @@ class Documents:
         self.docs[vid] = meta, items, cells
         return self.docs[vid]
 
-    def point(self, vid, key, field, basis):
+    def point(self, vid, key, field, basis, *, scan_only=False):
         meta, items, cells = self.load(vid)
         if key not in items or not items[key][1].strip():
             raise ArtifactError(f"{meta['file']} 的 {key} 已缺失或为空，请人工重定位", 409)
@@ -178,8 +179,12 @@ class Documents:
             if len(values) == 1:
                 candidate = values[0]
                 owner, number = candidate.owner, candidate.parsed
-                _, problem = check_context(text, label, owner, text, spans=[(candidate.start, candidate.end)],
-                                           items=items, location=key)
+                # A scan ranks locations only. Preview and confirm always check the full passage.
+                if scan_only:
+                    problem = candidate.reason
+                else:
+                    _, problem = check_context(text, label, owner, text, spans=[(candidate.start, candidate.end)],
+                                               items=items, location=key)
             elif rows:
                 problem = "有多个现值或仅有历史值，请选择能唯一定位的原文"
             elif header or row_label:
@@ -412,6 +417,8 @@ def _proposal(store, rid, body):
     basis = _text(body, "basis", 300)
     source = docs.point(_text(body, "sourceVersionId", 80), _text(body, "sourceKey", 160), field, basis)
     target = docs.point(_text(body, "targetVersionId", 80), _text(body, "targetKey", 160), field, basis)
+    if "suggestionRevisions" in body and body["suggestionRevisions"] != [source["revision"], target["revision"]]:
+        raise ArtifactError("推荐所依据的材料已换版，请重新扫描", 409)
     if source["artifactId"] == target["artifactId"]:
         raise ArtifactError("请选择不同的依据和成果文件")
     if old and any(orig["artifactId"] != p["artifactId"] for orig, p in ((_source(old), source), (old["target"], target))):

@@ -11,7 +11,7 @@ CC 的个人多项目工作仓库。各项目统一收纳在 `projects/` 下独�
 
 | 项目 | 目录路径 | 简介 | 最新版本 / 发布 |
 | --- | --- | --- | --- |
-| **AgentChat** | [`projects/agentchat/`](projects/agentchat/) | 多 AI 协作、项目复核与私网手机控制 | [v3.3.0.0 正式版](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.3.0.0) · [项目说明](projects/agentchat/README.md) · [更新记录](projects/agentchat/CHANGELOG.md) |
+| **AgentChat** | [`projects/agentchat/`](projects/agentchat/) | 多 AI 协作、项目复核与私网手机控制 | [v3.6.0.0 正式版](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.6.0.0) · [项目说明](projects/agentchat/README.md) · [更新记录](projects/agentchat/CHANGELOG.md) |
 
 ## 目录与协作约定（防多项目干扰）
 

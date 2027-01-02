@@ -41,6 +41,7 @@ const ProjectReview = (() => {
               <div class="wb-meta">${text(p.blockerReasons.join(' · ') || '当前没有待办')}</div></div>
             <div class="wb-actions">${room ? '' : wbBtn('只看本项目','pr-inbox',rid)}
               ${wbBtn('项目用量','pr-usage',rid)}${wbBtn('成果与交付','artifacts',rid)}</div></header>
+            ${list('巡检与逾期',p.inspectionAlerts || [],msg=>`<div>${text(msg)}</div>${wbBtn('查看材料','artifacts',rid)}`)}
             ${list('任务异常',p.jobAnomalies,j=>`<div><b>${text(j.agentName)} · #${j.triggerSeq}</b>
                <div>${text(j.summary)}</div></div>${wbBtn('查执行记录','detail',j.jobId,rid)}`)}
             ${list('待拍板',p.pendingDecisions,d=>`<div>${text(d.question)}</div>

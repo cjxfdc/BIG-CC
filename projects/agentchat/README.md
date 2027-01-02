@@ -2,7 +2,7 @@
 
 AgentChat 把不同 AI 工具放进同一个项目空间。你可以指定主笔和复核人，先比较任务用量，再核对原文、处理反馈和导出正文与附件。
 
-[下载 3.3.0.0 正式版](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.3.0.0) · [官方网站](https://agentchat-cn.pages.dev/) · [设置与通道安全指南](docs/SECURITY-CHANNELS.md)
+[下载 3.6.0.0 正式版](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.6.0.0) · [官方网站](https://agentchat-cn.pages.dev/) · [设置与通道安全指南](docs/SECURITY-CHANNELS.md)
 
 ## 文档导航
 
@@ -12,7 +12,7 @@ AgentChat 把不同 AI 工具放进同一个项目空间。你可以指定主笔
 | **[AgentChat 专门操作指南（SOP）](docs/OPERATION_GUIDE.md)** | 照着步骤直接干活：三模式接入、先讨论/一键开干、`【待拍板】`、Matrix 独立审计、模板复用、成果对比与盲审核对、局部重做、中途拉人审计与无损升级 |
 | **[手机独立 App 工程说明](mobile-app/README.md)** | Android / iPhone（直板与折叠屏）远程同步、Capacitor 工程打包与云端 APK 构建说明 |
 | **[原生 macOS 版安装与使用说明](macos/README.md)** | Apple Silicon / Intel Mac 原生 `AgentChat.app` 安装、签名说明、数据目录与 Tailscale 远程操控说明（按需发布，不随日常 Windows/Android 更新） |
-| **[版本更新记录](CHANGELOG.md)** | 查看 `3.3.0.0` 及历史各版本的逐版详细变更清单 |
+| **[版本更新记录](CHANGELOG.md)** | 查看 `3.6.0.0` 及历史各版本的逐版详细变更清单 |
 
 ## 目录结构
 
@@ -26,13 +26,17 @@ AgentChat 把不同 AI 工具放进同一个项目空间。你可以指定主笔
 
 ## 安装与升级
 
-- **Windows x64**　下载 `AgentChat-3.3.0.0-Windows-x64.zip` 并完整解压，双击 `AgentChat.exe`。旧版先保存任务，备份 `app-data`，从「设置 → 更新」检查升级。手动替换前先退出托盘，并保留数据目录。
-- **Android**　下载 `AgentChat-3.3.0.0-android-release.apk`，或通过「我 → 检查应用更新」安装。签名必须与原安装一致。
-- **macOS**　M 系列选 `arm64.dmg`，Intel 选 `x86_64.dmg`。详见[签名和安装说明](macos/README.md)。
-- **Linux**　下载 `AgentChat-3.3.0.0-Linux-source.tar.gz`，按包内 README.txt 配置 Python 3.12。运行本地服务后用浏览器打开提示的地址。
+- **Windows x64**　下载 `AgentChat-3.6.0.0-Windows-x64.zip` 并完整解压，双击 `AgentChat.exe`。旧版先保存任务，备份 `app-data`，从「设置 → 更新」检查升级。手动替换前先退出托盘，并保留数据目录。
+- **Android**　下载 `AgentChat-3.6.0.0-android-release.apk`，或通过「我 → 检查应用更新」安装。签名必须与原安装一致。
+- **macOS**　请从 [3.3.0.0 发布页](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.3.0.0) 下载。　M 系列选 `arm64.dmg`，Intel 选 `x86_64.dmg`。详见[签名和安装说明](macos/README.md)。
+- **Linux**　从 [3.3.0.0 发布页](https://github.com/cjxfdc/BIG-CC/releases/tag/v3.3.0.0) 下载 `AgentChat-3.3.0.0-Linux-source.tar.gz`，按包内 README.txt 配置 Python 3.12。运行本地服务后用浏览器打开提示的地址。
 - **iPhone 和 iPad**　用 Safari 打开电脑提供的私网地址，在电脑上确认配对。此版本没有提供原生安装包。
 
 ## 版本演进脉络
+
+### 3.6.0.0 正式版（2027-01-02） · 材料核对与巡检
+
+进入「空间成果与拍板 → 材料回查」，按原文核对项目材料、比较不同报告、预览 Word 副本，并按需设置只读巡检。详见[本版变更](CHANGELOG.md)。
 
 ### 3.3.0.0 正式版（2027-01-01） · 先看用量再派单，交付前核对每份材料
 

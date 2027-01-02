@@ -5,7 +5,7 @@ import os
 import re
 
 version_file = os.environ.get("AGENTCHAT_BUILD_VERSION_FILE", "version_info.txt")
-app_ver = "3.3.0.0"
+app_ver = "3.6.0.0"
 if os.path.isfile(version_file):
     try:
         m = re.search(r"StringStruct\('ProductVersion',\s*'([^']+)'\)", open(version_file, encoding="utf-8").read())
@@ -26,7 +26,7 @@ hiddenimports = [
     "agentchat_comparison", "agentchat_compose", "agentchat_config", "agentchat_core", "agentchat_db",
     "agentchat_delivery", "agentchat_dispatch", "agentchat_events", "agentchat_evidence_review", "agentchat_files",
     "agentchat_gate_migration", "agentchat_integrations", "agentchat_lead_patrol", "agentchat_log", "agentchat_matrix", "agentchat_memory", "agentchat_meter",
-    "agentchat_mobile", "agentchat_mobile_ext", "agentchat_mobile_http", "agentchat_mobile_review", "agentchat_office_evidence", "agentchat_onboarding", "agentchat_outputs", "agentchat_planner", "agentchat_project_review", "agentchat_provider", "agentchat_recovery", "agentchat_remediation",
+    "agentchat_mobile", "agentchat_mobile_ext", "agentchat_mobile_http", "agentchat_mobile_review", "agentchat_office_evidence", "agentchat_onboarding", "agentchat_outputs", "agentchat_planner", "agentchat_project_review", "agentchat_suggestions", "agentchat_review360", "agentchat_word360", "agentchat_inspections", "agentchat_provider", "agentchat_recovery", "agentchat_remediation",
     "agentchat_refresh", "agentchat_resilience", "agentchat_review_sheet", "agentchat_review_trials",
     "agentchat_routes_agent", "agentchat_routes_human", "agentchat_runner", "agentchat_scheduler", "agentchat_state",
     "agentchat_store", "agentchat_tasks", "agentchat_templates", "agentchat_trial_series", "agentchat_ui", "agentchat_update_install",

@@ -717,7 +717,7 @@ def get_resilience(self, server, store, p, q, body):
     if p.endswith("/compat"):
         caps = [c for c in (q.get("caps", [""])[0] or "").split(",") if c.strip()]
         return self._send(200, res.evaluate_client_capabilities(
-            q.get("hostVersion", ["3.3.0.0"])[0],
+            q.get("hostVersion", ["3.6.0.0"])[0],
             q.get("clientKind", ["mobile"])[0],
             q.get("clientVersion", [""])[0],
             declared_caps=caps,
@@ -1432,10 +1432,14 @@ def get_project_review(self, server, store, p, q, body):
             return self._send(200, pr.project_inbox(store, rid))
         if not rid or not store.room(rid):
             return self._send(404, {"error": "空间不存在"})
+        if p.endswith("/project/review360"):
+            import agentchat_review360 as review360
+            return self._send(200, review360.get(store,rid,q.get("view",["table"])[0]))
         if p.endswith("/project/impact"):
             return self._send(200, pr.impact_inventory(store, rid))
         if p.endswith("/project/suggestions"):
-            return self._send(200, pr.suggest_evidence_links(store, rid))
+            return self._send(200, pr.suggest_evidence_links(
+                store, rid, **{key: q[key][0] for key in ("snapshot", "scanLimit", "offset", "artifactId", "kind") if key in q}))
         if p.endswith("/project/usage"):
             return self._send(200, project_usage(store, rid))
         if p.endswith("/jobs/recovery-diagnosis"):
@@ -1451,6 +1455,18 @@ def post_project_review(self, server, store, p, q, body):
     if not rid or not store.room(rid):
         return self._send(404, {"error": "空间不存在"})
     try:
+        if p.endswith("/project/review360"):
+            import agentchat_review360 as review360
+            try:
+                res = review360.apply(store,rid,body)
+            except OSError as exc:
+                import agentchat_log
+                agentchat_log.failure()
+                code = getattr(exc, "winerror", None) or exc.errno
+                return self._send(409, {"error":f"无法读写工作目录（系统错误 {code}），请检查文件权限和可用空间"})
+            if body.get("action") == "issue":
+                server_notify_refresh(server,rid)
+            return self._send(200,res)
         if p.endswith("/project/feedback-to-issue"):
             res = pr.convert_feedback_to_issue(store, rid, body)
             if not res.get("idempotent"):
@@ -2745,6 +2761,7 @@ GET = {
     '/api/human/artifacts/review-trials/recommend': get_artifacts,
     '/api/human/artifacts/preflight': get_artifacts,
     '/api/human/artifacts/checklist': get_artifacts,
+    '/api/human/project/review360': get_project_review,
     '/api/human/project/inbox': get_project_review,
     '/api/human/project/impact': get_project_review,
     '/api/human/project/suggestions': get_project_review,
@@ -2799,6 +2816,7 @@ POST = {
     '/api/human/artifacts/export': post_artifacts_register,
     '/api/human/project/feedback-to-issue': post_project_review,
     '/api/human/project/remediation-review': post_project_review,
+    '/api/human/project/review360': post_project_review,
     '/api/human/project/suggestions/reject': post_project_review,
     '/api/human/dispatch/compare-plans': post_project_review,
     '/api/human/artifacts/cross-compare': post_artifacts_register,

@@ -795,6 +795,11 @@ def main():
     print("[服务] http://127.0.0.1:%d （数据：%s）" % (port, db_path))
     # Only after HTTP is listening can a managed worker claim queued work.
     server.wake_pending_rooms()
+    from agentchat_inspections import worker
+    inspection_stop = threading.Event()
+    inspection_thread = threading.Thread(target=worker, args=(store,inspection_stop),
+                                         name="local-inspections",daemon=True)
+    inspection_thread.start()
 
     try:
         if args.server_only:
@@ -806,6 +811,8 @@ def main():
         scheme = launch_ui(port, data_dir, server=server)
         print("[UI] 窗口已关闭（方案 %s）。" % scheme)
     finally:
+        inspection_stop.set()
+        inspection_thread.join(timeout=5)
         # 先唤醒所有长轮询并返回 stop:true，再停止托管 bridge 和 HTTP 服务
         try:
             server.mark_closing()

@@ -15,7 +15,7 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
   let data, rows = [], filter = 'pending', serial = 0;
   const live = () => root.isConnected && wbState.artifactRoom === room;
   root.innerHTML = `<div class="ev-top"><strong>材料回查</strong><span role="status" class="wb-meta">正在核对已关联的依据…</span>
-    ${btn('new','新增依据')}${btn('suggest','依据推荐')}${btn('impact','影响与未覆盖')}${btn('swap','补充材料')}${btn('reload','刷新')}</div><div class="ev-editor"></div><div class="ev-list"></div>`;
+    ${btn('table360','材料核对表')}${btn('word360','Word 修订')}${btn('monitor360','定期巡检')}${btn('new','新增依据')}${btn('suggest','依据推荐')}${btn('impact','影响与未覆盖')}${btn('swap','补充材料')}${btn('reload','刷新')}</div><div class="ev-editor"></div><div class="ev-list"></div>`;
   const status = find('[role=status]');
   const editor = find('.ev-editor');
   const list = find('.ev-list');
@@ -169,7 +169,103 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
     };
     editor.scrollIntoView({block:'nearest'});
   }
-  function edit(prev) {
+  async function showSuggestions(params = {}) {
+    const panel = document.createElement('section');
+    panel.className = 'wb-form ev-scan';
+    panel.innerHTML = '<p role="status">正在核对已登记的材料…</p>';
+    editor.replaceChildren(panel);
+    const failed = err => {
+      if (!live() || !panel.isConnected) return;
+      panel.innerHTML = `<div class="ev-error" role="alert">${esc(err.message)}</div>
+        <div class="wb-actions">${btn('suggest','重新扫描')}${btn('reload','刷新成果')}${btn('cancel','关闭')}</div>`;
+    };
+    try {
+      const r = await wbGet('project/suggestions', {room, ...params});
+      if (!live() || !panel.isConnected) return;
+      const {snapshot, scanLimit, artifactId, kind, coverage, offset, pageSize} = r;
+      const go = changes => showSuggestions({snapshot,scanLimit,artifactId,kind,...changes});
+      const diff = kind === 'differences';
+      const records = diff ? r.differences : r.suggestions;
+      const total = diff ? r.differenceCount : r.totalSuggestions;
+      const scanned = coverage.reduce((n,c)=>n+c.scanned,0);
+      const gaps = r.skippedFiles.length || r.skippedPositions;
+      const detail = c => `<div class="ev-range">
+        <b>${esc(c.file)}</b> · 版本 #${Number(c.revision)}
+        ${c.reason ? `<div class="ev-reason">范围${c.total===null?'未知':'为空'} · ${esc(c.reason)}</div>` :
+          `<div>已扫 ${c.scanned} / ${c.total} · ${esc(c.firstKey)} 至 ${esc(c.lastKey)}
+          ${c.remaining ? `<b> · 还剩 ${c.remaining} 处，从 ${esc(c.nextKey)} 继续</b>` : ''}</div>`}
+        ${c.skipReasons.map(x=>`<div class="ev-reason">${esc(x.reason)} · ${x.count} 处（${esc(x.examples.join('、'))}${x.count>x.examples.length?' 等':''}）</div>`).join('')}
+      </div>`;
+      const pager = `<div class="wb-actions">
+        ${offset ? '<button type="button" data-scan="prev">上一页</button>' : ''}
+        <span class="wb-meta">${total ? `第 ${offset+1}–${offset+records.length} 条，共 ${total} 条` : '共 0 条'}</span>
+        ${r.nextOffset!==null ? '<button type="button" data-scan="next">下一页</button>' : ''}
+      </div>`;
+      panel.innerHTML = `<div class="ev-top"><strong>依据关联推荐</strong><span class="wb-meta">仅供人工核对</span>${btn('cancel','关闭')}</div>
+        <div class="ev-progress">
+          <div class="wb-actions"><b>已扫 ${scanned} 处</b><span>其中跳过 ${r.skippedPositions} 处</span>
+          <span>待补扫 ${r.remaining} 处</span><span>未能扫描 ${r.skippedFiles.length} 份</span>
+          ${r.nextScanLimit ? '<button type="button" data-scan="more">继续扫描</button>' : ''}</div>
+          <p class="wb-meta">仅统计已登记且能读取的材料。${r.remaining?'补扫后会重新排列结果，从首页显示。':''}扫描完成后仍需核对原文。</p>
+          <details ${gaps || (r.remaining && coverage.length<=4) ? 'open':''}><summary>扫描范围与跳过原因（${coverage.length} 份）</summary>
+            ${coverage.map(detail).join('') || '请先登记材料。'}
+            <div class="wb-actions">${btn('new','手动定位')}</div>
+          </details>
+        </div>
+        <label>按涉及文件筛选结果<select name="scanFile"><option value="">全部文件</option>
+          ${coverage.map(c=>`<option value="${esc(c.artifactId)}" ${c.artifactId===artifactId?'selected':''}>${esc(c.file)} · 版本 #${Number(c.revision)}</option>`).join('')}
+        </select></label>
+        <div class="wb-actions ev-tabs">
+          <button type="button" data-scan="matches" aria-pressed="${!diff}">关联候选 ${r.totalSuggestions}</button>
+          <button type="button" data-scan="differences" aria-pressed="${diff}">金额差异 ${r.differenceCount}</button>
+        </div>
+        ${diff?'<div class="wb-meta">按相同科目、分期、时点、税额口径和可比单位匹配，扣除同额项后列出差异。请核对原件，差异不能直接确认。</div>':''}
+        ${pager}
+        ${records.map((s,i)=>`<article class="ev-card" data-status="${s.conflicts.length?'review':''}">
+          <div class="ev-top"><strong>${esc(s.field)}</strong><span class="ev-status">${diff?'金额不同':s.conflicts.length?'口径待核':s.multiCandidate?'多处候选':'待核对'}</span></div>
+          ${pair(s)}
+          ${s.conflicts.length?`<p class="ev-reason">${esc(s.conflicts.join('，'))}</p>`:''}
+          <div class="wb-meta">${esc(s.matchReasons.join('，'))}</div>
+          <div class="wb-actions">
+            ${!s.conflicts.length?`<button type="button" data-scan="review" data-i="${i}">核对并预览</button>`:''}
+            ${!diff?`<button type="button" data-scan="reject" data-i="${i}">本版暂不采用</button>`:''}
+          </div></article>`).join('') || `<p role="status">已扫范围内暂无${diff?'金额差异':'关联候选'}。${r.remaining?'还有位置未扫描。':''}${gaps?'请查看跳过原因。':''}</p>`}
+        ${records.length>5?pager:''}`;
+      panel.querySelector('select').onchange = e => go({artifactId:e.target.value});
+      panel.onclick = async e => {
+        const button = e.target.closest('[data-scan]');
+        if (!button || !live()) return;
+        const op = button.dataset.scan;
+        if (op==='more') return go({scanLimit:r.nextScanLimit});
+        if (op==='prev') return go({offset:Math.max(0,offset-pageSize)});
+        if (op==='next') return go({offset:r.nextOffset});
+        if (op==='matches' || op==='differences') return go({kind:op});
+        const s = records[Number(button.dataset.i)];
+        if (op==='review') return edit(null,s);
+        if (op==='reject') {
+          button.disabled = true;
+          try {
+            await wbPost('project/suggestions/reject', {
+              roomId:room, sourceArtifactId:s.source.artifactId, sourceKey:s.source.key,
+              targetArtifactId:s.target.artifactId, targetKey:s.target.key,
+              suggestionRevisions:[s.source.revision,s.target.revision], reason:'人工暂不采用',
+            });
+            if (!live() || !panel.isConnected) return;
+            toast('本版已忽略，仍可手动关联');
+            const fresh = await wbGet('project/suggestions', {room});
+            if (live() && panel.isConnected) await go({snapshot:fresh.snapshot,
+              offset:records.length===1 ? Math.max(0,offset-pageSize) : offset});
+          } catch (err) {failed(err);}
+        }
+      };
+      panel.scrollIntoView({block:'start'});
+    } catch (err) {failed(err);}
+  }
+  function edit(prev, suggestion) {
+    if (suggestion && ['source','target'].some(side =>
+        !candidates.some(a=>a.currentVersionId===suggestion[side].versionId))) {
+      return error(Error('材料已换版，请刷新成果再扫描。'));
+    }
     if (candidates.length < 2) return error(Error('请先登记依据和成果两份文件。支持 Word、Excel、Markdown 和文本。'));
     const options = candidates.map(a=>`<option value="${esc(a.currentVersionId)}">${esc(a.path)} · ${esc(a.currentVersionId.slice(-8))}</option>`).join('');
     editor.innerHTML = `<form class="wb-form ev-form">
@@ -190,7 +286,7 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
     const preview = editor.querySelector('.ev-preview'), warning = editor.querySelector('[role=alert]');
     let generation = 0;
     form.oninput = () => {generation++; preview.replaceChildren(); warning.textContent = '';};
-    get('field').value = prev?.field || '';
+    get('field').value = prev?.field || suggestion?.field.slice(0,80) || '';
     get('basis').value = prev?.basis || '';
     for (const side of ['source','target']) {
       const pick = get(side+'VersionId'), key = get(side+'Key'), query = get(side+'Filter');
@@ -198,13 +294,13 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
       const bound = side==='source' && prev?.replacement ? prev.replacement : prev?.[side];
       const preferred = prev ? candidates.find(a=>a.id === bound.artifactId) :
         candidates.find(a=>side==='source'?/\.xlsx$/i.test(a.path):!/\.xlsx$/i.test(a.path));
-      pick.value = (preferred || candidates[side==='source'?0:1]).currentVersionId;
-      pick.disabled = !!prev;
+      pick.value = suggestion?.[side].versionId || (preferred || candidates[side==='source'?0:1]).currentVersionId;
+      pick.disabled = !!prev || !!suggestion;
       let items = [], revision = 0;
       function populate() {
         const term = query.value.trim().toLowerCase();
         const found = items.filter(([k,[label,text]]) => !term || (k+' '+label+' '+text).toLowerCase().includes(term));
-        const chosen = found.find(([k])=>k === (key.value || prev?.[side].key));
+        const chosen = found.find(([k])=>k === (key.value || prev?.[side].key || suggestion?.[side].key));
         const show = found.slice(0,200);
         if (chosen && !show.includes(chosen)) show.unshift(chosen);
         key.replaceChildren(new Option('请选择位置',''),...show.map(([k,[label,text]])=>new Option(k+' · '+label+' · '+text.slice(0,60),k)));
@@ -230,6 +326,7 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
       warning.textContent = '';
       preview.replaceChildren();
       const body = {roomId:room, id:prev?.id, previousSeq:prev?.seq};
+      if (suggestion) body.suggestionRevisions = [suggestion.source.revision, suggestion.target.revision];
       for (const k of ['field','basis','sourceVersionId','sourceKey','targetVersionId','targetKey']) body[k] = get(k).value;
       try {
         const res = await wbPost(route, {...body, action:'preview'});
@@ -273,27 +370,10 @@ function initEvidenceReview(root, room, artifacts, focusLink='') {
       }
       if (op === 'reload') await openArtifacts(room);
       if (op === 'new') edit();
-      if (op === 'suggest') {
-        editor.innerHTML = '<p class="wb-meta">正在扫描已登记材料并生成候选依据推荐…</p>';
-        const res = await wbGet('project/suggestions', {room});
-        if (!live()) return;
-        editor.innerHTML = `<div class="wb-form"><div class="ev-top"><strong>依据关联推荐（${res.suggestionCount} 条候选，不静默绑定）</strong>${btn('cancel','关闭')}</div>
-          ${res.suggestions.length ? res.suggestions.map(s=>`<article class="ev-card">
-            <div class="ev-top"><strong>${esc(s.field)}</strong><span class="ev-status">${s.ambiguous?'多候选/冲突需人工选择':'推荐确认'}</span></div>
-            <p class="wb-meta">依据：${esc(s.source.file)} · ${esc(s.source.key)}（${esc(s.source.value)} ${esc(s.source.unit)}） → 成果：${esc(s.target.file)} · ${esc(s.target.key)}</p>
-            <p class="wb-meta">匹配理由：${esc(s.matchReasons.join('；'))}</p>
-            ${s.conflicts.length?`<p class="ev-reason">口径提示：${esc(s.conflicts.join('；'))}</p>`:''}
-            <div class="wb-actions"><button type="button" data-review="reject-sug" data-sa="${esc(s.source.artifactId)}" data-sk="${esc(s.source.key)}" data-ta="${esc(s.target.artifactId)}" data-tk="${esc(s.target.key)}">暂不采用（仍可手动关联）</button></div>
-          </article>`).join('') : '<p class="wb-meta">暂无新的候选依据推荐。</p>'}</div>`;
+      if (['table360','word360','monitor360'].includes(op)) {
+        await openReview360(editor,room,op.slice(0,-3),live);
       }
-      if (op === 'reject-sug') {
-        await wbPost('project/suggestions/reject', {
-          roomId: room, sourceArtifactId: button.dataset.sa, sourceKey: button.dataset.sk,
-          targetArtifactId: button.dataset.ta, targetKey: button.dataset.tk, reason: '人工暂不采用',
-        });
-        toast('已忽略该推荐，仍可随时手动关联');
-        button.closest('article')?.remove();
-      }
+      if (op === 'suggest') await showSuggestions();
       if (op === 'impact') {
         editor.innerHTML = '<p class="wb-meta">正在统计受影响路径、未覆盖附件与缺来源项…</p>';
         const res = await wbGet('project/impact', {room});

@@ -457,6 +457,13 @@ html[data-kind=warm] #workbench::backdrop {
 #ev-review .ev-tabs [aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
 #ev-review .ev-card, #ev-review .ev-editor:not(:empty), #ev-review .ev-history details {
   border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+#ev-review .ev-scan { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
+#ev-review .ev-scan .ev-tabs { margin-top: 0; }
+.ev-progress { padding: 12px; background: var(--panel2, var(--bg)); border-radius: 9px; }
+.ev-progress summary { cursor: pointer; font-weight: 600; }
+.ev-progress details[open] { max-height: 260px; overflow: auto; }
+.ev-progress [data-scan=more] { color: var(--btn-primary-ink); background: var(--btn-primary); }
+.ev-range { border-top: 1px solid var(--line); padding: 7px 0; margin-top: 5px; }
 .ev-card .ev-status { color: var(--ink2); font-size: 12px; }
 .ev-card[data-status=review] .ev-status, .ev-card[data-status=blocked] .ev-status, .ev-error, .ev-reason {
   color: var(--danger, #c95131); font-weight: 600; }
@@ -563,3 +570,33 @@ html[data-kind=warm] #workbench::backdrop {
 .pr-view button { max-width:100%; }
 #pr-result { min-height:5em; }
 @media (max-width:1220px) { .inputtools .hint { display:none; } }
+/* Project material table and local inspections */
+#ev-review .r360, .rv-main, .rv-stack, .rv-detail:not(:empty), .rv-edits, .rv-preview:not(:empty) {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:12px; overflow-wrap:anywhere; min-width:0;
+}
+.r360 .rv-error:empty, .r360 .rv-feedback:empty { display:none; }
+.r360 .rv-main { padding:3px 0 10px; }
+.r360 details, .rv-grid { border:1px solid var(--line); border-radius:10px; }
+.r360 details { padding:10px 12px; }
+.r360 details[open] > summary { margin-bottom:12px; }
+.r360 summary { font-weight:600; cursor:pointer; }
+.r360 h4, .r360 p { margin:4px 0; }
+.rv-grid { overflow:auto; max-height:380px; }
+.rv-grid table { width:100%; border-spacing:0; text-align:left; font-size:13px; }
+.rv-grid td,.rv-grid th { min-width:130px; max-width:230px; padding:9px; border-bottom:1px solid var(--line); vertical-align:top; }
+.rv-grid th { background:var(--panel2,var(--bg)); }
+.rv-grid thead th { position:sticky; top:0; z-index:2; }
+.rv-grid tbody th { position:sticky; left:0; z-index:1; }
+.rv-grid small, .rv-hit small { display:block; font-size:12px; color:var(--ink2); font-weight:400; }
+#ev-review .rv-grid button { color:var(--accent); border:0; padding:0; background:none; text-align:left; white-space:normal; height:auto; }
+#ev-review .rv-grid button:hover { text-decoration:underline; }
+.rv-status { display:inline-block; border-radius:6px; padding:2px 7px; font-size:12px; background:var(--accent-soft); color:var(--accent); }
+.rv-status[data-state="冲突"],.rv-status[data-state="缺失"] { color:var(--danger,#cb5331); background:transparent; border:1px solid currentColor; }
+.rv-status[data-state="未覆盖"] { color:var(--ink2); background:var(--panel2,var(--bg)); }
+#ev-review .r360 .rv-primary { color:var(--btn-primary-ink); background:var(--btn-primary); }
+#ev-review .r360 .rv-check { display:flex; gap:7px; align-items:center; width:auto; }
+.r360 textarea { width:100%; resize:vertical; min-height:52px; font:inherit; color:var(--ink); background:var(--panel,var(--bg)); padding:8px; border:1px solid var(--line); border-radius:7px; box-sizing:border-box; }
+.rv-hit { border-top:1px solid var(--line); padding:10px 0; }
+.rv-hit .wb-actions, .rv-hit button, .rv-preview { margin-top:7px; }
+.rv-locate { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:10px; margin:8px 0; }
+.r360 .rv-detail { scroll-margin-top:12px; }

@@ -1394,6 +1394,12 @@ class DispatchEngine:
                     "UPDATE dispatch_attempts SET status='started', sub_state=?, "
                     "started_at=?, budget_reserved=1, updated_at=? WHERE attempt_id=?",
                     (sub_state or "", now, now, attempt_id))
+                if lmode == "headless_cli":
+                    from agentchat_inspections import reserve
+                    if not reserve(c,rid,attempt_id):
+                        c.rollback()
+                        return 429, {"error": "项目 Token 预留额度不足，请先对账或调整额度",
+                                     "code": "project_budget_exhausted", "permanent": True}
                 # R10: 若任务声明了目标输出文件且调度开关启用，在启动事务中自动获取跨空间文件编辑租约，冲突立即阻断不覆盖原件
                 out_file = self._resolve_job_output_file_in_tx(c, rid, job_id)
                 if out_file:
